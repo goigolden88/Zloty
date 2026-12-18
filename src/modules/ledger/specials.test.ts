@@ -10,6 +10,7 @@ import {
   specialPeriodOf,
   specialProblem,
   specialTitle,
+  specialToWrite,
   updateSpecial,
 } from './specials.ts'
 
@@ -274,5 +275,19 @@ describe('правила периода', () => {
     expect(next.id).toBe(made.id)
     expect(next.title).toBe('Дача')
     expect(next.to).toBe('2026-09-04')
+  })
+
+  // Второй быстрый тап видит в свежем чтении базы период первого (Р-60).
+  it('двойной тап: второй период задевает первый и не записывается', () => {
+    const draft = { from: '2026-09-20', to: '2026-09-25', title: 'Горы' }
+    const first = specialToWrite(draft, [], null)
+    if ('problem' in first) throw new Error(first.problem)
+    const second = specialToWrite(draft, [first.record], null)
+    expect('problem' in second && second.problem).toContain('«Горы»')
+  })
+
+  it('правка через запись по тапу сохраняет id', () => {
+    const made = specialToWrite({ from: '2026-09-09', to: '2026-09-16' }, [TRIP], TRIP)
+    expect(made).toMatchObject({ record: { id: TRIP.id, to: '2026-09-16' } })
   })
 })

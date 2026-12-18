@@ -156,6 +156,17 @@ export function updateCurrency(record: Currency, draft: CurrencyDraft): Currency
 }
 
 /**
+ * Что записать по тапу — или почему нельзя (Р-60).
+ *
+ * Список — свежее чтение базы, а не данные экрана: второй быстрый тап
+ * приходит раньше, чем экран перерисуется, и по списку экрана кода ещё нет.
+ */
+export function currencyToWrite(list: readonly Currency[], draft: CurrencyDraft): { record: Currency } | { problem: string } {
+  const problem = currencyDraftProblem(list, draft)
+  return problem ? { problem } : { record: createCurrency(list, draft) }
+}
+
+/**
  * Единица показа из того, как её говорит человек: «в одном BTC — 1000 mBTC».
  *
  * В записи хранится множитель — сколько минимальных единиц в единице показа
@@ -227,6 +238,17 @@ export function accountProblem(
 
 export function createAccount(list: readonly Account[], draft: AccountDraft): Account {
   return fillAccount(draft, { id: ulid(), updatedAt: nowIso(), order: nextOrder(list) })
+}
+
+/** Новый счёт или правка — по свежему чтению базы, как у валюты (Р-60). */
+export function accountToWrite(
+  data: { accounts: readonly Account[]; currencies: readonly Currency[] },
+  draft: AccountDraft,
+  record: Account | null,
+): { record: Account } | { problem: string } {
+  const problem = accountProblem(data, draft, record?.id)
+  if (problem) return { problem }
+  return { record: record ? updateAccount(record, draft) : createAccount(data.accounts, draft) }
 }
 
 /**
@@ -317,6 +339,17 @@ export function updateCategory(record: Category, draft: CategoryDraft): Category
     side: draft.side,
   }
   return next
+}
+
+/** Новая категория или переименование — по свежему чтению базы, как у валюты (Р-60). */
+export function categoryToWrite(
+  list: readonly Category[],
+  draft: CategoryDraft,
+  record: Category | null = null,
+): { record: Category } | { problem: string } {
+  const problem = categoryProblem(list, draft, record?.id)
+  if (problem) return { problem }
+  return { record: record ? updateCategory(record, draft) : createCategory(list, draft) }
 }
 
 /** Категории одной стороны, которыми пользуются сейчас. */

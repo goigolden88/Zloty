@@ -253,6 +253,20 @@ export function updateRecurring(record: Recurring, draft: RecurringDraft): Recur
   return fill(draft, { id: record.id, updatedAt: nowIso(), order: record.order })
 }
 
+/**
+ * Новый шаблон или правка — или почему нельзя (Р-60). Данные — свежее
+ * чтение базы: по списку экрана второй быстрый тап завёл бы двойника.
+ */
+export function recurringToWrite(
+  data: RecurringData,
+  draft: RecurringDraft,
+  record: Recurring | null,
+): { record: Recurring } | { problem: string } {
+  const problem = recurringProblem(data, draft, record?.id)
+  if (problem) return { problem }
+  return { record: record ? updateRecurring(record, draft) : createRecurring(data.recurring, draft) }
+}
+
 function fill(draft: RecurringDraft, base: { id: string; updatedAt: string; order: number }): Recurring {
   const recurring: Recurring = {
     ...base,

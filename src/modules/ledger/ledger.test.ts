@@ -2,15 +2,18 @@ import { describe, expect, it } from 'vitest'
 import type { Account, Category, Currency } from '../../app/model.ts'
 import {
   accountProblem,
+  accountToWrite,
   active,
   activeCategories,
   archived,
   canPause,
   categoryProblem,
+  categoryToWrite,
   cleanName,
   createAccount,
   createCategory,
   createCurrency,
+  currencyToWrite,
   perMajorOf,
   unitFromPerMajor,
   currencyDraftProblem,
@@ -230,6 +233,44 @@ describe('категории', () => {
     const now = updateCategory(was, { name: 'Подарки', side: 'income' })
     expect(now.id).toBe('a')
     expect(now.side).toBe('income')
+  })
+})
+
+/** Что с записью, которую дал `*ToWrite`: в тестах отказ — провал. */
+function written<T>(made: { record: T } | { problem: string }): T {
+  if ('problem' in made) throw new Error(made.problem)
+  return made.record
+}
+
+// Второй быстрый тап видит в свежем чтении базы запись первого (Р-60):
+// двойника он не заводит, а говорит, что такое уже есть.
+describe('двойной тап: справочники по свежему чтению базы', () => {
+  it('категория: второй тап — «уже есть», а не вторая запись', () => {
+    const draft = { name: 'Связь', side: 'expense' as const }
+    const first = written(categoryToWrite([], draft))
+    expect(first.name).toBe('Связь')
+    expect(categoryToWrite([first], draft)).toEqual({ problem: 'категория «Связь» уже есть' })
+  })
+
+  it('категория: переименование сохраняет id и с собой не сравнивается', () => {
+    const was = category({ id: 'a', name: 'Связь' })
+    expect(written(categoryToWrite([was], { name: 'Связь', side: 'expense' }, was)).id).toBe('a')
+    expect(written(categoryToWrite([was], { name: 'Телефон', side: 'expense' }, was))).toMatchObject({ id: 'a', name: 'Телефон' })
+  })
+
+  it('валюта: второй тап — «уже заведена»', () => {
+    const draft = { code: 'usd', name: 'Доллар', decimals: 2 }
+    const first = written(currencyToWrite(RUB, draft))
+    expect(first.code).toBe('USD')
+    expect(currencyToWrite([...RUB, first], draft)).toEqual({ problem: 'валюта USD уже заведена' })
+  })
+
+  it('счёт: второй тап — «уже есть»; правка пишет тот же id', () => {
+    const draft = { name: 'Синий банк', currency: 'RUB', kind: 'savings' as const }
+    const first = written(accountToWrite({ accounts: [], currencies: RUB }, draft, null))
+    expect(accountToWrite({ accounts: [first], currencies: RUB }, draft, null)).toEqual({ problem: 'счёт «Синий банк» уже есть' })
+    const edited = written(accountToWrite({ accounts: [first], currencies: RUB }, { ...draft, kind: 'investment' }, first))
+    expect(edited).toMatchObject({ id: first.id, kind: 'investment' })
   })
 })
 

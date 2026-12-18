@@ -33,6 +33,16 @@ export function rateWrite(list: readonly Rate[], draft: RateDraft): Rate {
   return { ...base, updatedAt: nowIso(), date: draft.date, from: draft.from, to: draft.to, rate: draft.rate, source: 'manual' }
 }
 
+/**
+ * Курс руками по тапу — или почему нельзя (Р-60). Список — свежее чтение
+ * базы: по списку экрана второй быстрый тап не видит записи первого
+ * и заводит пару на дату второй раз.
+ */
+export function rateToWrite(list: readonly Rate[], draft: RateDraft, selfId?: string): { record: Rate } | { problem: string } {
+  const problem = rateProblem(list, draft, selfId)
+  return problem ? { problem } : { record: rateWrite(list, draft) }
+}
+
 /** Живые курсы на дату, по паре — чтобы список на экране не прыгал. */
 export function ratesOn(list: readonly Rate[], date: string): Rate[] {
   return list

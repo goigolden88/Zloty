@@ -22,7 +22,7 @@ import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { ImportSummary } from '../shared/screens/ImportRecords.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { capitalSeries, fullCapitalOn, type FullCapital, type FullData } from '../summary/capital.ts'
-import { notSaved, useOnce } from './once.ts'
+import { notSaved, useOnce } from '../shared/ui/once.ts'
 
 /**
  * «Капитал» — сколько у меня всего и как это растёт (Р-05, Р-35…Р-40).
