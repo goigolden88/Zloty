@@ -12,6 +12,7 @@ import {
   leftToPay,
   monthsBetween,
   recurringProblem,
+  recurringToWrite,
   type RecurringData,
 } from './recurring.ts'
 
@@ -250,6 +251,19 @@ describe('заведение шаблона', () => {
     const made = createRecurring([], { ...draft, accountId: undefined })
     expect('accountId' in made).toBe(false)
     expect('to' in made).toBe(false)
+  })
+
+  // Второй быстрый тап видит в свежем чтении базы шаблон первого (Р-60).
+  it('двойной тап: второй — «уже есть», а не второй шаблон', () => {
+    const first = recurringToWrite(data(), draft, null)
+    if ('problem' in first) throw new Error(first.problem)
+    expect(recurringToWrite(data({ recurring: [first.record] }), draft, null)).toEqual({ problem: 'регулярная «Связь» уже есть' })
+  })
+
+  it('правка пишет тот же id и с собой не сравнивается', () => {
+    const was = recurring({ id: 'r', name: 'Связь' })
+    const made = recurringToWrite(data({ recurring: [was] }), { ...draft, everyMonths: 3 }, was)
+    expect(made).toMatchObject({ record: { id: 'r', every: { months: 3 } } })
   })
 })
 

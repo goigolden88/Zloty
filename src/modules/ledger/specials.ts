@@ -99,3 +99,18 @@ export function updateSpecial(period: SpecialPeriod, draft: SpecialDraft): Speci
   if (title) next.title = title
   return next
 }
+
+/**
+ * Новый период или правка — или почему нельзя (Р-60). Пересечение — по
+ * свежему чтению базы: второй быстрый тап «Записать» по списку экрана
+ * завёл бы тот же период дважды, а по базе задевает первый.
+ */
+export function specialToWrite(
+  draft: SpecialDraft,
+  specials: readonly SpecialPeriod[],
+  record: SpecialPeriod | null,
+): { record: SpecialPeriod } | { problem: string } {
+  const problem = specialProblem(draft, specials, record?.id)
+  if (problem) return { problem }
+  return { record: record ? updateSpecial(record, draft) : createSpecial(draft) }
+}

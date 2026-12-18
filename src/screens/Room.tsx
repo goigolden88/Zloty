@@ -38,7 +38,7 @@ import { formatDate, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { roomLinks } from '../summary/room-links.ts'
 import { roomById } from './Debts.tsx'
-import { notSaved, useOnce } from './once.ts'
+import { notSaved, useOnce } from '../shared/ui/once.ts'
 
 /**
  * Комната: события, траты внутри них, переводы и «кто кому должен» (Р-30).

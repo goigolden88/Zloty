@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Rate } from '../../app/model.ts'
-import { rateProblem, ratesOn, rateWrite } from './rate-records.ts'
+import { rateProblem, ratesOn, rateToWrite, rateWrite } from './rate-records.ts'
 
 /** Курсы выдуманы: круглые числа, чтобы проверять правила, а не рынок. */
 const AT = '2026-09-20T10:00:00.000Z'
@@ -38,6 +38,21 @@ describe('курс руками', () => {
     expect(rateProblem(list, { date: '2026-09-01', from: 'EUR', to: 'RUB', rate: Number.NaN })).toBe('курс — число больше нуля')
     expect(rateProblem(list, { date: '2026-09-01', from: 'RUB', to: 'RUB', rate: 1 })).toContain('всегда единица')
     expect(rateProblem(list, { date: '', from: 'EUR', to: 'RUB', rate: 100 })).toBe('у курса нет даты')
+  })
+
+  // Второй быстрый тап видит в свежем чтении базы курс первого (Р-60).
+  it('двойной тап: второй «Записать» правит курс первого, второй пары на дату нет', () => {
+    const draft = { date: '2026-09-02', from: 'USD', to: 'RUB', rate: 91 }
+    const first = rateToWrite(list, draft)
+    if ('problem' in first) throw new Error(first.problem)
+    const second = rateToWrite([...list, first.record], draft)
+    expect(second).toMatchObject({ record: { id: first.record.id, rate: 91 } })
+  })
+
+  it('запись по тапу с отказом — отказ, а не запись', () => {
+    expect(rateToWrite(list, { date: '2026-09-01', from: 'RUB', to: 'USD', rate: 0.011 })).toEqual({
+      problem: 'на эту дату уже есть курс USD→RUB — поправьте его, а не заводите обратный',
+    })
   })
 
   it('курсы на дату — живые, по паре', () => {

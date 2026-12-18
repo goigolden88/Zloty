@@ -12,7 +12,7 @@ import { useLedger } from '../modules/ledger/useLedger.ts'
 import { useRates } from '../modules/ledger/useRates.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { fetchRates, RATE_SOURCE, type Fetched } from '../modules/money/currency-api.ts'
-import { rateProblem, ratesOn, rateWrite } from '../modules/money/rate-records.ts'
+import { rateProblem, ratesOn, rateToWrite, rateWrite } from '../modules/money/rate-records.ts'
 import { RATE_MAX_AGE_DAYS, type RateLeg } from '../modules/money/rates.ts'
 import { planImport } from '../registry.ts'
 import type { ImportPlan } from '../shared/core/importing.ts'
@@ -22,7 +22,7 @@ import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { ImportSummary } from '../shared/screens/ImportRecords.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { capitalSeries, fullCapitalOn, type FullCapital, type FullData } from '../summary/capital.ts'
-import { notSaved, useOnce } from './once.ts'
+import { notSaved, useOnce } from '../shared/ui/once.ts'
 
 /**
  * «Капитал» — сколько у меня всего и как это растёт (Р-05, Р-35…Р-40).
@@ -421,13 +421,18 @@ function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
   const list = notesOn(notes, date)
   const [text, setText] = useState('')
   const [error, setError] = useState('')
+  // Одна запись за раз (Р-60): заметок на дату бывает несколько,
+  // и второй быстрый тап завёл бы ту же заметку второй раз.
+  const { busy, once } = useOnce()
 
   async function add() {
     const problem = noteProblem(text, date)
     if (problem) return setError(problem)
     setError('')
-    setText('')
-    await db.put('notes', createNote(date, text))
+    await once(async () => {
+      await db.put('notes', createNote(date, text))
+      setText('')
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -446,7 +451,7 @@ function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
         </label>
         {error && <p className="error">{error}</p>}
         <div className="form__actions">
-          <button type="button" onClick={() => void add()}>
+          <button type="button" disabled={busy} onClick={() => void add()}>
             Добавить заметку
           </button>
         </div>
@@ -606,15 +611,23 @@ function RateForm({ date, codes, base, all }: { date: string; codes: readonly st
   const [value, setValue] = useState('')
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
 
   async function save() {
     const draft = { date: day, from, to, rate: Number(value.replace(',', '.')) }
     const problem = rateProblem(all, draft)
     if (problem) return setError(problem)
     setError('')
-    setValue('')
-    await db.put('rates', rateWrite(all, draft))
-    setNote(`Записано: ${draft.rate.toLocaleString('ru-RU', { maximumFractionDigits: 6 })} ${to} за ${from} на ${formatDate(day)}`)
+    // Есть ли пара на дату — по курсам из базы, а не с экрана: по списку
+    // экрана второй быстрый тап завёл бы пару второй записью (Р-60).
+    await once(async () => {
+      const made = rateToWrite(await db.getAll('rates'), draft)
+      if ('problem' in made) return setError(made.problem)
+      await db.put('rates', made.record)
+      setValue('')
+      setNote(`Записано: ${draft.rate.toLocaleString('ru-RU', { maximumFractionDigits: 6 })} ${to} за ${from} на ${formatDate(day)}`)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   const options = [base, ...codes]
@@ -654,7 +667,7 @@ function RateForm({ date, codes, base, all }: { date: string; codes: readonly st
       {error && <p className="error">{error}</p>}
       {note && <p className="note">{note}</p>}
       <div className="form__actions">
-        <button type="button" onClick={() => void save()}>
+        <button type="button" disabled={busy} onClick={() => void save()}>
           Записать курс
         </button>
       </div>

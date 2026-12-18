@@ -32,7 +32,7 @@ import { feedDateText, feedHeading, filterFeed, groupFeed, recordsText } from '.
 import { feedItems } from '../registry.ts'
 import { useFeed } from '../shared/screens/useFeed.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
-import { notSaved, useOnce } from './once.ts'
+import { notSaved, useOnce } from '../shared/ui/once.ts'
 
 /**
  * «Операции» — то, что внесено руками, и итоги периодов (Р-02).

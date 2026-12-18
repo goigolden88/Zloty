@@ -29,7 +29,7 @@ import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount } from '../modules/money/money.ts'
 import { formatDateLoose, monthName, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
-import { notSaved, useOnce } from './once.ts'
+import { notSaved, useOnce } from '../shared/ui/once.ts'
 
 /**
  * «Долги» — кто мне должен, кому я, и что лежит в комнатах (Р-01, Р-30).
