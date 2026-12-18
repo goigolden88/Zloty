@@ -4,23 +4,21 @@ import { db } from '../app/core.ts'
 import type { Account, Category, Currency, Recurring } from '../app/model.ts'
 import {
   accountProblem,
+  accountToWrite,
   active,
   activeCategories,
   archived,
   canPause,
   categoryProblem,
-  createAccount,
-  createCategory,
-  createCurrency,
+  categoryToWrite,
   currencyDraftProblem,
+  currencyToWrite,
   perMajorOf,
   unitFromPerMajor,
   updateCurrency,
   moved,
   setArchived,
   sortedCurrencies,
-  updateAccount,
-  updateCategory,
   type AccountDraft,
   type CategoryDraft,
   type CurrencyDraft,
@@ -33,16 +31,12 @@ import {
   readProfile,
   type ProfileDraft,
 } from '../modules/ledger/profile.ts'
-import {
-  createRecurring,
-  recurringProblem,
-  updateRecurring,
-  type RecurringDraft,
-} from '../modules/ledger/recurring.ts'
+import { recurringProblem, recurringToWrite, type RecurringDraft } from '../modules/ledger/recurring.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount, suggestDecimals } from '../modules/money/money.ts'
 import { formatDate, monthOf, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { notSaved, useOnce } from '../shared/ui/once.ts'
 
 /**
  * «Счета и категории» — справочники учёта: где лежат деньги, на что они
@@ -102,11 +96,16 @@ function Accounts({ data }: { data: LedgerData }) {
   const gone = archived(data.accounts)
   const currencies = sortedCurrencies(data.currencies)
 
-  async function save(draft: AccountDraft) {
-    const record = editing ? updateAccount(editing, draft) : createAccount(data.accounts, draft)
-    await db.put('accounts', record)
+  // Двойник — по счетам из базы, а не с экрана: второй быстрый тап
+  // приходит раньше, чем экран перерисуется (Р-60).
+  async function save(draft: AccountDraft): Promise<string | null> {
+    const fresh = { accounts: await db.getAll('accounts'), currencies: await db.getAll('currencies') }
+    const made = accountToWrite(fresh, draft, editing)
+    if ('problem' in made) return made.problem
+    await db.put('accounts', made.record)
     setEditing(null)
     setAdding(false)
+    return null
   }
 
   return (
@@ -223,7 +222,8 @@ function AccountForm({
 }: {
   data: LedgerData
   record: Account | null
-  onSave: (draft: AccountDraft) => Promise<void>
+  /** Пишет и закрывает форму; вернула текст — не записалось, почему. */
+  onSave: (draft: AccountDraft) => Promise<string | null>
   onCancel: () => void
 }) {
   const currencies = sortedCurrencies(data.currencies)
@@ -233,17 +233,23 @@ function AccountForm({
   const [ledgerOnly, setLedgerOnly] = useState(record?.ledgerOnly === true)
   const [paused, setPaused] = useState(Boolean(record?.pausedSince))
   const [error, setError] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
   // Пауза — только у счёта, который задаёт срок месяца (Р-62): с выпиской,
   // не истории и не в архиве.
   const pausable = record !== null && !ledgerOnly && canPause(record)
 
   const draft: AccountDraft = { name, currency, kind, ledgerOnly, paused: pausable && paused }
 
-  function submit() {
+  async function submit() {
     const problem = accountProblem(data, draft, record?.id)
     if (problem) return setError(problem)
     setError('')
-    void onSave(draft)
+    // Не записалось — форма остаётся с введённым, кнопка снова доступна.
+    await once(async () => {
+      const late = await onSave(draft)
+      if (late) setError(late)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -301,7 +307,7 @@ function AccountForm({
         <button type="button" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" onClick={submit}>
+        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
           {record ? 'Сохранить' : 'Завести'}
         </button>
       </div>
@@ -353,15 +359,23 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<Category | null>(null)
+  // Одна запись за раз (Р-60): у добавления и переименования флаг общий.
+  const { busy, once } = useOnce()
   const live = activeCategories(data.categories, side)
 
+  // Двойник — по категориям из базы, а не с экрана: второй быстрый тап
+  // приходит раньше, чем экран перерисуется (Р-60).
   async function add() {
     const draft: CategoryDraft = { name, side }
     const problem = categoryProblem(data.categories, draft)
     if (problem) return setError(problem)
     setError('')
-    setName('')
-    await db.put('categories', createCategory(data.categories, draft))
+    await once(async () => {
+      const made = categoryToWrite(await db.getAll('categories'), draft)
+      if ('problem' in made) return setError(made.problem)
+      await db.put('categories', made.record)
+      setName('')
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   /**
@@ -375,7 +389,11 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
     if (problem) return setError(problem)
     setError('')
     setEditing(null)
-    await db.put('categories', updateCategory(record, draft))
+    await once(async () => {
+      const made = categoryToWrite(await db.getAll('categories'), draft, record)
+      if ('problem' in made) return setError(made.problem)
+      await db.put('categories', made.record)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -429,7 +447,7 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
             if (event.key === 'Enter') void add()
           }}
         />
-        <button type="button" onClick={() => void add()}>
+        <button type="button" disabled={busy} onClick={() => void add()}>
           Добавить
         </button>
       </div>
@@ -478,11 +496,15 @@ function Recurrings({ data }: { data: LedgerData }) {
   const [sure, setSure] = useState<string | null>(null)
   const live = data.recurring.filter((each) => !each.deleted).sort((a, b) => a.order - b.order)
 
-  async function save(draft: RecurringDraft) {
-    const record = editing ? updateRecurring(editing, draft) : createRecurring(data.recurring, draft)
-    await db.put('recurring', record)
+  // Двойник — по шаблонам из базы, а не с экрана (Р-60).
+  async function save(draft: RecurringDraft): Promise<string | null> {
+    const fresh = { recurring: await db.getAll('recurring'), categories: data.categories, accounts: data.accounts, entries: [] }
+    const made = recurringToWrite(fresh, draft, editing)
+    if ('problem' in made) return made.problem
+    await db.put('recurring', made.record)
     setEditing(null)
     setAdding(false)
+    return null
   }
 
   return (
@@ -572,7 +594,8 @@ function RecurringForm({
 }: {
   data: LedgerData
   record: Recurring | null
-  onSave: (draft: RecurringDraft) => Promise<void>
+  /** Пишет и закрывает форму; вернула текст — не записалось, почему. */
+  onSave: (draft: RecurringDraft) => Promise<string | null>
   onCancel: () => void
 }) {
   const accounts = active(data.accounts)
@@ -589,8 +612,10 @@ function RecurringForm({
   const [from, setFrom] = useState(record?.from ?? monthOf(today()))
   const [to, setTo] = useState(record?.to ?? '')
   const [error, setError] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
 
-  function submit() {
+  async function submit() {
     const account = accounts.find((each) => each.id === accountId)
     if (!account) return setError('не выбран счёт')
     const currency = findCurrency(data.currencies, account.currency)
@@ -617,7 +642,11 @@ function RecurringForm({
     if (problem) return setError(problem)
 
     setError('')
-    void onSave(draft)
+    // Не записалось — форма остаётся с введённым, кнопка снова доступна.
+    await once(async () => {
+      const late = await onSave(draft)
+      if (late) setError(late)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -685,7 +714,7 @@ function RecurringForm({
         <button type="button" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" onClick={submit}>
+        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
           {record ? 'Сохранить' : 'Завести'}
         </button>
       </div>
@@ -704,6 +733,8 @@ function Currencies({ data }: { data: LedgerData }) {
   const [perMajor, setPerMajor] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   const [error, setError] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
 
   // Свёрнут ли блок, решается один раз при открытии экрана, а не считается
   // из данных на каждой перерисовке: иначе первая заведённая валюта
@@ -721,12 +752,17 @@ function Currencies({ data }: { data: LedgerData }) {
     const problem = currencyDraftProblem(data.currencies, draft)
     if (problem) return setError(problem)
     setError('')
-    setCode('')
-    setName('')
-    setDecimals(null)
-    setUnitName('')
-    setPerMajor('')
-    await db.put('currencies', createCurrency(data.currencies, draft))
+    // Код занят ли — по валютам из базы, а не с экрана (Р-60).
+    await once(async () => {
+      const made = currencyToWrite(await db.getAll('currencies'), draft)
+      if ('problem' in made) return setError(made.problem)
+      await db.put('currencies', made.record)
+      setCode('')
+      setName('')
+      setDecimals(null)
+      setUnitName('')
+      setPerMajor('')
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -793,7 +829,7 @@ function Currencies({ data }: { data: LedgerData }) {
         {error && <p className="error">{error}</p>}
 
         <div className="form__actions">
-          <button type="button" onClick={() => void add()}>
+          <button type="button" disabled={busy} onClick={() => void add()}>
             Добавить валюту
           </button>
         </div>

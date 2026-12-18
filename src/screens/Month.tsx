@@ -18,7 +18,7 @@ import { useLedger } from '../modules/ledger/useLedger.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
 import { useRates } from '../modules/ledger/useRates.ts'
 import { useSpecials } from '../modules/ledger/useSpecials.ts'
-import { createSpecial, specialProblem, specialTitle, updateSpecial } from '../modules/ledger/specials.ts'
+import { specialProblem, specialTitle, specialToWrite } from '../modules/ledger/specials.ts'
 import {
   monthlyExpenses,
   monthReport,
@@ -52,6 +52,7 @@ import { addMonths, formatDate, formatMonth, MONTHS_SHORT, monthOf, plural, toda
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { DemoOffer } from '../shared/ui/Demo.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { WhatsNew } from '../shared/screens/WhatsNew.tsx'
 import { useFirstRun } from '../shared/screens/useFirstRun.ts'
 import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
@@ -750,14 +751,22 @@ function SpecialForm({
   const [to, setTo] = useState(record?.to ?? start)
   const [title, setTitle] = useState(record?.title ?? '')
   const [error, setError] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
 
   async function save() {
     const draft = { from, to, title }
     const problem = specialProblem(draft, list, record?.id)
     if (problem) return setError(`Не сохраняется: ${problem}.`)
     setError('')
-    await db.put('specials', record ? updateSpecial(record, draft) : createSpecial(draft))
-    onDone()
+    // Пересечение — по периодам из базы, а не с экрана: второй быстрый тап
+    // приходит раньше, чем экран перерисуется (Р-60).
+    await once(async () => {
+      const made = specialToWrite(draft, await db.getAll('specials'), record)
+      if ('problem' in made) return setError(`Не сохраняется: ${made.problem}.`)
+      await db.put('specials', made.record)
+      onDone()
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -785,7 +794,7 @@ function SpecialForm({
         <button type="button" onClick={onDone}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" onClick={() => void save()}>
+        <button type="button" className="btn--primary" disabled={busy} onClick={() => void save()}>
           {record ? 'Сохранить' : 'Записать'}
         </button>
       </div>
