@@ -8,14 +8,17 @@ import { config } from './config.ts'
 import {
   DEBT_STORES,
   NOTE_STORES,
+  RECEIPT_STORES,
   SPECIAL_STORES,
   entryDate,
   SCHEMA_VERSION,
   SYNCED_STORES,
   V1_STORES,
   type Entry,
+  type GoodsCategory,
   type Note,
   type Person,
+  type Receipt,
   type SpecialPeriod,
   type StoreRecord,
 } from './model.ts'
@@ -67,10 +70,17 @@ describe('то, что не меняется после первого рели�
     expect([...config.v1Stores]).toEqual([...V1_STORES])
   })
 
-  it('долги, заметки и особые периоды дописаны к хранилищам, а не в раскладку версии 1', () => {
-    expect([...config.stores]).toEqual([...V1_STORES, ...DEBT_STORES, ...NOTE_STORES, ...SPECIAL_STORES])
-    expect([...config.stores]).toHaveLength(17)
-    for (const store of [...DEBT_STORES, ...NOTE_STORES, ...SPECIAL_STORES]) {
+  it('долги, заметки, особые периоды и чеки дописаны к хранилищам, а не в раскладку версии 1', () => {
+    expect([...config.stores]).toEqual([
+      ...V1_STORES,
+      ...DEBT_STORES,
+      ...NOTE_STORES,
+      ...SPECIAL_STORES,
+      ...RECEIPT_STORES,
+    ])
+    expect([...config.stores]).toHaveLength(19)
+    expect([...RECEIPT_STORES]).toEqual(['goodsCategories', 'receipts'])
+    for (const store of [...DEBT_STORES, ...NOTE_STORES, ...SPECIAL_STORES, ...RECEIPT_STORES]) {
       expect(V1_STORES as readonly string[]).not.toContain(store)
     }
   })
@@ -90,15 +100,15 @@ describe('то, что не меняется после первого рели�
   })
 })
 
-describe('миграции: версия 2 — долги (Р-30), 3 — заметки (Р-36), 4 — особые периоды (Р-55)', () => {
-  it('версия схемы 4, шагов три, все только добавляют', () => {
-    expect(config.schemaVersion).toBe(4)
-    expect(SCHEMA_VERSION).toBe(4)
-    expect(config.migrations.map((step) => step.to)).toEqual([2, 3, 4])
+describe('миграции: версия 2 — долги (Р-30), 3 — заметки (Р-36), 4 — особые периоды (Р-55), 5 — чеки (Р-63)', () => {
+  it('версия схемы 5, шагов четыре, все только добавляют', () => {
+    expect(config.schemaVersion).toBe(5)
+    expect(SCHEMA_VERSION).toBe(5)
+    expect(config.migrations.map((step) => step.to)).toEqual([2, 3, 4, 5])
     expect(config.migrations.every((step) => step.additive === true)).toBe(true)
   })
 
-  it('свежая база доезжает до версии 4: все семнадцать хранилищ есть и пусты', async () => {
+  it('свежая база доезжает до версии 5: все девятнадцать хранилищ есть и пусты', async () => {
     for (const store of config.stores) {
       expect(await db.count(store)).toBe(0)
     }
@@ -117,7 +127,30 @@ describe('миграции: версия 2 — долги (Р-30), 3 — зам�
     expect(await db.getAll('specials')).toEqual([{ ...trip, updatedAt: expect.any(String) }])
   })
 
-  it('база версии 1 с записями открывается версией 4: учёт цел, новые хранилища пусты', async () => {
+  it('свежая база принимает чек и товарную категорию: хранилища receipts и goodsCategories заведены', async () => {
+    const dairy: GoodsCategory = {
+      id: 'goods-молочное-и-яйца',
+      updatedAt: '2026-12-19T10:00:00.000Z',
+      name: 'Молочное и яйца',
+      order: 0,
+    }
+    const receipt: Receipt = {
+      id: '01J00000000000000000000A',
+      updatedAt: '2026-12-19T10:00:00.000Z',
+      date: '2026-12-18',
+      shop: 'Магазин у дома',
+      accountId: 'account-1',
+      total: { amount: 8990, currency: 'RUB' },
+      lines: [{ text: 'КЕФИР 1%', qty: 1, unit: 'pcs', sum: 8990, goodsCategoryId: dairy.id }],
+      ext: 'account-1|2026-12-18||8990|магазин у дома',
+    }
+    await db.put('goodsCategories', dairy)
+    await db.put('receipts', receipt)
+    expect(await db.getAll('goodsCategories')).toEqual([{ ...dairy, updatedAt: expect.any(String) }])
+    expect(await db.getAll('receipts')).toEqual([{ ...receipt, updatedAt: expect.any(String) }])
+  })
+
+  it('база версии 1 с записями открывается версией 5: учёт цел, новые хранилища пусты', async () => {
     const operation: Entry = {
       id: '01J000000000000000000001',
       updatedAt: '2026-09-20T10:00:00.000Z',
@@ -131,12 +164,12 @@ describe('миграции: версия 2 — долги (Р-30), 3 — зам�
     expect(skipped).toEqual([])
 
     expect(await db.getAll('entries')).toEqual([operation])
-    for (const store of [...DEBT_STORES, ...NOTE_STORES, ...SPECIAL_STORES]) {
+    for (const store of [...DEBT_STORES, ...NOTE_STORES, ...SPECIAL_STORES, ...RECEIPT_STORES]) {
       expect(await db.count(store)).toBe(0)
     }
   })
 
-  it('база версии 2 с долгами открывается версией 4: долги целы, заметок и периодов нет', async () => {
+  it('база версии 2 с долгами открывается версией 5: долги целы, заметок и периодов нет', async () => {
     const person: Person = { id: '01J000000000000000000002', updatedAt: '2026-09-20T10:00:00.000Z', name: 'Петя' }
 
     const skipped = await db.createLegacyBase(2, { people: [person] })
@@ -147,7 +180,7 @@ describe('миграции: версия 2 — долги (Р-30), 3 — зам�
     expect(await db.count('specials')).toBe(0)
   })
 
-  it('база версии 3 с записями открывается версией 4: записи на месте, флаг особой цел, specials пусто', async () => {
+  it('база версии 3 с записями открывается версией 5: записи на месте, флаг особой цел, specials пусто', async () => {
     const odd: Entry = {
       id: '01J000000000000000000008',
       updatedAt: '2026-09-20T10:00:00.000Z',
@@ -183,11 +216,29 @@ describe('миграции: версия 2 — долги (Р-30), 3 — зам�
     expect(await db.count('specials')).toBe(0)
   })
 
-  it('слепок, выгруженный на версиях 1–3, приложение принимает: шаги только добавляют', () => {
+  it('база версии 4 с особым периодом открывается версией 5: период цел, чеков и товарных категорий нет', async () => {
+    const trip: SpecialPeriod = {
+      id: '01J000000000000000000007',
+      updatedAt: '2026-10-03T10:00:00.000Z',
+      from: '2026-07-10',
+      to: '2026-07-20',
+    }
+
+    const skipped = await db.createLegacyBase(4, { specials: [trip] })
+    expect(skipped).toEqual([])
+
+    expect(await db.getAll('specials')).toEqual([trip])
+    for (const store of RECEIPT_STORES) {
+      expect(await db.count(store)).toBe(0)
+    }
+  })
+
+  it('слепок, выгруженный на версиях 1–4, приложение принимает: шаги только добавляют', () => {
     expect(() => db.checkSnapshotVersion(1)).not.toThrow()
     expect(() => db.checkSnapshotVersion(2)).not.toThrow()
     expect(() => db.checkSnapshotVersion(3)).not.toThrow()
     expect(() => db.checkSnapshotVersion(4)).not.toThrow()
+    expect(() => db.checkSnapshotVersion(5)).not.toThrow()
   })
 })
 
@@ -206,8 +257,8 @@ describe('индексы — те, по которым идут выборки',
     expect([...config.indexes.recurring]).toEqual([])
   })
 
-  it('долгам, заметкам и особым периодам индексов не заводили: читать по ним ядро всё равно не умеет', () => {
-    for (const store of [...DEBT_STORES, ...NOTE_STORES, ...SPECIAL_STORES]) {
+  it('долгам, заметкам, особым периодам и чекам индексов не заводили: читать по ним ядро всё равно не умеет', () => {
+    for (const store of [...DEBT_STORES, ...NOTE_STORES, ...SPECIAL_STORES, ...RECEIPT_STORES]) {
       expect([...config.indexes[store]]).toEqual([])
     }
   })
@@ -275,6 +326,30 @@ describe('раскладка по файлам', () => {
       specials: [{ id: '01J000000000000000000007', updatedAt: '2026-10-03T10:00:00.000Z', from: '2026-07-10', to: '2026-07-20' }],
     })
     expect(files.map((file) => file.path)).toContain('specials.json')
+  })
+
+  it('товарные категории — одним файлом, чек — в месяц своей даты (Р-63)', () => {
+    expect(config.places.goodsCategories).toEqual({ split: 'none', path: 'goods-categories.json' })
+    expect(config.places.receipts.split).toBe('month')
+    const files = layout.buildFiles({
+      ...empty(),
+      goodsCategories: [{ id: 'goods-прочее', updatedAt: '2026-12-19T10:00:00.000Z', name: 'Прочее', order: 0 }],
+      receipts: [
+        {
+          id: '01J00000000000000000000A',
+          updatedAt: '2026-12-19T10:00:00.000Z',
+          date: '2026-11-30',
+          shop: 'Магазин у дома',
+          accountId: 'account-1',
+          total: { amount: 8990, currency: 'RUB' },
+          lines: [{ text: 'КЕФИР 1%', qty: 1, unit: 'pcs', sum: 8990 }],
+          ext: 'account-1|2026-11-30||8990|магазин у дома',
+        },
+      ],
+    })
+    const paths = files.map((file) => file.path)
+    expect(paths).toContain('goods-categories.json')
+    expect(paths).toContain('receipts/2026-11.json')
   })
 
   it('трата события ложится в месяц своей даты, а не даты события', () => {

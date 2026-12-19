@@ -56,6 +56,12 @@ import {
   TOTAL_FORMS,
   type LedgerImportData,
 } from './modules/ledger/import.ts'
+import {
+  importReceipts,
+  receiptsImportSpec,
+  receiptsSpecs,
+  type ReceiptsImportData,
+} from './modules/receipts/import.ts'
 
 /** Все синхронизируемые хранилища вместе с надгробиями — слепок базы. */
 export type Data = Snapshot<StoreRecord>['data']
@@ -67,7 +73,7 @@ type Section = { spec: ImportSpec; run: (raw: unknown, data: Data, ctx: ImportCo
 
 /**
  * Разделы по порядку разбора: справочники раньше записей, которые на них
- * ссылаются; снимки — после счетов, которые может завести тот же файл.
+ * ссылаются; снимки и чеки — после счетов, которые может завести тот же файл.
  * Порядок здесь, а не в файле импорта: файл пишет беседа, и полагаться на
  * порядок ключей в нём нельзя.
  */
@@ -77,6 +83,8 @@ const SECTIONS: readonly Section[] = [
   { spec: categoriesImportSpec, run: (raw, data, ctx) => importCategories(raw, ledgerData(data), ctx) },
   { spec: ratesImportSpec, run: (raw, data, ctx) => importRates(raw, ledgerData(data), ctx) },
   { spec: entriesImportSpec, run: (raw, data, ctx) => importEntries(raw, ledgerData(data), ctx) },
+  // Чеки (Р-63): привязки к операции здесь нет — `entryId` не ставится.
+  { spec: receiptsImportSpec, run: (raw, data, ctx) => importReceipts(raw, receiptsData(data), ctx) },
   { spec: balancesImportSpec, run: (raw, data, ctx) => importBalances(raw, capitalData(data), ctx) },
   { spec: notesImportSpec, run: (raw, data, ctx) => importNotes(raw, capitalData(data), ctx) },
 ]
@@ -100,6 +108,17 @@ function capitalData(data: Data): CapitalImportData {
     accounts: data.accounts,
     balances: data.balances,
     notes: data.notes,
+  }
+}
+
+/** Что разделу чеков нужно из слепка базы. */
+function receiptsData(data: Data): ReceiptsImportData {
+  return {
+    currencies: data.currencies,
+    accounts: data.accounts,
+    categories: data.categories,
+    goodsCategories: data.goodsCategories,
+    receipts: data.receipts,
   }
 }
 
@@ -267,5 +286,8 @@ function withReplacedTotals(plan: Plan, data: Data, now: string): Plan {
 export function importPrompt(data: Data, day: DateStr): string {
   const ledger = ledgerData(data)
   const lastDays = new Map(data.accounts.map((account) => [account.id, lastDayOn(data.entries, account.id)]))
-  return importing.buildPrompt([...ledgerSpecs(ledger, lastDays), ...capitalSpecs(data)], day)
+  return importing.buildPrompt(
+    [...ledgerSpecs(ledger, lastDays), ...receiptsSpecs(data), ...capitalSpecs(data)],
+    day,
+  )
 }
