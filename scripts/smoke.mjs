@@ -646,6 +646,47 @@ async function scenario(profile) {
   check('повтор выписки не записывается', has(repeat, 'Добавлять нечего'), line(repeat, 'Добавлять нечего'))
   check('и про пропущенное сказано числом', has(repeat, 'Уже есть'), line(repeat, 'Уже есть'))
 
+  // ── Чек (Р-63): выдуманный, на счёт «Наличные» из файла выше. Итог
+  //    неверный нарочно — чек загружается, а расхождение названо суммами.
+  const RECEIPT = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    receipts: [
+      {
+        shop: 'Магазин у дома',
+        date: '2026-09-18',
+        time: '19:05',
+        account: 'Наличные',
+        total: 160,
+        lines: [
+          { text: 'МОЛОКО', sum: 100, goods: 'Молочное и яйца' },
+          { text: 'БАТОН', sum: 50, goods: 'Хлеб и выпечка' },
+        ],
+      },
+    ],
+  })
+  await act(`
+    const field = document.querySelector('.import__text');
+    set(field, ${JSON.stringify(RECEIPT)});
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const receiptPlan = await screen()
+  check('сводка чека — «Добавится: 1 чек»', /Добавится:[^\n]*\b1 чек(?![а-я])/.test(receiptPlan), line(receiptPlan, 'Добавится'))
+  check('расхождение суммы чека названо обеими суммами', has(receiptPlan, '≠ итог'), line(receiptPlan, '≠ итог'))
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  await act(`
+    const field = document.querySelector('.import__text');
+    set(field, ${JSON.stringify(RECEIPT)});
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const receiptRepeat = await screen()
+  check('тот же чек второй раз — «Уже есть»', has(receiptRepeat, 'Уже есть'), line(receiptRepeat, 'Уже есть'))
+
   // ── Сверка выписки (Р-16). Главное, чего приложение не видело раньше:
   //    беседа на большой выписке приносит часть операций и молчит об этом.
   //    Проверяется обоими отказами — сверки нет и сверка не сошлась.
@@ -1267,9 +1308,11 @@ async function scenario(profile) {
   const cashForm = await run(`
     (() => {
       const form = document.querySelector('.form');
+      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Наличные');
       return {
         name: form?.querySelector('input')?.value ?? null,
         pause: [...document.querySelectorAll('label')].some((el) => el.textContent.includes('Банк недоступен')),
+        cash: cash ? cash.querySelector('input').checked : null,
       };
     })()
   `)
@@ -1278,6 +1321,33 @@ async function scenario(profile) {
     cashForm?.name === 'Наличные' && cashForm.pause === false,
     JSON.stringify(cashForm),
   )
+  // Галочка «Наличные» (Р-63): ставит человек, форма её помнит, список называет.
+  check('в форме счёта есть флажок «Наличные», пока не отмечен', cashForm?.cash === false, JSON.stringify(cashForm))
+  await act(`
+    const form = document.querySelector('.form');
+    [...form.querySelectorAll('label')].find((el) => el.textContent.trim() === 'Наличные').querySelector('input').click();
+  `)
+  await sleep(300)
+  await act(`
+    const form = document.querySelector('.form');
+    [...form.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Сохранить').click();
+  `)
+  await sleep(700)
+  const cashBooks = await screen()
+  check('в списке счетов — « · наличные»', has(cashBooks, '· наличные'), line(cashBooks, '· наличные'))
+  await act(`
+    const row = byText('b', 'Наличные')?.closest('li');
+    if (row) [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click();
+  `)
+  await sleep(400)
+  const cashAgain = await run(`
+    (() => {
+      const form = document.querySelector('.form');
+      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Наличные');
+      return cash ? cash.querySelector('input').checked : null;
+    })()
+  `)
+  check('после повторного открытия флажок «Наличные» отмечен', cashAgain === true, JSON.stringify(cashAgain))
   await act(`byText('button', 'Отмена').click();`)
   await sleep(300)
 
@@ -2518,15 +2588,23 @@ async function scenario(profile) {
     [line(about, 'Люди:'), line(about, 'Комнаты:'), line(about, 'Переводы в комнатах')].join(' · '),
   )
   check('видна версия схемы', has(about, 'Версия схемы данных'), line(about, 'Версия схемы данных'))
-  // Миграции на версию 3 (Р-36) и 4 (Р-55): хранилища заметок к капиталу
-  // и особых периодов завелись. Число — само, а не слово «Версия»: слово
-  // стоит на месте при любой версии.
+  // Миграции на версию 3 (Р-36), 4 (Р-55) и 5 (Р-63): хранилища заметок
+  // к капиталу, особых периодов, чеков и товарных категорий завелись. Число —
+  // само, а не слово «Версия»: слово стоит на месте при любой версии.
   check(
-    'схема — версия 4, хранилища заметок и особых периодов есть',
-    /Версия схемы данных\D*4\b/.test(flat) &&
+    'схема — версия 5, хранилища заметок, особых периодов, чеков и товарных категорий есть',
+    /Версия схемы данных\D*5\b/.test(flat) &&
       /Заметки к капиталу:\s*\d+/.test(flat) &&
-      /Особые периоды:\s*\d+/.test(flat),
-    [line(about, 'Версия схемы данных'), line(about, 'Заметки к капиталу'), line(about, 'Особые периоды')].join(' · '),
+      /Особые периоды:\s*\d+/.test(flat) &&
+      /Чеки:\s*1\b/.test(flat) &&
+      /Товарные категории:\s*\d+/.test(flat),
+    [
+      line(about, 'Версия схемы данных'),
+      line(about, 'Заметки к капиталу'),
+      line(about, 'Особые периоды'),
+      line(about, 'Чеки:'),
+      line(about, 'Товарные категории'),
+    ].join(' · '),
   )
 
   await demoScenario()

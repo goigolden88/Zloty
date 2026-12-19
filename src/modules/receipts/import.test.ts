@@ -107,9 +107,8 @@ describe('разбор чека', () => {
     const plan = importReceipts([receipt({ total: 412.4 })], data(), ctx())
     expect(plan.issues).toEqual([])
     expect(plan.writes.receipts).toHaveLength(1)
-    const text = plan.notes?.map((each) => each.text).join('\n') ?? ''
-    expect(text).toContain('Магазин у дома, 18.12.2026')
-    expect(text).toMatch(/строки 400,00\s₽ ≠ итог 412,40\s₽/)
+    const shown = plan.notes?.map((each) => `${each.title}: ${each.text}`).join('\n') ?? ''
+    expect(shown).toMatch(/^Магазин у дома, 18\.12\.2026: строки 400,00\s₽ ≠ итог 412,40\s₽$/)
   })
 
   it('скидка-строка вычитается из суммы строк', () => {

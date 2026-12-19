@@ -461,7 +461,8 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
     }
     for (const text of goodsNotes) note(text)
     const mismatch = receiptMismatch(receipt)
-    if (mismatch) note(`${title}: ${mismatchText(mismatch, currency)}`)
+    // Сводка показывает заметку с заголовком: «Магазин, 18.12.2026: строки … ≠ итог …».
+    if (mismatch) note(mismatchText(mismatch, currency))
     if (roundedHere) rounded += 1
 
     created.push(receipt)
