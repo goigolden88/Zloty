@@ -4,7 +4,8 @@
  * с курсом, три счёта, категории, регулярная, операции за три прошлых
  * месяца и текущий по день входа, снимки счетов с заметкой к капиталу,
  * поездка особым периодом; в долгах — разовый долг с частичным возвратом
- * и комната с событием, тратами и переводом. Даты — от `day`, так демо
+ * и комната с событием, тратами и переводом; чеки магазинов на операции
+ * «Продуктов» двух прошлых месяцев (Р-63). Даты — от `day`, так демо
  * всегда живое.
  *
  * Ядро кладёт эти записи в свою базу `zloty-demo` при её создании;
@@ -22,17 +23,21 @@
 
 import { addDays, addMonths, lastDayOf, monthOf, type DateStr } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
+import { GOODS_CATEGORIES, OTHER_GOODS, starterGoodsId } from '../modules/receipts/import.ts'
 import type {
   Account,
   Balance,
   Category,
   Currency,
   Entry,
+  GoodsCategory,
   Loan,
   Note,
   Person,
   Profile,
   Rate,
+  Receipt,
+  ReceiptLine,
   Recurring,
   Repayment,
   Room,
@@ -96,6 +101,27 @@ const HELD = {
 /** Курс доллара на те же даты — выдуманный. */
 const USD_RUB = [92.4, 90.8, 93.1, 91.6]
 
+/**
+ * Строка демо-чека: цена в рублях. Последняя строка чека добирает сумму
+ * до суммы операции — так сумма строк всегда равна итогу (Р-63).
+ */
+type Item = { text: string; product: string; goods: string; qty: number; unit: ReceiptLine['unit']; rubles: number; pack?: number }
+
+const MILK = (rubles: number): Item => ({
+  text: 'МОЛОКО 3,2% 930МЛ',
+  product: 'Молоко',
+  goods: 'Молочное и яйца',
+  qty: 2,
+  unit: 'pcs',
+  rubles,
+  pack: 0.93,
+})
+const BREAD: Item = { text: 'ХЛЕБ РЖАНОЙ', product: 'Хлеб', goods: 'Хлеб и выпечка', qty: 1, unit: 'pcs', rubles: 62 }
+const APPLES: Item = { text: 'ЯБЛОКИ ВЕС', product: 'Яблоки', goods: 'Овощи и фрукты', qty: 1.5, unit: 'kg', rubles: 140 }
+const SOAP: Item = { text: 'МЫЛО ДЕТСКОЕ', product: 'Мыло', goods: 'Гигиена', qty: 1, unit: 'pcs', rubles: 75 }
+/** Добирает сумму чека: мясо на вес. */
+const MEAT = { text: 'ГОВЯДИНА ВЕС', product: 'Говядина', goods: 'Мясо и рыба', perKg: 900 }
+
 export function demo(day: DateStr): DemoData {
   const at = `${day}T08:00:00.000Z`
   const stamp = Date.parse(at)
@@ -112,7 +138,7 @@ export function demo(day: DateStr): DemoData {
   ]
 
   const bank: Account = { ...base(), name: 'Северный банк', currency: BASE, kind: 'savings', order: 0 }
-  const cash: Account = { ...base(), name: 'Наличные', currency: BASE, kind: 'savings', order: 1 }
+  const cash: Account = { ...base(), name: 'Наличные', currency: BASE, kind: 'savings', cash: true, order: 1 }
   const broker: Account = { ...base(), name: 'Брокерский счёт', currency: SECOND, kind: 'investment', order: 2 }
   const accounts = [bank, cash, broker]
 
@@ -207,6 +233,78 @@ export function demo(day: DateStr): DemoData {
     },
   ]
 
+  // ─── Чеки (Р-63) ─────────────────────────────────────────────────────────
+
+  // Чек — на операцию «Продуктов»: тот же счёт, дата и сумма. Молоко
+  // в «Ромашке» в двух месяцах по разной цене; третий чек — другой сети.
+  const goodsCategories: GoodsCategory[] = []
+  const goodsId = (name: string) => {
+    const id = starterGoodsId(name)
+    if (!goodsCategories.some((each) => each.id === id)) {
+      goodsCategories.push({ id, updatedAt: at, name, order: GOODS_CATEGORIES.indexOf(name) })
+    }
+    return id
+  }
+  const receipts: Receipt[] = []
+  const receiptOn = (
+    month: string | undefined,
+    dom: number,
+    account: Account,
+    shop: string,
+    chain: string,
+    items: readonly Item[],
+    discount = 0,
+  ) => {
+    if (!month) return
+    const date = dateIn(month, dom)
+    const entry = entries.find(
+      (each) => each.date === date && each.accountId === account.id && each.categoryId === categoryId('Продукты'),
+    )
+    if (!entry) return
+    const lines: ReceiptLine[] = items.map((item) => {
+      const line: ReceiptLine = {
+        text: item.text,
+        product: item.product,
+        qty: item.qty,
+        unit: item.unit,
+        price: kop(item.rubles),
+        sum: Math.round(kop(item.rubles) * item.qty),
+        goodsCategoryId: goodsId(item.goods),
+      }
+      if (item.pack) line.pack = item.pack
+      return line
+    })
+    const rest = entry.money.amount + kop(discount) - lines.reduce((total, line) => total + line.sum, 0)
+    lines.push({
+      text: MEAT.text,
+      product: MEAT.product,
+      qty: Math.round((rest / kop(MEAT.perKg)) * 1000) / 1000,
+      unit: 'kg',
+      price: kop(MEAT.perKg),
+      sum: rest,
+      goodsCategoryId: goodsId(MEAT.goods),
+    })
+    if (discount > 0) {
+      lines.push({ text: 'СКИДКА ПО КАРТЕ', qty: 1, unit: 'pcs', sum: kop(discount), discount: true, goodsCategoryId: goodsId(OTHER_GOODS) })
+    }
+    receipts.push({
+      ...base(),
+      date,
+      time: '18:30',
+      shop,
+      chain,
+      accountId: account.id,
+      total: entry.money,
+      categoryId: entry.categoryId,
+      lines,
+      entryId: entry.id,
+      ext: `fiscal:7380000000000001:${receipts.length + 1}:${1000000 + receipts.length}`,
+    })
+  }
+  receiptOn(months[1], 3, bank, 'ООО «Ромашка-Ритейл», магазин 7', 'Ромашка', [MILK(89.9), BREAD, APPLES], 50)
+  receiptOn(months[2], 3, bank, 'ООО «Ромашка-Ритейл», магазин 7', 'Ромашка', [MILK(94.9), BREAD, SOAP])
+  receiptOn(months[2], 7, cash, 'ИП Лютикова, «Васильки»', 'Васильки', [MILK(99), APPLES])
+
   // ─── Долги ───────────────────────────────────────────────────────────────
 
   const me: Person = { ...base(), name: 'Я', self: true }
@@ -260,5 +358,7 @@ export function demo(day: DateStr): DemoData {
     repayments,
     notes,
     specials,
+    goodsCategories,
+    receipts,
   }
 }

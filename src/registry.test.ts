@@ -62,12 +62,53 @@ describe('файл переноса капитала целиком — одни
   })
 })
 
+describe('чек и счёт одним файлом (Р-63)', () => {
+  const receiptFile = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    currencies: [{ code: 'RUB', name: 'Рубль', decimals: 2 }],
+    accounts: [{ name: 'Кошелёк', currency: 'RUB', kind: 'savings' }],
+    receipts: [
+      {
+        shop: 'Магазин у дома',
+        date: '2026-09-20',
+        account: 'Кошелёк',
+        total: 150,
+        lines: [
+          { text: 'МОЛОКО', sum: 100, goods: 'Молочное и яйца' },
+          { text: 'БАТОН', sum: 50, goods: 'Хлеб и выпечка' },
+        ],
+      },
+    ],
+  })
+
+  it('чек ложится на счёт, заведённый этим же файлом, без привязки к операции', () => {
+    const plan = planImport(receiptFile, empty(), ctx)
+    expect(plan.issues).toEqual([])
+    const wallet = plan.writes.accounts?.find((each) => each.name === 'Кошелёк')
+    const receipt = plan.writes.receipts?.[0]
+    expect(receipt?.accountId).toBe(wallet?.id)
+    expect(receipt?.entryId).toBeUndefined()
+    expect(plan.writes.goodsCategories).toHaveLength(2)
+    const forms = plan.added.map((each) => each.forms[0])
+    expect(forms).toContain('чек')
+    expect(forms).toContain('товарная категория')
+  })
+})
+
 describe('промпт', () => {
   it('знает разделы капитала', () => {
     const prompt = importPrompt(empty(), '2026-09-23')
     expect(prompt).toContain('"balances"')
     expect(prompt).toContain('"notes"')
     expect(prompt).toContain('"deferred"')
+  })
+
+  it('знает раздел чеков и стартовые товарные категории', () => {
+    const prompt = importPrompt(empty(), '2026-09-23')
+    expect(prompt).toContain('"receipts"')
+    expect(prompt).toContain('«Молочное и яйца»')
+    expect(prompt).toContain('«Прочее»')
   })
 })
 
