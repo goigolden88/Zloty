@@ -217,6 +217,8 @@ export type AccountDraft = {
   currency: CurrencyCode
   kind: Account['kind']
   ledgerOnly?: boolean
+  /** «Наличные» (Р-63): ставит только человек; у счёта истории не ставится. */
+  cash?: boolean
   /** «Банк недоступен — счёт на паузе» (Р-62). Ставится, только если `canPause`. */
   paused?: boolean
 }
@@ -286,6 +288,9 @@ function fillAccount(draft: AccountDraft, base: { id: string; updatedAt: string;
     kind: draft.kind,
   }
   if (draft.ledgerOnly) account.ledgerOnly = true
+  // Наличные (Р-63) — галочкой человека, ложью не пишется; счёту истории
+  // чеков не бывает.
+  if (draft.cash && !draft.ledgerOnly) account.cash = true
   return account
 }
 

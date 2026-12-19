@@ -131,6 +131,7 @@ function Accounts({ data }: { data: LedgerData }) {
                 {' '}
                 · {account.currency} · {account.kind === 'investment' ? 'вложения' : 'сбережения'}
                 {account.ledgerOnly && ' · счёт истории'}
+                {account.cash && ' · наличные'}
               </span>
               {account.pausedSince && canPause(account) && (
                 <div className="basis">на паузе с {formatDate(account.pausedSince)} — банк недоступен</div>
@@ -231,6 +232,7 @@ function AccountForm({
   const [currency, setCurrency] = useState(record?.currency ?? currencies[0]?.code ?? '')
   const [kind, setKind] = useState<Account['kind']>(record?.kind ?? 'savings')
   const [ledgerOnly, setLedgerOnly] = useState(record?.ledgerOnly === true)
+  const [cash, setCash] = useState(record?.cash === true)
   const [paused, setPaused] = useState(Boolean(record?.pausedSince))
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60).
@@ -239,7 +241,8 @@ function AccountForm({
   // не истории и не в архиве.
   const pausable = record !== null && !ledgerOnly && canPause(record)
 
-  const draft: AccountDraft = { name, currency, kind, ledgerOnly, paused: pausable && paused }
+  // Наличные (Р-63) — у счёта истории флажка нет: чеков на нём не бывает.
+  const draft: AccountDraft = { name, currency, kind, ledgerOnly, cash: !ledgerOnly && cash, paused: pausable && paused }
 
   async function submit() {
     const problem = accountProblem(data, draft, record?.id)
@@ -286,6 +289,19 @@ function AccountForm({
         Пометка нужна одному счёту — тому, на который переносятся итоги прежней таблицы. Иначе они столкнутся
         с выписками тех же месяцев.
       </p>
+
+      {!ledgerOnly && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={cash} onChange={(event) => setCash(event.target.checked)} />
+            Наличные
+          </label>
+          <p className="muted">
+            Выписок по этому счёту не будет: чек, оплаченный с него, сразу станет операцией. Без пометки чек ждёт
+            выписку банка.
+          </p>
+        </>
+      )}
 
       {pausable && record.loadedThrough && (
         <>
