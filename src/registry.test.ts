@@ -96,6 +96,103 @@ describe('чек и счёт одним файлом (Р-63)', () => {
   })
 })
 
+describe('привязка чеков к операциям (Р-63, п. 6)', () => {
+  const rub = { id: 'rub', updatedAt: AT, code: 'RUB', name: 'Рубль', decimals: 2, order: 0 }
+  const cash = { id: 'cash', updatedAt: AT, name: 'Наличные', currency: 'RUB', kind: 'savings' as const, cash: true, order: 0 }
+  const bank = { id: 'bank', updatedAt: AT, name: 'Синий банк', currency: 'RUB', kind: 'savings' as const, order: 1 }
+  const food = { id: 'food', updatedAt: AT, name: 'Продукты', side: 'expense' as const, order: 0 }
+  const milk = { id: 'goods-молочное-и-яйца', updatedAt: AT, name: 'Молочное и яйца', order: 2 }
+
+  function base(): Data {
+    const data = empty()
+    data.currencies = [rub]
+    data.accounts = [cash, bank]
+    data.categories = [food]
+    data.goodsCategories = [milk]
+    return data
+  }
+
+  const check = (account: string, shop = 'Магазин у дома') =>
+    JSON.stringify({
+      format: 'zloty-import',
+      version: 1,
+      receipts: [
+        {
+          shop,
+          date: '2026-09-20',
+          account,
+          total: 150,
+          category: 'Продукты',
+          lines: [{ text: 'МОЛОКО', sum: 150, goods: 'Молочное и яйца' }],
+        },
+      ],
+    })
+
+  const statement = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    entries: [
+      { kind: 'expense', account: 'Синий банк', amount: 150, date: '2026-09-21', category: 'Продукты', bankText: 'МАГАЗИН' },
+    ],
+    checks: [{ account: 'Синий банк', from: '2026-09-01', to: '2026-09-30', opening: 1000, closing: 850 }],
+  })
+
+  it('чек за наличные — сразу операция: «Добавится: 1 чек, 1 запись», мимо сверки выписки', () => {
+    const plan = planImport(check('Наличные'), base(), ctx)
+    expect(plan.issues).toEqual([])
+    expect(plan.added.map((each) => [each.count, each.forms[0]])).toEqual([
+      [1, 'чек'],
+      [1, 'запись'],
+    ])
+    const made = plan.writes.entries?.[0]
+    expect(made).toMatchObject({ kind: 'expense', accountId: 'cash', date: '2026-09-20', categoryId: 'food' })
+    expect(made?.money).toEqual({ amount: 15000, currency: 'RUB' })
+    expect(made?.ext).toBeUndefined()
+    expect(plan.writes.receipts?.[0]?.entryId).toBe(made?.id)
+    expect(plan.writes.accounts ?? []).toEqual([])
+  })
+
+  it('чек по карте ждёт выписку; выписка — «Изменится: 1 чек»; та же выписка снова — ничего', () => {
+    const first = planImport(check('Синий банк'), base(), ctx)
+    expect(first.writes.entries ?? []).toEqual([])
+    const waiting = first.writes.receipts?.[0]
+    expect(waiting?.entryId).toBeUndefined()
+
+    const data = base()
+    data.receipts = waiting ? [waiting] : []
+    const loaded = planImport(statement, data, ctx)
+    const entry = loaded.writes.entries?.find((each) => !each.deleted)
+    expect(loaded.changed).toContainEqual({ count: 1, forms: ['чек', 'чека', 'чеков'] })
+    expect(loaded.writes.receipts?.map((each) => [each.id, each.entryId])).toEqual([[waiting?.id, entry?.id]])
+
+    data.receipts = loaded.writes.receipts ?? []
+    data.entries = loaded.writes.entries ?? []
+    data.accounts = [cash, ...(loaded.writes.accounts ?? [])]
+    const again = planImport(statement, data, ctx)
+    expect(again.changed ?? []).toEqual([])
+    expect(again.writes.receipts ?? []).toEqual([])
+  })
+
+  it('новый чек цепляется к операции, которая уже в базе', () => {
+    const data = base()
+    data.entries = [
+      { id: 'e1', updatedAt: AT, kind: 'expense', accountId: 'bank', money: { amount: 15000, currency: 'RUB' }, date: '2026-09-19', categoryId: 'food', ext: 'k' },
+    ]
+    const plan = planImport(check('Синий банк'), data, ctx)
+    expect(plan.writes.receipts?.[0]?.entryId).toBe('e1')
+    expect(plan.changed ?? []).toEqual([])
+  })
+
+  it('две подходящие операции — заметка, чек без привязки', () => {
+    const data = base()
+    const one = { id: 'e1', updatedAt: AT, kind: 'expense' as const, accountId: 'bank', money: { amount: 15000, currency: 'RUB' }, date: '2026-09-19', categoryId: 'food' }
+    data.entries = [one, { ...one, id: 'e2' }]
+    const plan = planImport(check('Синий банк'), data, ctx)
+    expect(plan.writes.receipts?.[0]?.entryId).toBeUndefined()
+    expect(plan.notes?.map((each) => each.text)).toContain('подходят 2 операции — привяжите на чеке')
+  })
+})
+
 describe('промпт', () => {
   it('знает разделы капитала', () => {
     const prompt = importPrompt(empty(), '2026-09-23')

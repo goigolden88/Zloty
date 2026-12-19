@@ -145,12 +145,12 @@ describe('разбор чека', () => {
     expect((again.writes.receipts?.[0] as Receipt).lines[0]?.goodsCategoryId).toBe(lying.id)
   })
 
-  it('категория учёта не заведена — чек ложится, заметка про операцию без категории', () => {
+  it('категория учёта не заведена — чек ложится, заметка: операция без категории не создастся', () => {
     const plan = importReceipts([receipt({ category: 'Хозтовары' })], data(), ctx())
     expect(plan.writes.receipts).toHaveLength(1)
     expect((plan.writes.receipts?.[0] as Receipt).categoryId).toBeUndefined()
     expect(plan.notes?.map((each) => each.text)).toContain(
-      'категория учёта «Хозтовары» не заведена — операция чека будет без категории',
+      'категория учёта «Хозтовары» не заведена — чек ложится без неё, операцию без категории приложение не создаст',
     )
   })
 
