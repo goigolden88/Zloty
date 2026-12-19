@@ -7,7 +7,9 @@ import {
   fitsReceipt,
   linkReceipts,
   linkToWrite,
+  quantityText,
   RECEIPT_DAYS,
+  receiptHeadline,
   receiptOf,
   unlinkedReceipts,
   unlinkToWrite,
@@ -275,6 +277,17 @@ describe('списки экранов', () => {
       ['busy', true],
       ['far', false],
     ])
+  })
+
+  it('строка у операции: сеть, нет её — магазин; скидка позицией не считается', () => {
+    const lines: Receipt['lines'] = [
+      { text: 'А', qty: 1, unit: 'pcs', sum: 100 },
+      { text: 'Б', qty: 0.334, unit: 'kg', sum: 200 },
+      { text: 'СКИДКА', qty: 1, unit: 'pcs', sum: 10, discount: true },
+    ]
+    expect(receiptHeadline(receipt({ lines }))).toBe('чек · Магазин у дома · 2 позиции')
+    expect(receiptHeadline(receipt({ lines, chain: 'Ромашка' }))).toBe('чек · Ромашка · 2 позиции')
+    expect(quantityText({ qty: 0.334, unit: 'kg' })).toBe('0,334 кг')
   })
 
   it('чеки без операции — живые, свежие сверху; чек операции — живой', () => {

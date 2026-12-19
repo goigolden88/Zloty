@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Category, Entry, SpecialPeriod } from '../app/model.ts'
+import type { Category, Entry, GoodsCategory, Receipt, SpecialPeriod } from '../app/model.ts'
 import { active, activeCategories } from '../modules/ledger/ledger.ts'
 import {
   draftOf,
@@ -22,6 +22,9 @@ import {
 import { type DebtsData } from '../modules/debts/summary.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
 import { linkChoices, linkNote } from '../summary/links.ts'
+import { quantityText, receiptHeadline, receiptOf, unlinkToWrite } from '../summary/receipt-links.ts'
+import { mismatchText, receiptMismatch } from '../modules/receipts/import.ts'
+import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { specialNote } from '../modules/ledger/feed.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
@@ -47,6 +50,7 @@ export function Entries() {
   const entries = useEntries()
   const debts = useDebts()
   const specials = useSpecials()
+  const receipts = useReceipts()
   const [month, setMonth] = useState(() => monthOf(today()))
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<Entry | null>(null)
@@ -160,6 +164,8 @@ export function Entries() {
                       ledger={ledger.data}
                       debts={debts.data}
                       specials={specials.all}
+                      receipt={receiptOf(entry.id, receipts.all)}
+                      goods={receipts.goods}
                       onEdit={setEditing}
                     />
                   ))}
@@ -456,21 +462,100 @@ function LinkPicker({
   )
 }
 
+/**
+ * Строки чека под операцией (Р-63, п. 7): что куплено, сколько и почём.
+ * Чек деньги не считает — сумма операции остаётся банковской, расхождение
+ * строк с итогом называется. «Отвязать» трогает только чек.
+ */
+function ReceiptLines({
+  receipt,
+  goods,
+  ledger,
+}: {
+  receipt: Receipt
+  goods: readonly GoodsCategory[]
+  ledger: LedgerData
+}) {
+  const [error, setError] = useState('')
+  const { busy, once } = useOnce()
+  const currency = findCurrency(ledger.currencies, receipt.total.currency)
+  const show = (amount: number) => formatMoney({ amount, currency: receipt.total.currency }, currency)
+  const goodsName = (id: string | undefined) => goods.find((each) => each.id === id)?.name
+  const mismatch = receiptMismatch(receipt)
+
+  async function unlink() {
+    // Свежий чек из базы, а не с экрана: второй тап не пишет второй раз (Р-60).
+    await once(async () => {
+      const made = unlinkToWrite(await db.get('receipts', receipt.id), nowIso())
+      if ('problem' in made) return setError(made.problem)
+      setError('')
+      await db.put('receipts', made.receipt)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+
+  return (
+    <div className="block">
+      <ul className="plain">
+        {receipt.lines.map((line, at) => (
+          <li key={at} className="line">
+            <div className="line__main">
+              {line.discount ? 'Скидка на чек' : (line.product ?? line.text)}
+              {!line.discount && (
+                <div className="basis">
+                  {quantityText(line)}
+                  {goodsName(line.goodsCategoryId) && ` · ${goodsName(line.goodsCategoryId)}`}
+                </div>
+              )}
+            </div>
+            <div>{line.discount ? `−${show(line.sum)}` : show(line.sum)}</div>
+          </li>
+        ))}
+        <li className="line">
+          <div className="line__main">
+            <b>Итог</b>
+          </div>
+          <div>
+            <b>{show(receipt.total.amount)}</b>
+          </div>
+        </li>
+      </ul>
+      {mismatch && <p className="error">{mismatchText(mismatch, currency)}</p>}
+      <p className="basis">
+        {receipt.shop}
+        {receipt.address && `, ${receipt.address}`} · {formatDate(receipt.date)}
+        {receipt.time && ` ${receipt.time}`}
+      </p>
+      {error && <p className="error">{error}</p>}
+      <div className="row">
+        <button type="button" disabled={busy} onClick={() => void unlink()}>
+          Отвязать
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function EntryLine({
   entry,
   ledger,
   debts,
   specials,
+  receipt,
+  goods,
   onEdit,
 }: {
   entry: Entry
   ledger: LedgerData
   debts: DebtsData
   specials: readonly SpecialPeriod[]
+  /** Чек, привязанный к операции (Р-63); нет — null. */
+  receipt: Receipt | null
+  goods: readonly GoodsCategory[]
   onEdit: (entry: Entry) => void
 }) {
   const [asking, setAsking] = useState(false)
   const [linking, setLinking] = useState(false)
+  const [lines, setLines] = useState(false)
   const category = categoryName(ledger, entry.categoryId)
   const link = linkNote(entry, debts, ledger.currencies)
   // Трата периода называет его (Р-55): особая она не флагом, а датой.
@@ -493,6 +578,8 @@ function EntryLine({
         {/* Сумма банка не подменяется: рядом с ней стоит доля вместе
             с основанием — за что и в какой комнате (Р-31). */}
         {link && <div className="muted">{link}</div>}
+        {receipt && <div className="muted">{receiptHeadline(receipt)}</div>}
+        {receipt && lines && <ReceiptLines receipt={receipt} goods={goods} ledger={ledger} />}
         {linking && <LinkPicker entry={entry} ledger={ledger} debts={debts} onDone={() => setLinking(false)} />}
       </div>
 
@@ -510,6 +597,11 @@ function EntryLine({
           <button type="button" onClick={() => onEdit(entry)}>
             Изменить
           </button>
+          {receipt && (
+            <button type="button" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
+              Чек
+            </button>
+          )}
           {entry.kind !== 'transfer' && (
             <button type="button" onClick={() => setLinking((was) => !was)}>
               {link ? 'Связь' : 'Связать'}

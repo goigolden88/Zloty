@@ -21,7 +21,7 @@
  */
 
 import { formatDate, plural } from '../shared/core/dates.ts'
-import type { Account, Category, Currency, Entry, Receipt } from '../app/model.ts'
+import type { Account, Category, Currency, Entry, Receipt, ReceiptLine } from '../app/model.ts'
 import { makeEntry, type EntryData, type EntryDraft } from '../modules/ledger/entries.ts'
 
 /** На сколько дней дата операции может отстоять от даты чека: банк проводит покупку не сразу. */
@@ -289,6 +289,22 @@ export function unlinkedReceipts(receipts: readonly Receipt[]): Receipt[] {
   return live(receipts)
     .filter((each) => !each.entryId)
     .sort((a, b) => b.date.localeCompare(a.date) || (b.time ?? '').localeCompare(a.time ?? ''))
+}
+
+export const POSITION_FORMS: [string, string, string] = ['позиция', 'позиции', 'позиций']
+
+/** Единица строки словом. */
+export const UNIT_WORDS: Record<ReceiptLine['unit'], string> = { pcs: 'шт', kg: 'кг', l: 'л' }
+
+/** «чек · Ромашка · 3 позиции» — строка у операции; скидка позицией не считается. */
+export function receiptHeadline(receipt: Pick<Receipt, 'chain' | 'shop' | 'lines'>): string {
+  const count = receipt.lines.filter((line) => !line.discount).length
+  return `чек · ${receipt.chain ?? receipt.shop} · ${count} ${plural(count, POSITION_FORMS)}`
+}
+
+/** «0,334 кг» — количество строки с единицей. */
+export function quantityText(line: Pick<ReceiptLine, 'qty' | 'unit'>): string {
+  return `${String(line.qty).replace('.', ',')} ${UNIT_WORDS[line.unit]}`
 }
 
 /** Чек операции: живой, с её `entryId`. Нет — null. */
