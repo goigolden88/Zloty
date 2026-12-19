@@ -83,6 +83,12 @@ export type Account = Base & {
    * и руками. Нет поля — счёт не на паузе.
    */
   pausedSince?: string
+  /**
+   * Наличные: выписок по счёту не будет — чек за них сразу становится
+   * операцией (Р-63). Ставит только человек; ложью не пишется, у счёта
+   * истории не ставится. Нет поля — не наличные.
+   */
+  cash?: boolean
   archived?: boolean
   order: number
 }
@@ -227,6 +233,64 @@ export type SpecialPeriod = Base & {
   title?: string
 }
 
+// ─── Чеки (Р-63) ───────────────────────────────────────────────────────────
+
+/** Строка чека: что куплено, сколько и почём. Живёт внутри чека, не отдельной записью. */
+export type ReceiptLine = {
+  /** Как напечатано: «МОЛ.ПРОСТОКВ 3,2% 930Г» */
+  text: string
+  /** Обычное название от ИИ: «Простокваша» */
+  product?: string
+  /** Количество; дробное законно — это не сумма (0.93 кг). */
+  qty: number
+  unit: 'pcs' | 'kg' | 'l'
+  /** Вес или объём упаковки в кг или л, если напечатан: 930 г → 0.93 */
+  pack?: number
+  /** Цена за единицу, целое в минимальных единицах валюты чека. */
+  price?: number
+  /** Сумма строки со скидкой на неё, целое, положительное. */
+  sum: number
+  /** Строка — скидка на весь чек: вычитается из суммы строк. */
+  discount?: true
+  goodsCategoryId?: string
+}
+
+/**
+ * Чек магазина — подробность операции, а не замена ей (Р-63).
+ *
+ * Связь с операцией держит чек (`entryId`); учёт о чеках не знает.
+ */
+export type Receipt = Base & {
+  /** ГГГГ-ММ-ДД */
+  date: string
+  /** ЧЧ:ММ */
+  time?: string
+  /** Магазин, как на чеке. */
+  shop: string
+  /** Сеть: «Пятёрочка», «Перекрёсток» — ИИ приводит магазин к сети. */
+  chain?: string
+  address?: string
+  /** Чем платили. */
+  accountId: string
+  /** Итог чека. */
+  total: Money
+  /** Категория учёта для операции, если её создаёт чек. */
+  categoryId?: string
+  lines: ReceiptLine[]
+  /** Операция учёта; нет — «чек без операции». */
+  entryId?: string
+  /** Ключ повтора: фискальные ФН/ФД/ФП, нет их — счёт, дата, время, итог, магазин. */
+  ext: string
+  note?: string
+}
+
+/** Товарная категория строки чека: «Молочное и яйца» (Р-63). */
+export type GoodsCategory = Base & {
+  name: string
+  order: number
+  archived?: boolean
+}
+
 // ─── Долги (Р-01, Р-05, Р-30, Р-31) ────────────────────────────────────────
 
 /**
@@ -359,6 +423,8 @@ export type StoreRecord = {
   repayments: Repayment
   notes: Note
   specials: SpecialPeriod
+  goodsCategories: GoodsCategory
+  receipts: Receipt
 }
 
 /**
@@ -394,15 +460,22 @@ export const NOTE_STORES = ['notes'] as const satisfies readonly (keyof StoreRec
 /** Особые периоды трат — версия 4 (Р-55). */
 export const SPECIAL_STORES = ['specials'] as const satisfies readonly (keyof StoreRecord)[]
 
+/** Чеки и их товарные категории — версия 5 (Р-63). Справочник раньше записей. */
+export const RECEIPT_STORES = [
+  'goodsCategories',
+  'receipts',
+] as const satisfies readonly (keyof StoreRecord)[]
+
 /** Порядок, в котором хранилища пишут импорт и слепок: справочники раньше записей. */
 export const SYNCED_STORES = [
   ...V1_STORES,
   ...DEBT_STORES,
   ...NOTE_STORES,
   ...SPECIAL_STORES,
+  ...RECEIPT_STORES,
 ] as const satisfies readonly (keyof StoreRecord)[]
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 /**
  * Первая миграция схемы (Р-30).
@@ -463,7 +536,25 @@ const SPECIALS: Migration = {
   },
 }
 
-export const MIGRATIONS: readonly Migration[] = [DEBTS, NOTES, SPECIALS]
+/**
+ * Четвёртая миграция схемы (Р-63): хранилища товарных категорий и чеков.
+ *
+ * Только добавляет — `additive: true`: записи учёта не трогает. Поле счёта
+ * `cash` шага не требует — оно внутри записи. Индекс — один `updatedAt`.
+ */
+const RECEIPTS: Migration = {
+  to: 5,
+  note: 'Чеки магазинов и товарные категории',
+  additive: true,
+  run: (database) => {
+    for (const store of RECEIPT_STORES) {
+      const created = database.createObjectStore(store, { keyPath: 'id' })
+      created.createIndex('updatedAt', 'updatedAt') // нужен слиянию
+    }
+  },
+}
+
+export const MIGRATIONS: readonly Migration[] = [DEBTS, NOTES, SPECIALS, RECEIPTS]
 
 // ─── Даты записей ──────────────────────────────────────────────────────────
 
