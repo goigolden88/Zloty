@@ -2696,6 +2696,8 @@ async function scenario(profile) {
 
   await basketScenario()
 
+  await goodsScenario()
+
   await demoScenario()
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
@@ -2984,6 +2986,86 @@ async function basketScenario() {
 
   await send('Emulation.clearDeviceMetricsOverride')
   await sleep(300)
+}
+
+/**
+ * Товарные категории (Р-63, п. 3): своя заводится, двойник — отказ словами,
+ * переименованная стартовая уходит в промпт новым именем, а прежнего там нет.
+ */
+async function goodsScenario() {
+  /** Раскрыть блок по заголовку, если свёрнут: что раскрыто, помнит устройство. */
+  const unfold = (title) =>
+    act(`
+      const head = startsWith('.fold__btn', ${JSON.stringify(title)});
+      if (head.getAttribute('aria-expanded') === 'false') head.click();
+    `)
+  const add = (name) =>
+    act(`
+      const field = document.querySelector('input[placeholder="Новая категория"]');
+      set(field, ${JSON.stringify(name)});
+      field.closest('.row').querySelector('button').click();
+    `)
+  /** Строки блока «Товарные категории» — названия, без кнопок. */
+  const goodsNames = () =>
+    run(`(() => {
+      const block = document.querySelector('input[placeholder="Новая категория"]').closest('section');
+      return [...block.querySelectorAll('.plain > li > .line__main')].map((el) => (el.childNodes[0]?.textContent ?? el.value ?? '').trim());
+    })()`)
+
+  await go('/books')
+  await unfold('Товарные категории')
+  await sleep(400)
+  const opened = await screen()
+  check(
+    '«Товарные категории» на «Счетах и категориях» — со стартовыми и подписью про ИИ',
+    has(opened, 'ИИ выбирает только из этого списка') && has(opened, 'Молочное и яйца'),
+    line(opened, 'ИИ выбирает'),
+  )
+
+  await add('Кофе')
+  await sleep(700)
+  const withCoffee = (await goodsNames()) ?? []
+  check('своя товарная категория «Кофе» завелась', withCoffee.includes('Кофе'), withCoffee.join(', '))
+
+  await add('кофе')
+  await sleep(700)
+  const twin = await screen()
+  const twice = (await goodsNames()) ?? []
+  check(
+    'та же «кофе» — отказ «уже есть», второй нет',
+    has(twin, 'товарная категория «кофе» уже есть') && twice.filter((each) => each.toLowerCase() === 'кофе').length === 1,
+    line(twin, 'уже есть'),
+  )
+
+  await act(`
+    const row = [...document.querySelectorAll('.line')].find((el) => el.querySelector('.line__main')?.textContent.trim() === 'Сладкое');
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Переименовать').click();
+  `)
+  await sleep(300)
+  await act(`
+    const field = document.querySelector('li.line > input.line__main');
+    set(field, 'Сладости');
+    blur(field);
+  `)
+  await sleep(700)
+  const renamed = (await goodsNames()) ?? []
+  check(
+    'стартовая «Сладкое» переименована в «Сладости»',
+    renamed.includes('Сладости') && !renamed.includes('Сладкое'),
+    renamed.join(', '),
+  )
+
+  await go('/import')
+  await unfold('Как подготовить файл')
+  await sleep(300)
+  await unfold('Показать промпт')
+  await sleep(400)
+  const prompt = await screen()
+  check(
+    'в промпте — «Кофе» и «Сладости», «Сладкого» нет',
+    has(prompt, '«Кофе»') && has(prompt, '«Сладости»') && !has(prompt, '«Сладкое»'),
+    line(prompt, '«Сладости»') || line(prompt, 'Товарные категории — только'),
+  )
 }
 
 /**
