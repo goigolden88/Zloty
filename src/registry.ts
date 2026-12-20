@@ -342,13 +342,14 @@ function withReceipts(plan: Plan, current: Data, data: Data, ctx: ImportContext)
 /**
  * Промпт для беседы. Разделы собираются со справочниками внутри: беседа
  * обязана знать мои счета, категории и то, по какой день уже загружено
- * (Р-12, пп. 5, 8).
+ * (Р-12, пп. 5, 8). `address` — адрес приложения, где открыт промпт: по нему
+ * беседа собирает ссылку на чек (Р-65).
  */
-export function importPrompt(data: Data, day: DateStr): string {
+export function importPrompt(data: Data, day: DateStr, address?: string): string {
   const ledger = ledgerData(data)
   const lastDays = new Map(data.accounts.map((account) => [account.id, lastDayOn(data.entries, account.id)]))
   return importing.buildPrompt(
-    [...ledgerSpecs(ledger, lastDays), ...receiptsSpecs(data), ...capitalSpecs(data)],
+    [...ledgerSpecs(ledger, lastDays), ...receiptsSpecs(data, address), ...capitalSpecs(data)],
     day,
   )
 }

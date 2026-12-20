@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { config } from './app/config.ts'
 import { db, sync } from './app/core.ts'
+import { RECEIPT_ROUTE } from './modules/receipts/link.ts'
 import { CoreProvider } from './shared/ui/core.tsx'
 import { Layout, type Tab } from './shared/ui/Layout.tsx'
 import { Books } from './screens/Books.tsx'
@@ -11,6 +12,7 @@ import { Entries } from './screens/Entries.tsx'
 import { Help } from './screens/Help.tsx'
 import { Import } from './screens/Import.tsx'
 import { Month } from './screens/Month.tsx'
+import { ReceiptLink } from './screens/ReceiptLink.tsx'
 import { Room } from './screens/Room.tsx'
 import { Settings } from './screens/Settings.tsx'
 
@@ -59,6 +61,9 @@ export function App() {
             <Route path="settings" element={<Settings />} />
             {/* Справка: вход — «?» в шапке «Месяца». */}
             <Route path="help" element={<Help />} />
+            {/* Чек по ссылке из беседы (Р-65): данные — в адресе. До `*`:
+                иначе незнакомый адрес увёл бы на «Месяц» и стёр их. */}
+            <Route path={`${RECEIPT_ROUTE}/:data`} element={<ReceiptLink />} />
             {/* Незнакомый адрес — на главный: приложение открывается,
                 а не показывает пустоту. */}
             <Route path="*" element={<Navigate to="/" replace />} />

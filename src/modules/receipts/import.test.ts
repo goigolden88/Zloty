@@ -75,6 +75,15 @@ describe('промпт раздела чеков', () => {
     expect(list).toHaveLength(GOODS_CATEGORIES.length)
   })
 
+  it('с адресом приложения — абзац о ссылке на чек; без адреса его нет (Р-65)', () => {
+    const address = 'https://example.org/Zloty/'
+    const [withLink] = receiptsSpecs(data(), address)
+    expect(withLink?.about).toContain(`'${address}#/receipt/'`)
+    expect(withLink?.about).toContain('Если можешь запускать код')
+    const [plain] = receiptsSpecs(data())
+    expect(plain?.about).not.toContain('Если можешь запускать код')
+  })
+
   it('переименованная и архивная стартовые уходят из списка, своя живая — в нём', () => {
     const renamed: GoodsCategory = { id: starterGoodsId('Бакалея'), updatedAt: NOW, name: 'Крупы', order: 4 }
     const archived: GoodsCategory = { id: starterGoodsId('Алкоголь'), updatedAt: NOW, name: 'Алкоголь', order: 8, archived: true }
