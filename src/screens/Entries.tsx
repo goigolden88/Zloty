@@ -22,6 +22,7 @@ import {
 import { type DebtsData } from '../modules/debts/summary.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
 import { linkChoices, linkNote } from '../summary/links.ts'
+import { amountWarning, carriedText, entrySnippet, mergeCandidates, mergeEntries } from '../summary/entry-merge.ts'
 import { quantityText, receiptHeadline, receiptOf, unlinkToWrite } from '../summary/receipt-links.ts'
 import { mismatchText, receiptMismatch } from '../modules/receipts/import.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
@@ -165,6 +166,8 @@ export function Entries() {
                       debts={debts.data}
                       specials={specials.all}
                       receipt={receiptOf(entry.id, receipts.all)}
+                      receipts={receipts.all}
+                      entries={entries.all}
                       goods={receipts.goods}
                       onEdit={setEditing}
                     />
@@ -535,12 +538,129 @@ function ReceiptLines({
   )
 }
 
+/** «12.12.2026 · 1 240,00 ₽ · Продукты · ОПЛАТА МАГАЗИН · из выписки» — запись в списке слияния. */
+function mergeLine(data: LedgerData, entry: Entry): string {
+  const parts = [entry.date ? formatDate(entry.date) : '', money(data, entry)]
+  const category = categoryName(data, entry.categoryId)
+  if (category) parts.push(category)
+  const snippet = entrySnippet(entry)
+  if (snippet) parts.push(snippet)
+  if (entry.ext !== undefined) parts.push('из выписки')
+  return parts.filter(Boolean).join(' · ')
+}
+
+/**
+ * «Слить с…» (Р-64): две записи одной покупки — одна. Кандидатов выбирает
+ * человек, приложение дубли не угадывает (Р-19); перед записью — что
+ * останется, что уйдёт и что перейдёт. Само правило — `summary/entry-merge.ts`.
+ */
+function MergePicker({
+  entry,
+  entries,
+  receipts,
+  ledger,
+  onDone,
+}: {
+  entry: Entry
+  entries: readonly Entry[]
+  receipts: readonly Receipt[]
+  ledger: LedgerData
+  onDone: () => void
+}) {
+  const [chosen, setChosen] = useState<Entry | null>(null)
+  const [error, setError] = useState('')
+  const { busy, once } = useOnce()
+  const candidates = mergeCandidates(entry, entries)
+
+  async function merge(other: Entry) {
+    // Обе — из базы, а не с экрана: второй тап приходит раньше перерисовки,
+    // и вторая тогда уже надгробие — «уже слито», ничего не пишется (Р-60).
+    await once(async () => {
+      const made = mergeEntries(
+        await db.get('entries', entry.id),
+        await db.get('entries', other.id),
+        await db.getAll('receipts'),
+        nowIso(),
+      )
+      if ('problem' in made) return setError(made.problem)
+      setError('')
+      if (made.receipts.length > 0) await db.putMany('receipts', made.receipts)
+      await db.putMany('entries', [made.keep, made.gone])
+      onDone()
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+
+  if (candidates.length === 0) {
+    return <p className="muted">Сливать не с чем: нет такой же операции этого счёта рядом по дате.</p>
+  }
+
+  if (!chosen) {
+    return (
+      <div className="block">
+        <p className="muted">С какой записью слить — та же покупка, записанная дважды. Ближайшие по дате — первыми.</p>
+        <ul className="plain">
+          {candidates.map((each) => (
+            <li key={each.id} className="line">
+              <div className="line__main">{mergeLine(ledger, each)}</div>
+              <button type="button" onClick={() => setChosen(each)}>
+                Выбрать
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="row">
+          <button type="button" onClick={onDone}>
+            Отмена
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const plan = mergeEntries(entry, chosen, receipts, nowIso())
+  const currency = findCurrency(ledger.currencies, entry.money.currency)
+  const warning = 'problem' in plan ? null : amountWarning(plan, currency)
+
+  return (
+    <div className="block">
+      {'problem' in plan ? (
+        <p className="error">Слить нельзя: {plan.problem}</p>
+      ) : (
+        <>
+          <p>
+            <b>Останется:</b> {mergeLine(ledger, plan.keep)}
+          </p>
+          <p>
+            <b>Уйдёт:</b> {mergeLine(ledger, plan.gone)}
+          </p>
+          <p className="muted">{carriedText(plan)}</p>
+          {warning && <p className="error">Внимание: {warning}</p>}
+          <p className="muted">Отменить слияние нельзя: ушедшая запись удаляется.</p>
+        </>
+      )}
+      {error && <p className="error">{error}</p>}
+      <div className="form__actions">
+        <button type="button" onClick={onDone}>
+          Отмена
+        </button>
+        {!('problem' in plan) && (
+          <button type="button" className="btn--primary" disabled={busy} onClick={() => void merge(chosen)}>
+            Слить
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function EntryLine({
   entry,
   ledger,
   debts,
   specials,
   receipt,
+  receipts,
+  entries,
   goods,
   onEdit,
 }: {
@@ -550,11 +670,15 @@ function EntryLine({
   specials: readonly SpecialPeriod[]
   /** Чек, привязанный к операции (Р-63); нет — null. */
   receipt: Receipt | null
+  /** Все чеки и все записи — для «Слить с…» (Р-64). */
+  receipts: readonly Receipt[]
+  entries: readonly Entry[]
   goods: readonly GoodsCategory[]
   onEdit: (entry: Entry) => void
 }) {
   const [asking, setAsking] = useState(false)
   const [linking, setLinking] = useState(false)
+  const [merging, setMerging] = useState(false)
   const [lines, setLines] = useState(false)
   const category = categoryName(ledger, entry.categoryId)
   const link = linkNote(entry, debts, ledger.currencies)
@@ -581,6 +705,15 @@ function EntryLine({
         {receipt && <div className="muted">{receiptHeadline(receipt)}</div>}
         {receipt && lines && <ReceiptLines receipt={receipt} goods={goods} ledger={ledger} />}
         {linking && <LinkPicker entry={entry} ledger={ledger} debts={debts} onDone={() => setLinking(false)} />}
+        {merging && (
+          <MergePicker
+            entry={entry}
+            entries={entries}
+            receipts={receipts}
+            ledger={ledger}
+            onDone={() => setMerging(false)}
+          />
+        )}
       </div>
 
       {asking ? (
@@ -607,6 +740,9 @@ function EntryLine({
               {link ? 'Связь' : 'Связать'}
             </button>
           )}
+          <button type="button" aria-expanded={merging} onClick={() => setMerging((was) => !was)}>
+            Слить с…
+          </button>
           <button type="button" onClick={() => setAsking(true)}>
             Удалить
           </button>
