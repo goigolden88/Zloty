@@ -1634,6 +1634,91 @@ async function scenario(profile) {
   await act(`byText('button', 'Сбросить').click();`)
   await sleep(500)
 
+  // ── «Слить с…» (Р-64): та же покупка, что пришла выпиской, внесена ещё
+  //    и руками — две записи. Слияние оставляет запись выписки с категорией
+  //    ручной, и та же выписка снова её не возвращает.
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(500)
+  await act(`
+    const account = [...document.querySelectorAll('select')].find((each) =>
+      [...each.options].some((option) => option.textContent.startsWith('Синий банк')));
+    set(account, [...account.options].find((option) => option.textContent.startsWith('Синий банк')).value);
+    account.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await sleep(300)
+  await act(`
+    set(document.querySelector('input[placeholder="1234,56"]'), '120,50');
+    set(document.querySelector('input[type="date"]'), '2026-09-18');
+    const category = [...document.querySelectorAll('select')].find((each) =>
+      [...each.options].some((option) => option.textContent.trim() === 'Еда'));
+    set(category, [...category.options].find((option) => option.textContent.trim() === 'Еда').value);
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+    const note = [...document.querySelectorAll('.field')].find((el) => el.textContent.includes('Заметка'));
+    set(note.querySelector('input'), 'прогон: дубль');
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Записать').click();`)
+  await sleep(800)
+  const mergeRows = `[...document.querySelectorAll('li.line')].filter((el) =>
+      el.textContent.includes('120,50') &&
+      [...el.querySelectorAll('button')].some((each) => each.textContent.trim() === 'Слить с…'))`
+  check('дубль внесён руками — в месяце две записи на 120,50', (await run(`${mergeRows}.length`)) === 2, 'строки с 120,50')
+
+  await act(`
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('прогон: дубль'));
+    [...row.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Слить с…').click();
+  `)
+  await sleep(600)
+  const candidates = await screen()
+  check('«Слить с…» предлагает запись выписки', has(candidates, 'МЕТРО 120.50 · из выписки'), line(candidates, 'из выписки'))
+  await act(`
+    const row = [...document.querySelectorAll('li.line')].find((el) =>
+      el.textContent.includes('из выписки') && el.textContent.includes('МЕТРО') &&
+      [...el.querySelectorAll('button')].some((each) => each.textContent.trim() === 'Выбрать'));
+    [...row.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Выбрать').click();
+  `)
+  await sleep(500)
+  const preview = await screen()
+  check(
+    'предпросмотр: остаётся запись выписки с категорией ручной',
+    /Останется:[^\n]*Еда · МЕТРО 120\.50 · из выписки/.test(preview),
+    line(preview, 'Останется'),
+  )
+  check('предпросмотр называет, что уйдёт и что перейдёт', has(preview, 'Уйдёт:') && has(preview, 'Перейдёт на оставшуюся: категория, заметка'), line(preview, 'Перейдёт'))
+  // Двойной тап — одно слияние (Р-60).
+  await act(`
+    const button = byText('button', 'Слить');
+    button.click();
+    button.click();
+  `)
+  await sleep(900)
+  const merged = await screen()
+  check('после слияния в месяце одна запись на 120,50', (await run(`${mergeRows}.length`)) === 1, 'строки с 120,50')
+  check(
+    'у неё категория ручной и обе заметки',
+    (await run(`${mergeRows}.some((el) => el.textContent.includes('Еда') && el.textContent.includes('поправил руками · прогон: дубль'))`)) === true,
+    line(merged, 'прогон: дубль'),
+  )
+  check('двойной тап не написал «не записалось»', !has(merged, 'не записалось'), line(merged, 'не записалось'))
+
+  await go('/import')
+  await act(`
+    const field = document.querySelector('.import__text');
+    set(field, ${JSON.stringify(FILE)});
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const afterMerge = await screen()
+  check(
+    'та же выписка после слияния — «Уже есть», добавлять нечего',
+    has(afterMerge, 'Добавлять нечего') && has(afterMerge, 'Уже есть — пропущено'),
+    line(afterMerge, 'Уже есть — пропущено'),
+  )
+  await go('/entries')
+  await sleep(400)
+  check('слитая запись не вернулась', (await run(`${mergeRows}.length`)) === 1, 'строки с 120,50')
+
   // ── Долги: люди, разовый долг с возвратом, комната с событием и тратой.
   // Экранов долгов тестами не покрыть — их проверяет только этот прогон.
   await go('/debts')
