@@ -83,3 +83,93 @@
 .capital-actions {
   margin-bottom: 16px;
 }
+
+/* «Корзина» (Р-66): строка товарной категории — название и сумма, под ними
+   полоса длины доли. Полоса — CSS, а не столбики ядра: подписи столбиков
+   короткие, пятнадцать названий под ними на телефоне не лягут. */
+.basket-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+
+.basket-row__sum {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.basket-bar {
+  grid-column: 1 / -1;
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.basket-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--chart);
+}
+
+/* Частый товар — кнопкой во всю ширину: касание раскрывает цену под ним. */
+.basket-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.basket-item[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+
+.basket-item__name {
+  font-weight: 600;
+}
+
+.basket-price {
+  margin-top: 8px;
+}
+
+/* Линия цен (`screens/LineChart.tsx`): оси и подписи — классами столбиков
+   ядра, свои здесь только ломаная и точки. */
+.line-chart__path {
+  fill: none;
+  stroke: var(--chart);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.line-chart__mark {
+  fill: var(--chart);
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+
+.line-chart__hit {
+  fill: transparent;
+}
+
+.line-chart__dot {
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.line-chart__dot:focus-visible .line-chart__mark {
+  stroke: var(--text);
+}

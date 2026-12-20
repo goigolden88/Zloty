@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CHANGES } from '../changes.ts'
 import { db } from '../app/core.ts'
-import type { Account, Category, Currency, Entry, Money, Receipt, SpecialPeriod } from '../app/model.ts'
+import type { Account, Category, Currency, Entry, GoodsCategory, Money, Receipt, SpecialPeriod } from '../app/model.ts'
 import { SYNCED_STORES } from '../app/model.ts'
 import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
 import { monthRecorded, pausedIn, type Recorded } from '../modules/ledger/entries.ts'
@@ -65,6 +65,7 @@ import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { WhatsNew } from '../shared/screens/WhatsNew.tsx'
 import { useFirstRun } from '../shared/screens/useFirstRun.ts'
 import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
+import { Basket } from './Basket.tsx'
 import { Welcome } from './Welcome.tsx'
 
 /** Сколько месяцев показывают столбики. */
@@ -184,6 +185,7 @@ export function Month() {
             accounts={ledger.data.accounts}
             debts={debts.data}
             receipts={receipts.all}
+            goods={receipts.goods}
           />
         </>
       )}
@@ -201,6 +203,7 @@ function Report({
   accounts,
   debts,
   receipts,
+  goods,
 }: {
   month: string
   onMonth: (month: string) => void
@@ -212,6 +215,8 @@ function Report({
   debts: DebtsData
   /** Чеки (Р-63): «Месяц» показывает те, что без операции; в числа они не входят. */
   receipts: readonly Receipt[]
+  /** Товарные категории — названия строк «Корзины» (Р-66). */
+  goods: readonly GoodsCategory[]
 }) {
   const now = today()
   // По какое число доведены записи — тем же правилом, каким промпт импорта
@@ -406,6 +411,15 @@ function Report({
           </p>
         )}
       </div>
+
+      {/* Чеки объясняют расход, а не считают его: числа выше от «Корзины»
+          не зависят (Р-66). */}
+      <Basket
+        receipts={receipts}
+        goods={goods}
+        month={month}
+        ctx={{ base: data.base, currencies: data.currencies, rates: data.rates }}
+      />
     </>
   )
 }
