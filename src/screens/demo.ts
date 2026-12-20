@@ -23,7 +23,7 @@
 
 import { addDays, addMonths, lastDayOf, monthOf, type DateStr } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
-import { GOODS_CATEGORIES, OTHER_GOODS, starterGoodsId } from '../modules/receipts/import.ts'
+import { GOODS_CATEGORIES, OTHER_GOODS, starterGoodsId } from '../modules/receipts/goods.ts'
 import type {
   Account,
   Balance,
