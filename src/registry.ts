@@ -12,10 +12,12 @@
  * «Операций». Строки всё равно собираются здесь — это договор семьи,
  * и когда появятся долги и снимки, они лягут в тот же список.
  *
- * Образец — `registry.ts` «Трапезы» (её Р-53). Своё здесь — два места, где
+ * Образец — `registry.ts` «Трапезы» (её Р-53). Своё здесь — три места, где
  * импорт не только добавляет: итог периода, заменённый операциями, уходит
- * надгробием (Р-02), а сошедшаяся сверка правит счёт отметкой `loadedThrough`
- * (Р-26). Оба названы в сводке своим словом — `removed` и `changed` (Я-07 ядра).
+ * надгробием (Р-02), сошедшаяся сверка правит счёт отметкой `loadedThrough`
+ * (Р-26), а чек базы, дождавшийся своей операции из выписки, получает
+ * `entryId` (Р-63). Все названы в сводке своим словом — `removed` и `changed`
+ * (Я-07 ядра).
  */
 
 import type { Snapshot } from './shared/core/db.ts'
@@ -56,8 +58,10 @@ import {
   TOTAL_FORMS,
   type LedgerImportData,
 } from './modules/ledger/import.ts'
+import { linkReceipts } from './summary/receipt-links.ts'
 import {
   importReceipts,
+  RECEIPT_FORMS,
   receiptsImportSpec,
   receiptsSpecs,
   type ReceiptsImportData,
@@ -83,7 +87,8 @@ const SECTIONS: readonly Section[] = [
   { spec: categoriesImportSpec, run: (raw, data, ctx) => importCategories(raw, ledgerData(data), ctx) },
   { spec: ratesImportSpec, run: (raw, data, ctx) => importRates(raw, ledgerData(data), ctx) },
   { spec: entriesImportSpec, run: (raw, data, ctx) => importEntries(raw, ledgerData(data), ctx) },
-  // Чеки (Р-63): привязки к операции здесь нет — `entryId` не ставится.
+  // Чеки (Р-63): привязка к операции — не здесь, а после сверки выписки
+  // (`withReceipts`): ей нужны операции, которые сверку прошли.
   { spec: receiptsImportSpec, run: (raw, data, ctx) => importReceipts(raw, receiptsData(data), ctx) },
   { spec: balancesImportSpec, run: (raw, data, ctx) => importBalances(raw, capitalData(data), ctx) },
   { spec: notesImportSpec, run: (raw, data, ctx) => importNotes(raw, capitalData(data), ctx) },
@@ -214,7 +219,9 @@ export function planImport(text: string, data: Data, ctx: ImportContext): Plan {
   // и взятые отсюда же посчитались бы дважды.
   const forChecks = { ...ledgerData(current), entries: ledgerData(data).entries }
   const plan = withChecks(mergeResults(results), sections[checksImportSpec.section], forChecks)
-  return withReplacedTotals(plan, data, ctx.now)
+  // Чеки — последними: им нужны операции, уже прошедшие сверку, а операция,
+  // созданная чеком за наличные, в сверку выписки не идёт (Р-16, Р-63).
+  return withReceipts(withReplacedTotals(plan, data, ctx.now), current, data, ctx)
 }
 
 /**
@@ -274,6 +281,60 @@ function withReplacedTotals(plan: Plan, data: Data, now: string): Plan {
     notes: [
       ...(plan.notes ?? []),
       ...notes.map((text) => ({ section: entriesImportSpec.section, title: 'итог периода', text })),
+    ],
+  }
+}
+
+/**
+ * Привязка чеков к операциям (Р-63, п. 6) — `summary/receipt-links.ts`.
+ *
+ * Новый чек ищет операцию в базе и в этом файле; чек базы без операции —
+ * среди пришедших. Привязанный чек базы — «Изменится» (Я-07 ядра), операция
+ * чека за наличные — «Добавится», несколько подходящих — заметка: выбирает
+ * человек на чеке.
+ *
+ * `current` — база вместе с разобранным файлом: справочники, заведённые им
+ * же (счёт, категория), нужны созданию операции. Операции и чеки базы —
+ * из `data`, пришедшие — из плана: он уже прошёл сверку и замену итогов.
+ */
+function withReceipts(plan: Plan, current: Data, data: Data, ctx: ImportContext): Plan {
+  const fresh = plan.writes.receipts ?? []
+  const incoming = (plan.writes.entries ?? []).filter((each) => !each.deleted)
+  const waiting = data.receipts.some((each) => !each.deleted && !each.entryId)
+  if (fresh.length === 0 && !(waiting && incoming.length > 0)) return plan
+
+  const result = linkReceipts({
+    fresh,
+    receipts: data.receipts,
+    entries: data.entries,
+    incoming,
+    accounts: current.accounts,
+    currencies: current.currencies,
+    categories: current.categories,
+    newId: ctx.newId,
+    now: ctx.now,
+  })
+
+  const added = result.entries.length === 0 || plan.added.some((each) => each.forms === ENTRY_FORMS)
+    ? plan.added.map((each) =>
+        each.forms === ENTRY_FORMS ? { ...each, count: each.count + result.entries.length } : each,
+      )
+    : [...plan.added, { count: result.entries.length, forms: ENTRY_FORMS }]
+
+  return {
+    ...plan,
+    writes: {
+      ...plan.writes,
+      receipts: result.receipts,
+      ...(result.entries.length > 0 ? { entries: [...(plan.writes.entries ?? []), ...result.entries] } : {}),
+    },
+    added,
+    changed: [...(plan.changed ?? []), { count: result.linked, forms: RECEIPT_FORMS }].filter(
+      (each) => each.count > 0,
+    ),
+    notes: [
+      ...(plan.notes ?? []),
+      ...result.notes.map((each) => ({ section: receiptsImportSpec.section, ...each })),
     ],
   }
 }

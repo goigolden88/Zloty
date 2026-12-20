@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CHANGES } from '../changes.ts'
 import { db } from '../app/core.ts'
-import type { Account, SpecialPeriod } from '../app/model.ts'
+import type { Account, Category, Currency, Entry, Money, Receipt, SpecialPeriod } from '../app/model.ts'
 import { SYNCED_STORES } from '../app/model.ts'
 import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
 import { monthRecorded, pausedIn, type Recorded } from '../modules/ledger/entries.ts'
@@ -13,6 +13,14 @@ import { type DebtsData } from '../modules/debts/summary.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
 import { debtsForReport } from '../summary/debts-report.ts'
 import { monthData } from '../summary/month-data.ts'
+import {
+  createToWrite,
+  entryChoices,
+  linkToWrite,
+  RECEIPT_DAYS,
+  unlinkedReceipts,
+} from '../summary/receipt-links.ts'
+import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { incomeNotEntered, type RecurringData } from '../modules/ledger/recurring.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
@@ -48,7 +56,8 @@ import {
   type Sum,
 } from '../modules/ledger/month.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
-import { addMonths, formatDate, formatMonth, MONTHS_SHORT, monthOf, plural, today } from '../shared/core/dates.ts'
+import { addMonths, formatDate, formatMonth, MONTHS_SHORT, monthOf, nowIso, plural, today } from '../shared/core/dates.ts'
+import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { DemoOffer } from '../shared/ui/Demo.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
@@ -79,6 +88,7 @@ export function Month() {
   const rates = useRates()
   const debts = useDebts()
   const specials = useSpecials()
+  const receipts = useReceipts()
   const [month, setMonth] = useState(() => monthOf(today()))
 
   // В демо «Что нового» не показывается: демо-база с записями, но без
@@ -173,6 +183,7 @@ export function Month() {
             }}
             accounts={ledger.data.accounts}
             debts={debts.data}
+            receipts={receipts.all}
           />
         </>
       )}
@@ -189,6 +200,7 @@ function Report({
   waiting,
   accounts,
   debts,
+  receipts,
 }: {
   month: string
   onMonth: (month: string) => void
@@ -198,6 +210,8 @@ function Report({
   waiting: RecurringData
   accounts: readonly Account[]
   debts: DebtsData
+  /** Чеки (Р-63): «Месяц» показывает те, что без операции; в числа они не входят. */
+  receipts: readonly Receipt[]
 }) {
   const now = today()
   // По какое число доведены записи — тем же правилом, каким промпт импорта
@@ -306,6 +320,12 @@ function Report({
         <MissingNote list={[...report.income.missing, ...report.expense.missing]} />
         <PeriodsNote report={report} show={show} />
       </div>
+
+      <ReceiptsBlock
+        receipts={receipts}
+        entries={data.entries}
+        ledger={{ accounts, currencies: data.currencies, categories: waiting.categories }}
+      />
 
       <SpecialsBlock list={data.specials ?? []} month={month} />
 
@@ -695,6 +715,177 @@ function SpecialsBlock({ list, month }: { list: readonly SpecialPeriod[]; month:
         </div>
       )}
     </Fold>
+  )
+}
+
+// ─── Чеки без операции (Р-63, п. 6–7) ──────────────────────────────────────
+
+/** Справочники, по которым чек показывается и из которого собирается операция. */
+type Books = {
+  accounts: readonly Account[]
+  currencies: readonly Currency[]
+  categories: readonly Category[]
+}
+
+/**
+ * Чеки, которые ещё ни к чему не привязаны. Чек по карте ждёт выписку и
+ * цепляется сам; здесь — то, что сам не нашёл: несколько похожих покупок,
+ * наличные без галочки, выписки не будет. Чек деньги не считает: числа
+ * «Месяца» от этого блока не зависят. Нет таких чеков — нет и блока.
+ */
+function ReceiptsBlock({
+  receipts,
+  entries,
+  ledger,
+}: {
+  receipts: readonly Receipt[]
+  entries: readonly Entry[]
+  ledger: Books
+}) {
+  const list = unlinkedReceipts(receipts)
+  if (list.length === 0) return null
+
+  return (
+    <Fold id="month:receipts" title="Чеки без операции" summary={<span className="muted">{list.length}</span>}>
+      <p className="basis">
+        чек по карте ждёт выписку и привязывается к своей операции сам — по счёту, сумме итога и дате ±
+        {RECEIPT_DAYS} {plural(RECEIPT_DAYS, ['день', 'дня', 'дней'])}. Здесь — те, что своей не нашли
+      </p>
+      <ul className="plain">
+        {list.map((each) => (
+          <UnlinkedReceipt key={each.id} receipt={each} receipts={receipts} entries={entries} ledger={ledger} />
+        ))}
+      </ul>
+    </Fold>
+  )
+}
+
+function UnlinkedReceipt({
+  receipt,
+  receipts,
+  entries,
+  ledger,
+}: {
+  receipt: Receipt
+  receipts: readonly Receipt[]
+  entries: readonly Entry[]
+  ledger: Books
+}) {
+  const [picking, setPicking] = useState(false)
+  const [chosen, setChosen] = useState('')
+  const [sure, setSure] = useState(false)
+  const [message, setMessage] = useState('')
+  const { busy, once } = useOnce()
+  const show = (money: Money) => formatMoney(money, findCurrency(ledger.currencies, money.currency))
+  const account = ledger.accounts.find((each) => each.id === receipt.accountId)
+  const categories = new Map(ledger.categories.map((each) => [each.id, each.name]))
+  const choices = picking ? entryChoices(receipt, entries, receipts) : []
+
+  // Перед записью — свежий чек и записи из базы, а не с экрана: второй
+  // быстрый тап приходит раньше перерисовки (Р-60).
+  async function link() {
+    if (!chosen) return setMessage('выберите операцию')
+    await once(async () => {
+      const made = linkToWrite(
+        await db.get('receipts', receipt.id),
+        chosen,
+        await db.getAll('entries'),
+        await db.getAll('receipts'),
+        nowIso(),
+      )
+      if ('problem' in made) return setMessage(made.problem)
+      setMessage('')
+      await db.put('receipts', made.receipt)
+    }).catch((failure: unknown) => setMessage(notSaved(failure)))
+  }
+
+  async function create() {
+    await once(async () => {
+      const made = createToWrite(
+        await db.get('receipts', receipt.id),
+        { ...ledger, entries: await db.getAll('entries') },
+        ulid(),
+        nowIso(),
+      )
+      if ('problem' in made) return setMessage(made.problem === 'уже привязан' ? made.problem : `не создана: ${made.problem}`)
+      setMessage('')
+      if (made.entry) await db.put('entries', made.entry)
+      await db.put('receipts', made.receipt)
+    }).catch((failure: unknown) => setMessage(notSaved(failure)))
+  }
+
+  return (
+    <li className="line">
+      <div className="line__main">
+        <b>{receipt.chain ?? receipt.shop}</b> <span className="muted">· {show(receipt.total)}</span>
+        <div className="basis">
+          {formatDate(receipt.date)}
+          {receipt.time && ` ${receipt.time}`} · {account?.name ?? 'счёт не найден'}
+          {receipt.chain && ` · ${receipt.shop}`}
+        </div>
+
+        {picking && (
+          <div className="form">
+            {choices.length === 0 ? (
+              <p className="muted">На этом счёте нет ни одного расхода с датой — привязывать не к чему.</p>
+            ) : (
+              <label className="field">
+                Операция счёта — ближайшие по дате первыми
+                <select value={chosen} onChange={(event) => setChosen(event.target.value)}>
+                  <option value="">— не выбрана —</option>
+                  {choices.map(({ entry, taken }) => (
+                    <option key={entry.id} value={entry.id} disabled={taken}>
+                      {formatDate(entry.date ?? '')} · {show(entry.money)}
+                      {entry.categoryId && ` · ${categories.get(entry.categoryId) ?? ''}`}
+                      {(entry.bankText ?? entry.note) && ` · ${entry.bankText ?? entry.note}`}
+                      {taken && ' · уже с чеком'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="form__actions">
+              <button type="button" onClick={() => setPicking(false)}>
+                Отмена
+              </button>
+              <button type="button" className="btn--primary" disabled={busy || !chosen} onClick={() => void link()}>
+                Привязать
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="row row--wrap">
+          {!picking && (
+            <button type="button" onClick={() => setPicking(true)}>
+              Привязать к…
+            </button>
+          )}
+          <button type="button" disabled={busy} onClick={() => void create()}>
+            Создать операцию сейчас
+          </button>
+          {sure ? (
+            <>
+              <button type="button" className="btn--danger" onClick={() => void db.remove('receipts', receipt.id)}>
+                Точно удалить
+              </button>
+              <button type="button" onClick={() => setSure(false)}>
+                Оставить
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setSure(true)}>
+              Удалить чек
+            </button>
+          )}
+        </div>
+        <p className="basis">
+          «Создать операцию сейчас» — если выписки не будет. Если выписка потом придёт с этой покупкой —
+          будет дубль, его сольёт «Слить с…»
+        </p>
+        {message && <p className="error">{message}</p>}
+      </div>
+    </li>
   )
 }
 

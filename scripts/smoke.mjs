@@ -2607,6 +2607,8 @@ async function scenario(profile) {
     ].join(' · '),
   )
 
+  await receiptsScenario()
+
   await demoScenario()
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
@@ -2626,6 +2628,112 @@ async function scenario(profile) {
     `работник ${controlled ? 'управляет' : 'не управляет'} страницей`,
   )
   await offline(false)
+}
+
+/**
+ * Чек находит свою операцию (Р-63, п. 6–7). После галочки «Наличные» и после
+ * счётчика чеков в «О приложении»: чеки здесь добавляются, а операция
+ * за наличные меняет суммы месяца — числа сценария выше уже проверены.
+ *
+ * Чек первой части сценария — без категории, на «Наличные» до галочки —
+ * ждёт в «Чеках без операции»; на нём проверяется «Удалить чек». Дальше:
+ * чек за наличные — сразу операция, «Чек» раскрывает строки; чек по карте —
+ * «Чеки без операции 1»; выписка через день — «Изменится: 1 чек», блок
+ * пропал; ещё чек — «Создать операцию сейчас». Всё выдумано.
+ */
+async function receiptsScenario() {
+  /** Разобрать файл на экране импорта: текст сводки. `load` — и записать. */
+  async function importFile(file, load) {
+    await go('/import')
+    await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify(file))});`)
+    await sleep(300)
+    await act(`byText('button', 'Разобрать').click();`)
+    await sleep(700)
+    const plan = await screen()
+    if (load) {
+      await act(`startsWith('button', 'Загрузить ').click();`)
+      await sleep(900)
+    }
+    return plan
+  }
+  const receipt = (account, date, shop, total, line) => ({
+    format: 'zloty-import',
+    version: 1,
+    receipts: [{ shop, date, time: '12:00', account, total, category: 'Транспорт', lines: [line] }],
+  })
+  const BLOCK = /Чеки без операции\s*·\s*(\d+)/i
+
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  const before = await screen()
+  check('чек без категории ждёт в «Чеках без операции»', BLOCK.exec(before)?.[1] === '1', line(before, 'Чеки без операции'))
+  await act(`byText('button', 'Удалить чек').click();`)
+  await sleep(300)
+  await act(`byText('button', 'Точно удалить').click();`)
+  await sleep(700)
+  const removed = await screen()
+  check('«Удалить чек» — со второго нажатия; чеков без операции нет — нет и блока', !BLOCK.test(removed), line(removed, 'Чеки без операции'))
+
+  const cashPlan = await importFile(
+    receipt('Наличные', '2026-09-14', 'Лавка «Прогон»', 55, {
+      text: 'КЕФИР 1% 900Г', product: 'Кефир', qty: 1, unit: 'шт', sum: 55, goods: 'Молочное и яйца',
+    }),
+    true,
+  )
+  check('чек за наличные — «Добавится: 1 чек, 1 запись»', /Добавится:[^\n]*1 чек, 1 запись/.test(cashPlan), line(cashPlan, 'Добавится:'))
+
+  await go('/entries')
+  const entries = await screen()
+  check('в «Операциях» у операции — «чек»', has(entries, 'чек · Лавка «Прогон» · 1 позиция'), line(entries, 'чек ·'))
+  await act(`byText('button', 'Чек').click();`)
+  await sleep(400)
+  const opened = await screen()
+  check('«Чек» раскрывает строки: название, количество, итог', has(opened, 'Кефир') && has(opened, '1 шт') && has(opened, 'Отвязать'), line(opened, 'Кефир'))
+
+  const cardPlan = await importFile(
+    receipt('Синий банк', '2026-09-15', 'Пекарня «Прогон»', 64, { text: 'ХЛЕБ', sum: 64, goods: 'Хлеб и выпечка' }),
+    true,
+  )
+  check('чек по карте операции не заводит', /Добавится:[^\n]*1 чек/.test(cardPlan) && !/Добавится:[^\n]*запис/.test(cardPlan), line(cardPlan, 'Добавится:'))
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  const waiting = await screen()
+  check('на «Месяце» — «Чеки без операции 1»', BLOCK.exec(waiting)?.[1] === '1', line(waiting, 'Чеки без операции'))
+
+  const statement = {
+    format: 'zloty-import',
+    version: 1,
+    entries: [
+      { kind: 'expense', account: 'Синий банк', amount: 64, date: '2026-09-16', category: 'Транспорт', bankText: 'ПЕКАРНЯ ПРОГОН' },
+    ],
+    checks: [{ account: 'Синий банк', from: '2026-09-16', to: '2026-09-16', income: 0, expense: 64 }],
+  }
+  const statementPlan = await importFile(statement, true)
+  check('выписка через день — «Изменится: 1 чек»', /Изменится:[^\n]*1 чек(?![а-я])/.test(statementPlan), line(statementPlan, 'Изменится:'))
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  const linked = await screen()
+  check('чек привязался — блок пропал', !BLOCK.test(linked), line(linked, 'Чеки без операции'))
+  const again = await importFile(statement, false)
+  check('та же выписка снова ничего не меняет', !/Изменится:/.test(again), line(again, 'Уже есть'))
+
+  await importFile(
+    receipt('Синий банк', '2026-09-15', 'Киоск «Прогон»', 33, { text: 'ГАЗЕТА', sum: 33, goods: 'Прочее' }),
+    true,
+  )
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  await act(`byText('button', 'Создать операцию сейчас').click();`)
+  await sleep(900)
+  const created = await screen()
+  check('«Создать операцию сейчас» — блок пропал', !BLOCK.test(created), line(created, 'Чеки без операции'))
+  await go('/entries')
+  const withCreated = await screen()
+  check('операция по чеку появилась', has(withCreated, 'Киоск «Прогон» · по чеку') && has(withCreated, 'чек · Киоск «Прогон»'), line(withCreated, 'Киоск'))
 }
 
 /**
