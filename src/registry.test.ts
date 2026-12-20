@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { SYNCED_STORES } from './app/model.ts'
 import { fetchRates, RATE_SOURCE } from './modules/money/currency-api.ts'
 import { importPrompt, planImport, type Data } from './registry.ts'
+import { mergeEntries } from './summary/entry-merge.ts'
 
 /** Всё выдумано: счета, суммы, заметки (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-23T10:00:00.000Z'
@@ -190,6 +191,77 @@ describe('привязка чеков к операциям (Р-63, п. 6)', () 
     const plan = planImport(check('Синий банк'), data, ctx)
     expect(plan.writes.receipts?.[0]?.entryId).toBeUndefined()
     expect(plan.notes?.map((each) => each.text)).toContain('подходят 2 операции — привяжите на чеке')
+  })
+})
+
+describe('«Слить с…» и повтор выписки (Р-64)', () => {
+  const rub = { id: 'rub', updatedAt: AT, code: 'RUB', name: 'Рубль', decimals: 2, order: 0 }
+  const bank = { id: 'bank', updatedAt: AT, name: 'Синий банк', currency: 'RUB', kind: 'savings' as const, order: 0 }
+  const food = { id: 'food', updatedAt: AT, name: 'Продукты', side: 'expense' as const, order: 0 }
+  const gifts = { id: 'gifts', updatedAt: AT, name: 'Подарки', side: 'expense' as const, order: 1 }
+  const hand = {
+    id: 'hand',
+    updatedAt: AT,
+    kind: 'expense' as const,
+    accountId: 'bank',
+    money: { amount: 15000, currency: 'RUB' },
+    date: '2026-09-20',
+    categoryId: 'gifts',
+    note: 'подарок',
+  }
+  const statement = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    entries: [
+      { kind: 'expense', account: 'Синий банк', amount: 150, date: '2026-09-21', category: 'Продукты', bankText: 'МАГАЗИН' },
+    ],
+    checks: [{ account: 'Синий банк', from: '2026-09-01', to: '2026-09-30', opening: 1000, closing: 850 }],
+  })
+
+  it('слитая запись выписки не возвращается: та же выписка снова — «Уже есть», ничего не добавится', () => {
+    const data = empty()
+    data.currencies = [rub]
+    data.accounts = [bank]
+    data.categories = [food, gifts]
+
+    // Выписка загружена, потом та же покупка внесена руками — две записи.
+    const first = planImport(statement, data, ctx)
+    expect(first.issues).toEqual([])
+    const loaded = first.writes.entries?.[0]
+    expect(loaded?.ext).toBeDefined()
+    data.accounts = first.writes.accounts ?? [bank]
+    data.entries = [...(first.writes.entries ?? []), hand]
+
+    const merged = mergeEntries(hand, loaded, [], AT)
+    if ('problem' in merged) throw new Error(merged.problem)
+    expect(merged.keep).toMatchObject({ id: loaded?.id, categoryId: 'gifts', bankText: 'МАГАЗИН' })
+    expect(merged.gone).toMatchObject({ id: 'hand', deleted: true })
+    data.entries = [merged.keep, merged.gone]
+
+    // Сверка сходится — надгробие в обороты не входит; запись не вернулась.
+    const again = planImport(statement, data, ctx)
+    expect(again.issues).toEqual([])
+    expect(again.writes.entries ?? []).toEqual([])
+    expect(again.skipped).toBe(1)
+  })
+
+  it('надгробием ушла запись выписки (две из выписки) — её ключ всё равно держит повтор', () => {
+    const data = empty()
+    data.currencies = [rub]
+    data.accounts = [bank]
+    data.categories = [food, gifts]
+    const first = planImport(statement, data, ctx)
+    const loaded = first.writes.entries?.[0]
+    const twin = loaded && { ...loaded, id: 'twin', ext: 'другой-ключ' }
+    const merged = mergeEntries(twin, loaded, [], AT)
+    if ('problem' in merged) throw new Error(merged.problem)
+    expect(merged.gone.id).toBe(loaded?.id)
+    data.accounts = first.writes.accounts ?? [bank]
+    data.entries = [merged.keep, merged.gone]
+
+    const again = planImport(statement, data, ctx)
+    expect(again.issues).toEqual([])
+    expect(again.writes.entries ?? []).toEqual([])
   })
 })
 
