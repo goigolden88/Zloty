@@ -2819,6 +2819,55 @@ async function receiptsScenario() {
   await go('/entries')
   const withCreated = await screen()
   check('операция по чеку появилась', has(withCreated, 'Киоск «Прогон» · по чеку') && has(withCreated, 'чек · Киоск «Прогон»'), line(withCreated, 'Киоск'))
+
+  await receiptLinkScenario(receipt)
+}
+
+/**
+ * Чек по ссылке `#/receipt/<данные>` (Р-65). Данные собираются в странице
+ * тем же способом, что в приложении (`modules/receipts/link.ts`): JSON →
+ * UTF-8 → `CompressionStream('deflate')` → base64url без `=`. Импортировать
+ * модуль в прогон нельзя — он собран в бандл.
+ */
+async function receiptLinkScenario(receipt) {
+  const file = receipt('Синий банк', '2026-09-17', 'Аптека «Прогон»', 41, { text: 'ПЛАСТЫРЬ', sum: 41, goods: 'Прочее' })
+  const data = await run(`(async () => {
+    const bytes = new TextEncoder().encode(${JSON.stringify(JSON.stringify(file))});
+    const packed = new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate')));
+    const out = new Uint8Array(await packed.arrayBuffer());
+    let binary = '';
+    for (const byte of out) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+  })()`)
+  check('ссылка на чек собрана в странице', typeof data === 'string' && data.length > 0, String(data).slice(0, 40))
+
+  await go(`/receipt/${data}`)
+  await waitFor(`document.body.innerText.includes('Добавится:')`)
+  const plan = await screen()
+  check(
+    'ссылка открыла «Чек по ссылке» со сводкой — «Добавится: 1 чек»',
+    has(plan, 'Чек по ссылке') && /Добавится:[^\n]*1 чек/.test(plan),
+    line(plan, 'Добавится:') || line(plan, 'Чек по ссылке'),
+  )
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await waitFor(`document.body.innerText.includes('Чек записан')`, 3000)
+  const written = await screen()
+  check('после «Загрузить» — «Чек записан»', has(written, 'Чек записан'), line(written, 'Чек записан'))
+  await waitFor(`location.hash === '#/'`, 5000)
+  await sleep(500)
+  const month = await screen()
+  check(
+    'затем — «Месяц», адрес ссылки заменён',
+    (await run('location.hash')) === '#/' && has(month, 'Месяц') && !has(month, 'Чек по ссылке'),
+    await run('location.hash'),
+  )
+
+  await go(`/receipt/${data}`)
+  await waitFor(`document.body.innerText.includes('Уже есть')`)
+  const again = await screen()
+  check('та же ссылка второй раз — «Уже есть»', has(again, 'Уже есть') && !/Добавится:/.test(again), line(again, 'Уже есть'))
+  await act(`byText('button', 'Отмена').click();`)
+  await sleep(500)
 }
 
 /**

@@ -50,12 +50,21 @@ export function Import() {
 
       <ImportRecords
         planImport={planImport}
-        importPrompt={(day: DateStr) => importPrompt(data, day)}
+        importPrompt={(day: DateStr) => importPrompt(data, day, appAddress())}
         intro={<Intro data={data} />}
         onChanged={load}
       />
     </>
   )
+}
+
+/**
+ * Адрес приложения — того, где открыт промпт, а не константа: ссылка на чек
+ * из беседы должна вести туда же — на сайт, на копию друга, на локальный
+ * сервер (Р-65, п. 5).
+ */
+function appAddress(): string {
+  return `${location.origin}${import.meta.env.BASE_URL}`
 }
 
 /**

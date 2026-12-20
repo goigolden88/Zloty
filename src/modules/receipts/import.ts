@@ -48,6 +48,7 @@ import type {
   StoreRecord,
 } from '../../app/model.ts'
 import { findCurrency, formatMoney, parseAmount } from '../money/money.ts'
+import { receiptLinkRecipe } from './link.ts'
 
 type Plan = ImportPlan<StoreRecord>
 
@@ -222,13 +223,19 @@ export const receiptsImportSpec: ImportSpec = {
   example: [EXAMPLE],
 }
 
-/** Раздел для промпта — со списком товарных категорий, из которых беседа выбирает. */
-export function receiptsSpecs(data: Pick<ReceiptsImportData, 'goodsCategories'>): ImportSpec[] {
+/**
+ * Раздел для промпта — со списком товарных категорий, из которых беседа
+ * выбирает. `address` — адрес приложения, где открыт промпт: по нему беседа
+ * собирает ссылку на чек (Р-65); нет адреса — абзаца о ссылке нет.
+ */
+export function receiptsSpecs(data: Pick<ReceiptsImportData, 'goodsCategories'>, address?: string): ImportSpec[] {
   const list = [
     'Товарные категории — только из этого списка:',
     ...goodsChoices(data.goodsCategories).map((each) => `  - «${each.name}»`),
   ].join('\n')
-  return [{ ...receiptsImportSpec, about: [receiptsImportSpec.about, '', list].join('\n') }]
+  const about = [receiptsImportSpec.about, '', list]
+  if (address) about.push('', receiptLinkRecipe(address))
+  return [{ ...receiptsImportSpec, about: about.join('\n') }]
 }
 
 const TIME = /^(\d{1,2}):(\d{2})$/
