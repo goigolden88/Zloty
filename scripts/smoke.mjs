@@ -2694,6 +2694,8 @@ async function scenario(profile) {
 
   await receiptsScenario()
 
+  await basketScenario()
+
   await demoScenario()
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
@@ -2868,6 +2870,120 @@ async function receiptLinkScenario(receipt) {
   check('та же ссылка второй раз — «Уже есть»', has(again, 'Уже есть') && !/Добавится:/.test(again), line(again, 'Уже есть'))
   await act(`byText('button', 'Отмена').click();`)
   await sleep(500)
+}
+
+/**
+ * «Корзина» на «Месяце» (Р-66), на ширине телефона 360 px. Два чека одной
+ * сети в августе и сентябре с молоком по разной цене и один — другой сети
+ * в мае: вне окна частых товаров, но в цене за всё время. Сентябрь —
+ * строки категорий с суммами, «Молоко — 2 раза»; касание — линия с двумя
+ * точками и «+11%»; вторая сеть — «одна покупка». Месяц без чеков — словами.
+ * Без прокрутки вбок, надписи блока не вылезают. Всё выдумано.
+ */
+async function basketScenario() {
+  await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 2, mobile: true })
+  const milk = (sum) => ({ text: 'МОЛОКО 3,2% 930МЛ', product: 'Молоко', qty: 2, unit: 'шт', pack: 0.93, sum, goods: 'Молочное и яйца' })
+  const file = {
+    format: 'zloty-import',
+    version: 1,
+    receipts: [
+      {
+        shop: 'ООО «Прогон-Ритейл», магазин 3', chain: 'Ромашка', date: '2026-08-12', time: '10:00', account: 'Синий банк',
+        total: 279.17, category: 'Транспорт',
+        lines: [milk(167.4), { text: 'ЯБЛОКИ ВЕС', product: 'Яблоки', qty: 1, unit: 'кг', sum: 111.77, goods: 'Овощи и фрукты' }],
+      },
+      {
+        shop: 'ООО «Прогон-Ритейл», магазин 3', chain: 'Ромашка', date: '2026-09-12', time: '10:00', account: 'Синий банк',
+        total: 286.13, category: 'Транспорт',
+        lines: [milk(186), { text: 'МЫЛО', product: 'Мыло', qty: 1, unit: 'шт', sum: 100.13, goods: 'Гигиена' }],
+      },
+      {
+        shop: 'ИП «Прогон», «Васильки»', chain: 'Васильки', date: '2026-05-20', time: '10:00', account: 'Синий банк',
+        total: 99.17, category: 'Транспорт',
+        lines: [{ ...milk(99.17), qty: 1 }],
+      },
+    ],
+  }
+  await go('/import')
+  await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify(file))});`)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const plan = await screen()
+  check('три чека «Корзины» разобраны — «Добавится: 3 чека»', /Добавится:[^\n]*3 чека/.test(plan), line(plan, 'Добавится:'))
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(500)
+  const month = await screen()
+  const rows = await run(`[...document.querySelectorAll('.basket-row')].map((el) => el.textContent.replace(/\\u00A0/g, ' '))`)
+  check(
+    '«Корзина»: основание «по N чекам на …» и строки категорий с суммами и долей',
+    /по \d+ чек\S* на /.test(month.replace(/ /g, ' ')) &&
+      Array.isArray(rows) &&
+      rows.some((row) => /^Молочное и яйца[\d ]+,\d\d ₽ · \d+%$/.test(row)) &&
+      rows.some((row) => /^Гигиена100,13 ₽/.test(row)),
+    `${line(month, ' чекам на ')} · ${(rows ?? []).join(' | ')}`,
+  )
+  const items = await run(`[...document.querySelectorAll('.basket-item')].map((el) => el.textContent.replace(/\\u00A0/g, ' '))`)
+  check(
+    '«Часто покупаю»: «Молоко — 2 раза»: майский чек другой сети — вне окна',
+    Array.isArray(items) && items.some((item) => /^Молоко2 раза · /.test(item)),
+    (items ?? []).join(' | '),
+  )
+
+  await act(`[...document.querySelectorAll('.basket-item')].find((el) => el.textContent.startsWith('Молоко')).click();`)
+  await sleep(600)
+  const price = await run(`(() => {
+    const box = document.querySelector('.basket-price');
+    return box ? { text: box.innerText.replace(/\\u00A0/g, ' '), dots: box.querySelectorAll('svg .line-chart__mark').length } : null;
+  })()`)
+  check(
+    'касание товара — линия цены в сети «Ромашка»: две точки и «+11%»',
+    price !== null && price.dots === 2 && /Ромашка · 2/.test(price.text) && /\+11\s?%/.test(price.text) && /за кг или л/.test(price.text),
+    price ? `${price.dots} точки · ${price.text.split('\n').slice(0, 6).join(' / ')}` : 'блока цены нет',
+  )
+
+  const fits = await run(`(() => {
+    const bad = [];
+    const page = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    if (page > 0) bad.push('прокрутка вбок ' + page + ' px');
+    const block = [...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Корзина')?.closest('section');
+    if (!block) return ['блока «Корзина» нет'];
+    for (const el of block.querySelectorAll('.basket-row, .basket-item, .basket-price button, .basket-price p, svg')) {
+      if (el.offsetParent === null && el.tagName !== 'svg') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.left < 0 || rect.right > innerWidth) bad.push('за краем: ' + el.textContent.slice(0, 30));
+      if (el.tagName !== 'svg' && el.scrollWidth > el.clientWidth) bad.push('вылезает: ' + el.textContent.slice(0, 30));
+    }
+    for (const el of block.querySelectorAll('.basket-item, .basket-price button')) {
+      if (el.getBoundingClientRect().height < 44) bad.push('ниже 44 px: ' + el.textContent.slice(0, 30));
+    }
+    return bad;
+  })()`)
+  check('ширина 360 px: без прокрутки вбок, строки, кнопки и линия в окне', Array.isArray(fits) && fits.length === 0, (fits ?? ['замер не прошёл']).join('; '))
+
+  await act(`[...document.querySelectorAll('.basket-price button')].find((el) => el.textContent.startsWith('Васильки')).click();`)
+  await sleep(500)
+  const other = await run(`document.querySelector('.basket-price')?.innerText ?? ''`)
+  check(
+    'вторая сеть — «одна покупка — сравнивать не с чем», без линии',
+    has(other ?? '', 'одна покупка — сравнивать не с чем') && (await run(`document.querySelectorAll('.basket-price svg').length`)) === 0,
+    line(other ?? '', 'покупка'),
+  )
+
+  // Июль: чеков нет — блок говорит словами, а не пустеет.
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(300)
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(500)
+  const july = await screen()
+  check('месяц без чеков — «Чеков за этот месяц нет»', has(july, 'Чеков за этот месяц нет'), line(july, 'Чеков'))
+
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
 }
 
 /**
