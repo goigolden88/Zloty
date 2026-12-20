@@ -14,10 +14,11 @@
  * — **Операцию чек здесь не заводит и не ищет** — `entryId` не ставится:
  *   привязка — `summary/receipt-links.ts`, шагом `registry.ts` после
  *   сверки выписки. Учёт о чеках не знает.
- * — **Товарная категория — только из списка** (`goodsChoices`): стартовые
- *   из константы и заведённые в базе. Стартовая получает запись, когда её
- *   впервые взяла строка, с id из названия — два устройства не заведут
- *   две «Молочное и яйца». Чужое название — «Прочее» с заметкой.
+ * — **Товарная категория — только из списка** (`goodsChoices`, `goods.ts`):
+ *   стартовые из константы и заведённые в базе. Стартовая получает запись,
+ *   когда её впервые взяла строка, с id из названия — два устройства не
+ *   заведут две «Молочное и яйца». Чужое название, архивная или прежнее имя
+ *   переименованной — «Прочее» с заметкой.
  * — **Модуль не знает учёта, долгов и капитала** (`CLAUDE.md`): берёт только
  *   `modules/money` и типы модели; сводит его `registry.ts`.
  * — **Примеры выдуманные:** промпт уезжает к тому, с кем идёт беседа.
@@ -48,6 +49,7 @@ import type {
   StoreRecord,
 } from '../../app/model.ts'
 import { findCurrency, formatMoney, parseAmount } from '../money/money.ts'
+import { goodsChoices, OTHER_GOODS, OTHER_GOODS_ID, starterGoodsRecord } from './goods.ts'
 import { receiptLinkRecipe } from './link.ts'
 
 type Plan = ImportPlan<StoreRecord>
@@ -63,68 +65,6 @@ export type ReceiptsImportData = {
 
 export const RECEIPT_FORMS: [string, string, string] = ['чек', 'чека', 'чеков']
 export const GOODS_FORMS: [string, string, string] = ['товарная категория', 'товарные категории', 'товарных категорий']
-
-// ─── Товарные категории ────────────────────────────────────────────────────
-
-/** Куда идёт строка, чью товарную категорию беседа назвала не из списка. */
-export const OTHER_GOODS = 'Прочее'
-
-/**
- * Стартовые товарные категории (Р-63, п. 3) — те же отделы, что «Покупки»
- * «Трапезы». «Прочее» — последней: в неё уходит всё, что не узнано.
- */
-export const GOODS_CATEGORIES: readonly string[] = [
-  'Овощи и фрукты',
-  'Мясо и рыба',
-  'Молочное и яйца',
-  'Хлеб и выпечка',
-  'Бакалея',
-  'Заморозка',
-  'Напитки',
-  'Сладкое',
-  'Алкоголь',
-  'Бытовая химия',
-  'Гигиена',
-  'Для дома',
-  'Готовая еда',
-  'Животным',
-  OTHER_GOODS,
-]
-
-/**
- * Id стартовой категории — из названия, а не случайный: два устройства,
- * впервые взявшие «Молочное и яйца», заведут одну запись, а не две.
- */
-export function starterGoodsId(name: string): string {
-  return `goods-${name.trim().toLocaleLowerCase('ru').replace(/\s+/g, '-')}`
-}
-
-/** Товарная категория, которую можно выбрать. `record` — null: стартовая, записи ещё нет. */
-export type GoodsChoice = { id: string; name: string; record: GoodsCategory | null }
-
-/**
- * Какие товарные категории есть: стартовые — кроме тех, чья запись
- * переименована, убрана в архив или удалена, — и свои живые записи.
- * По этому списку собирается промпт и идёт разбор; «Прочее» — последней.
- */
-export function goodsChoices(list: readonly GoodsCategory[]): GoodsChoice[] {
-  const byId = new Map(list.map((each) => [each.id, each]))
-  const starters: GoodsChoice[] = []
-  for (const name of GOODS_CATEGORIES) {
-    const id = starterGoodsId(name)
-    const record = byId.get(id)
-    if (!record) starters.push({ id, name, record: null })
-    else if (!record.deleted && !record.archived && sameText(record.name, name)) starters.push({ id, name: record.name, record })
-  }
-  const taken = new Set(starters.map((each) => each.id))
-  const own: GoodsChoice[] = list
-    .filter((each) => !each.deleted && !each.archived && !taken.has(each.id))
-    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, 'ru'))
-    .map((each) => ({ id: each.id, name: each.name, record: each }))
-  const other = starters.filter((each) => sameText(each.name, OTHER_GOODS))
-  const rest = starters.filter((each) => !sameText(each.name, OTHER_GOODS))
-  return [...rest, ...own, ...other]
-}
 
 // ─── Сверка суммы ──────────────────────────────────────────────────────────
 
@@ -284,7 +224,7 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
   const { records, issues } = recordsOf(section, raw)
   const notes: Note[] = []
   const choices = goodsChoices(data.goodsCategories)
-  const other = choices.find((each) => sameText(each.name, OTHER_GOODS)) ?? null
+  const other = choices.find((each) => each.id === OTHER_GOODS_ID) ?? null
   // Повтор ловится и по надгробиям: удалённый чек второй раз не загружается сам.
   const existing = new Set(data.receipts.map((each) => each.ext))
   const madeGoods = new Map<string, GoodsCategory>()
@@ -455,12 +395,7 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
     for (const line of lines) {
       const choice = choices.find((each) => each.id === line.goodsCategoryId)
       if (!choice || choice.record || madeGoods.has(choice.id)) continue
-      madeGoods.set(choice.id, {
-        id: choice.id,
-        updatedAt: ctx.now,
-        name: choice.name,
-        order: GOODS_CATEGORIES.indexOf(choice.name),
-      })
+      madeGoods.set(choice.id, starterGoodsRecord(choice.name, ctx.now))
     }
 
     if (currency.code !== account.currency) {

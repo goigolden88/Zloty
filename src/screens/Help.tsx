@@ -14,6 +14,7 @@ import { RATE_SOURCE } from '../modules/money/currency-api.ts'
 import { MAX_DECIMALS } from '../modules/money/money.ts'
 import { RATE_MAX_AGE_DAYS } from '../modules/money/rates.ts'
 import { FREQUENT_MONTHS, FREQUENT_TOP } from '../modules/receipts/basket.ts'
+import { OTHER_GOODS } from '../modules/receipts/goods.ts'
 import { RECEIPT_DAYS } from '../summary/receipt-links.ts'
 import { MERGE_DAYS } from '../summary/entry-merge.ts'
 import { STALE_DAYS as BACKUP_DAYS } from '../shared/ui/backup.ts'
@@ -260,6 +261,13 @@ export function Help() {
             счёта сразу становится операцией; без галочки чек ждёт выписку. Ставит её только человек:
             счёт, по которому выписок пока не загружали, — не обязательно наличные, это может быть новая
             карта.
+          </li>
+          <li>
+            <b>Товарные категории</b> — для строк чеков: на что ушли деньги внутри покупки, «Молочное и
+            яйца», «Бытовая химия». Это другой список, чем категории учёта. Стартовые уже есть; свою
+            («Кофе», «Детское») можно добавить, любую — переименовать или убрать в архив. ИИ при разборе
+            чека выбирает только из этого списка, а чего в нём нет — кладёт в «{OTHER_GOODS}»: её одну не
+            переименовать и не убрать. Строки прежних чеков остаются с категорией и после архива.
           </li>
           <li>
             <b>Настройки учёта</b> — валюта итогов, вторая валюта, начало месяца и цель «сколько

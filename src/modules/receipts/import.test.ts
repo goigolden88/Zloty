@@ -1,14 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Category, Currency, GoodsCategory, Receipt } from '../../app/model.ts'
+import { GOODS_CATEGORIES, OTHER_GOODS, goodsChoices, starterGoodsId } from './goods.ts'
 import {
-  GOODS_CATEGORIES,
-  OTHER_GOODS,
-  goodsChoices,
   importReceipts,
   receiptMismatch,
   receiptsImportSpec,
   receiptsSpecs,
-  starterGoodsId,
   type ReceiptsImportData,
 } from './import.ts'
 
