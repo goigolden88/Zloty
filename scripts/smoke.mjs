@@ -1544,6 +1544,62 @@ async function scenario(profile) {
     'вопрос в конце отчёта',
   )
 
+  // ── «Спросить ИИ» (Я-50 «FamilyCore»): значок в шапке «Месяца» ведёт
+  //    на #/ai; текст уходит в тот же подменённый буфер — вопрос сверху.
+  //    Шапка на 320 px: заголовок и четыре значка — одной строкой, без прокрутки вбок.
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 2, mobile: true })
+  await sleep(400)
+  const aiHead = await run(`(() => {
+    const bad = [];
+    const page = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    if (page > 0) bad.push('прокрутка вбок ' + page + ' px');
+    const row = document.querySelector('.screen-head__row');
+    if (!row) return ['шапки нет'];
+    const title = row.querySelector('h1');
+    const icons = [...row.querySelectorAll('.gear')];
+    if (icons.length !== 4) bad.push('значков ' + icons.length);
+    const top = title.getBoundingClientRect().top;
+    for (const el of [title, ...icons]) {
+      const rect = el.getBoundingClientRect();
+      if (rect.left < 0 || rect.right > innerWidth) bad.push('за краем: ' + (el.getAttribute('aria-label') ?? el.textContent));
+      if (rect.bottom <= top || rect.top >= title.getBoundingClientRect().bottom) bad.push('другой строкой: ' + (el.getAttribute('aria-label') ?? el.textContent));
+      if (el !== title && rect.height < 44) bad.push('ниже 44 px: ' + el.getAttribute('aria-label'));
+    }
+    return bad;
+  })()`)
+  check('ширина 320 px: «Месяц» и четыре значка шапки — одной строкой', Array.isArray(aiHead) && aiHead.length === 0, (aiHead ?? ['замер не прошёл']).join('; '))
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+
+  await act(`document.querySelector('.screen-head__tools [aria-label="Спросить ИИ"]').click();`)
+  const aiOpened = await waitFor(`location.hash === '#/ai'`, 5000)
+  await waitFor(`[...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Скопировать' && !el.disabled)`, 10_000)
+  const aiScreen = await screen()
+  check(
+    'значок «Спросить ИИ» ведёт на #/ai: два вопроса и чипы периода — Я-50 «FamilyCore»',
+    aiOpened &&
+      has(aiScreen, 'Спросить ИИ') &&
+      has(aiScreen, 'Что улучшить') &&
+      has(aiScreen, 'Куда уходят деньги') &&
+      has(aiScreen, 'Свой вопрос') &&
+      has(aiScreen, '7 дней') &&
+      has(aiScreen, 'Квартал'),
+    line(aiScreen, 'Куда уходят'),
+  )
+  await run('window.__copied = null')
+  await act(`byText('button', 'Скопировать').click();`)
+  await sleep(600)
+  const aiCopied = await run('window.__copied')
+  check(
+    '«Скопировать» кладёт вопрос сверху и строку «Чего приложение не знает»',
+    typeof aiCopied === 'string' &&
+      aiCopied.startsWith('Это операции моего учёта денег за период') &&
+      aiCopied.includes('Чего приложение не знает:') &&
+      aiCopied.includes('## Учёт'),
+    typeof aiCopied === 'string' ? aiCopied.split('\n')[0] : String(aiCopied),
+  )
+  await go('/')
+
   check(
     'приложение называет доход, которого ждали и не дождались',
     has(waiting, 'Доход внесён не весь') && has(waiting, 'Стипендия'),

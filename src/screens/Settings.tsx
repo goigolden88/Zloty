@@ -7,6 +7,7 @@ import { monthPeriod, monthOf, formatDate, formatMonth, today } from '../shared/
 import { markdownExport } from '../registry.ts'
 import { backupNote, backupSummary } from '../shared/ui/backup.ts'
 import { DemoSettings } from '../shared/ui/Demo.tsx'
+import { download } from '../shared/ui/deliver.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { InstallNote } from '../shared/ui/Install.tsx'
 import { ReportBug } from '../shared/ui/Report.tsx'
@@ -125,7 +126,7 @@ function Backup({ onChanged }: { onChanged: () => Promise<void> }) {
     setError('')
     try {
       const snapshot = await db.exportAll()
-      download(`${config.dbName}-${today()}.json`, JSON.stringify(snapshot, null, 2))
+      download(`${config.dbName}-${today()}.json`, JSON.stringify(snapshot, null, 2), 'application/json')
       // Браузер не сообщает, дошёл ли файл до диска: диалог мог быть отменён.
       // Отметка означает «выгрузку запускали», а не «копия точно есть».
       const at = new Date().toISOString()
@@ -228,15 +229,6 @@ function Backup({ onChanged }: { onChanged: () => Promise<void> }) {
       </Fold>
     </Fold>
   )
-}
-
-function download(name: string, text: string, type = 'application/json'): void {
-  const url = URL.createObjectURL(new Blob([text], { type }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = name
-  link.click()
-  URL.revokeObjectURL(url)
 }
 
 // ─── Напоминания ───────────────────────────────────────────────────────────

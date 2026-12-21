@@ -5,6 +5,7 @@ import { db, sync } from './app/core.ts'
 import { RECEIPT_ROUTE } from './modules/receipts/link.ts'
 import { CoreProvider } from './shared/ui/core.tsx'
 import { Layout, type Tab } from './shared/ui/Layout.tsx'
+import { Ask } from './screens/Ask.tsx'
 import { Books } from './screens/Books.tsx'
 import { Capital } from './screens/Capital.tsx'
 import { Debts } from './screens/Debts.tsx'
@@ -61,6 +62,9 @@ export function App() {
             <Route path="settings" element={<Settings />} />
             {/* Справка: вход — «?» в шапке «Месяца». */}
             <Route path="help" element={<Help />} />
+            {/* «Спросить ИИ» — не вкладка: вход значком в шапке «Месяца»
+                (Я-50 «FamilyCore»). */}
+            <Route path="ai" element={<Ask />} />
             {/* Чек по ссылке из беседы (Р-65): данные — в адресе. До `*`:
                 иначе незнакомый адрес увёл бы на «Месяц» и стёр их. */}
             <Route path={`${RECEIPT_ROUTE}/:data`} element={<ReceiptLink />} />

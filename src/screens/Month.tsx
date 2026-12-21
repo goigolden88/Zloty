@@ -62,6 +62,7 @@ import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { DemoOffer } from '../shared/ui/Demo.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import { AskAiLink } from '../shared/screens/AskAi.tsx'
 import { WhatsNew } from '../shared/screens/WhatsNew.tsx'
 import { useFirstRun } from '../shared/screens/useFirstRun.ts'
 import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
@@ -123,6 +124,7 @@ export function Month() {
             <Link className="gear" to="/help" aria-label="Справка">
               ?
             </Link>
+            <AskAiLink />
             <Link className="gear" to="/settings" aria-label="Настройки">
               ⚙
             </Link>
