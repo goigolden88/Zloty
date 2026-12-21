@@ -200,6 +200,28 @@ describe('счета', () => {
     const made = createAccount([], { name: 'Синий банк', currency: 'RUB', kind: 'savings' })
     expect('ledgerOnly' in made).toBe(false)
   })
+
+  it('cash не пишется ложью: его либо нет, либо true (Р-63)', () => {
+    const made = createAccount([], { name: 'Синий банк', currency: 'RUB', kind: 'savings', cash: false })
+    expect('cash' in made).toBe(false)
+    const cash = createAccount([], { name: 'Кошелёк', currency: 'RUB', kind: 'savings', cash: true })
+    expect(cash.cash).toBe(true)
+  })
+
+  it('у счёта истории галочка «Наличные» не ставится (Р-63)', () => {
+    const made = createAccount([], { name: 'Таблица', currency: 'RUB', kind: 'savings', ledgerOnly: true, cash: true })
+    expect(made.ledgerOnly).toBe(true)
+    expect('cash' in made).toBe(false)
+  })
+
+  it('правка названия галочку «Наличные» не стирает, снятие — стирает (Р-63)', () => {
+    const was = account({ id: 'a', name: 'Кошелёк', cash: true })
+    const renamed = updateAccount(was, { name: 'Кошелёк дома', currency: 'RUB', kind: 'savings', cash: true })
+    expect(renamed.cash).toBe(true)
+    expect(renamed.name).toBe('Кошелёк дома')
+    const off = updateAccount(renamed, { name: 'Кошелёк дома', currency: 'RUB', kind: 'savings', cash: false })
+    expect('cash' in off).toBe(false)
+  })
 })
 
 describe('категории', () => {

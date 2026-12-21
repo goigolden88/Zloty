@@ -38,6 +38,8 @@ const LABELS: Record<(typeof SYNCED_STORES)[number], string> = {
   repayments: 'Возвраты долгов',
   notes: 'Заметки к капиталу',
   specials: 'Особые периоды',
+  goodsCategories: 'Товарные категории',
+  receipts: 'Чеки',
 }
 
 type Row = { store: (typeof SYNCED_STORES)[number]; live: number; total: number }

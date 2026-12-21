@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Account, Category, Currency, Recurring } from '../app/model.ts'
+import type { Account, Category, Currency, GoodsCategory, Recurring } from '../app/model.ts'
 import {
   accountProblem,
   accountToWrite,
@@ -34,6 +34,18 @@ import {
 import { recurringProblem, recurringToWrite, type RecurringDraft } from '../modules/ledger/recurring.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount, suggestDecimals } from '../modules/money/money.ts'
+import {
+  archivedGoods,
+  goodsArchiveToWrite,
+  goodsChoices,
+  goodsProblem,
+  goodsToWrite,
+  OTHER_GOODS,
+  OTHER_GOODS_ID,
+  type GoodsWrite,
+} from '../modules/receipts/goods.ts'
+import { GOODS_FORMS } from '../modules/receipts/import.ts'
+import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, monthOf, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
@@ -73,6 +85,7 @@ export function Books() {
         <>
           <Accounts data={ledger.data} />
           <Categories data={ledger.data} />
+          <GoodsCategories />
           <Recurrings data={ledger.data} />
           <Currencies data={ledger.data} />
           <LedgerSettings data={ledger.data} />
@@ -131,6 +144,7 @@ function Accounts({ data }: { data: LedgerData }) {
                 {' '}
                 · {account.currency} · {account.kind === 'investment' ? 'вложения' : 'сбережения'}
                 {account.ledgerOnly && ' · счёт истории'}
+                {account.cash && ' · наличные'}
               </span>
               {account.pausedSince && canPause(account) && (
                 <div className="basis">на паузе с {formatDate(account.pausedSince)} — банк недоступен</div>
@@ -231,6 +245,7 @@ function AccountForm({
   const [currency, setCurrency] = useState(record?.currency ?? currencies[0]?.code ?? '')
   const [kind, setKind] = useState<Account['kind']>(record?.kind ?? 'savings')
   const [ledgerOnly, setLedgerOnly] = useState(record?.ledgerOnly === true)
+  const [cash, setCash] = useState(record?.cash === true)
   const [paused, setPaused] = useState(Boolean(record?.pausedSince))
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60).
@@ -239,7 +254,8 @@ function AccountForm({
   // не истории и не в архиве.
   const pausable = record !== null && !ledgerOnly && canPause(record)
 
-  const draft: AccountDraft = { name, currency, kind, ledgerOnly, paused: pausable && paused }
+  // Наличные (Р-63) — у счёта истории флажка нет: чеков на нём не бывает.
+  const draft: AccountDraft = { name, currency, kind, ledgerOnly, cash: !ledgerOnly && cash, paused: pausable && paused }
 
   async function submit() {
     const problem = accountProblem(data, draft, record?.id)
@@ -286,6 +302,19 @@ function AccountForm({
         Пометка нужна одному счёту — тому, на который переносятся итоги прежней таблицы. Иначе они столкнутся
         с выписками тех же месяцев.
       </p>
+
+      {!ledgerOnly && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={cash} onChange={(event) => setCash(event.target.checked)} />
+            Наличные
+          </label>
+          <p className="muted">
+            Выписок по этому счёту не будет: чек, оплаченный с него, сразу станет операцией. Без пометки чек ждёт
+            выписку банка.
+          </p>
+        </>
+      )}
 
       {pausable && record.loadedThrough && (
         <>
@@ -452,6 +481,146 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
         </button>
       </div>
       {error && <p className="error">{error}</p>}
+    </Fold>
+  )
+}
+
+// ─── Товарные категории (Р-63, п. 3) ───────────────────────────────────────
+
+/**
+ * Товарные категории строк чеков — другой справочник, чем категории учёта:
+ * на что ушли деньги внутри покупки. Беседа при разборе чека берёт их только
+ * из этого списка. Правила — `modules/receipts/goods.ts`; стартовые без
+ * записи получают её при первом переименовании или архиве.
+ */
+function GoodsCategories() {
+  const receipts = useReceipts()
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  // Одна запись за раз (Р-60): у добавления, переименования и архива флаг общий.
+  const { busy, once } = useOnce()
+  const live = goodsChoices(receipts.goods)
+  const gone = archivedGoods(receipts.goods)
+
+  // Двойник — по товарным категориям из базы, а не с экрана: второй быстрый
+  // тап приходит раньше, чем экран перерисуется (Р-60).
+  async function write(make: (fresh: GoodsCategory[]) => GoodsWrite): Promise<boolean> {
+    let done = false
+    await once(async () => {
+      const made = make(await db.getAll('goodsCategories'))
+      if ('problem' in made) return setError(made.problem)
+      await db.put('goodsCategories', made.record)
+      done = true
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+    return done
+  }
+
+  async function add() {
+    const problem = goodsProblem(receipts.goods, name)
+    if (problem) return setError(problem)
+    setError('')
+    if (await write((fresh) => goodsToWrite(fresh, name))) setName('')
+  }
+
+  async function rename(id: string, current: string, next: string) {
+    setEditing(null)
+    // Поле закрылось без правки — писать нечего: стартовая не получает
+    // запись от одного взгляда.
+    if (next.trim().replace(/\s+/g, ' ') === current) return
+    const problem = goodsProblem(receipts.goods, next, id)
+    if (problem) return setError(problem)
+    setError('')
+    await write((fresh) => goodsToWrite(fresh, next, id))
+  }
+
+  async function archive(id: string, value: boolean) {
+    setError('')
+    await write((fresh) => goodsArchiveToWrite(fresh, id, value))
+  }
+
+  return (
+    <Fold
+      id="books:goods"
+      title="Товарные категории"
+      summary={<span className="muted">{receipts.status === 'ready' ? count(live.length, GOODS_FORMS) : ''}</span>}
+      folded
+    >
+      <p className="muted">
+        Для строк чеков — на что ушли деньги внутри покупки. ИИ выбирает только из этого списка; чего в нём
+        нет, уходит в «{OTHER_GOODS}».
+      </p>
+
+      {receipts.status === 'loading' && <p className="muted">Читаю…</p>}
+      {receipts.status === 'failed' && <p className="error">{receipts.error}</p>}
+
+      {receipts.status === 'ready' && (
+        <>
+          <ul className="plain">
+            {live.map((each) => (
+              <li key={each.id} className="line">
+                {editing === each.id ? (
+                  <RenameField
+                    value={each.name}
+                    onSave={(next) => void rename(each.id, each.name, next)}
+                    onCancel={() => {
+                      setEditing(null)
+                      setError('')
+                    }}
+                  />
+                ) : (
+                  <div className="line__main">
+                    {each.name}
+                    {each.id === OTHER_GOODS_ID && <span className="muted"> · сюда — всё, что не из списка</span>}
+                  </div>
+                )}
+                {each.id !== OTHER_GOODS_ID && (
+                  <div className="row row--wrap">
+                    <button type="button" onClick={() => setEditing(editing === each.id ? null : each.id)}>
+                      {editing === each.id ? 'Не менять' : 'Переименовать'}
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => void archive(each.id, true)}>
+                      В архив
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+
+          <div className="row">
+            <input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Новая категория"
+              aria-label="Новая категория"
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void add()
+              }}
+            />
+            <button type="button" disabled={busy} onClick={() => void add()}>
+              Добавить
+            </button>
+          </div>
+          {error && <p className="error">{error}</p>}
+
+          {gone.length > 0 && (
+            <Fold id="books:goods:archive" title="Архив" sub summary={<span className="muted">{gone.length}</span>} folded>
+              <p className="muted">Из выбора они ушли, а строки прежних чеков остались с ними.</p>
+              <ul className="plain">
+                {gone.map((each) => (
+                  <li key={each.id} className="line">
+                    <div className="line__main">{each.name}</div>
+                    <button type="button" disabled={busy} onClick={() => void archive(each.id, false)}>
+                      Вернуть
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </Fold>
+          )}
+        </>
+      )}
     </Fold>
   )
 }

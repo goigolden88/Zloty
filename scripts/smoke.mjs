@@ -646,6 +646,47 @@ async function scenario(profile) {
   check('повтор выписки не записывается', has(repeat, 'Добавлять нечего'), line(repeat, 'Добавлять нечего'))
   check('и про пропущенное сказано числом', has(repeat, 'Уже есть'), line(repeat, 'Уже есть'))
 
+  // ── Чек (Р-63): выдуманный, на счёт «Наличные» из файла выше. Итог
+  //    неверный нарочно — чек загружается, а расхождение названо суммами.
+  const RECEIPT = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    receipts: [
+      {
+        shop: 'Магазин у дома',
+        date: '2026-09-18',
+        time: '19:05',
+        account: 'Наличные',
+        total: 160,
+        lines: [
+          { text: 'МОЛОКО', sum: 100, goods: 'Молочное и яйца' },
+          { text: 'БАТОН', sum: 50, goods: 'Хлеб и выпечка' },
+        ],
+      },
+    ],
+  })
+  await act(`
+    const field = document.querySelector('.import__text');
+    set(field, ${JSON.stringify(RECEIPT)});
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const receiptPlan = await screen()
+  check('сводка чека — «Добавится: 1 чек»', /Добавится:[^\n]*\b1 чек(?![а-я])/.test(receiptPlan), line(receiptPlan, 'Добавится'))
+  check('расхождение суммы чека названо обеими суммами', has(receiptPlan, '≠ итог'), line(receiptPlan, '≠ итог'))
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  await act(`
+    const field = document.querySelector('.import__text');
+    set(field, ${JSON.stringify(RECEIPT)});
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const receiptRepeat = await screen()
+  check('тот же чек второй раз — «Уже есть»', has(receiptRepeat, 'Уже есть'), line(receiptRepeat, 'Уже есть'))
+
   // ── Сверка выписки (Р-16). Главное, чего приложение не видело раньше:
   //    беседа на большой выписке приносит часть операций и молчит об этом.
   //    Проверяется обоими отказами — сверки нет и сверка не сошлась.
@@ -1267,9 +1308,11 @@ async function scenario(profile) {
   const cashForm = await run(`
     (() => {
       const form = document.querySelector('.form');
+      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Наличные');
       return {
         name: form?.querySelector('input')?.value ?? null,
         pause: [...document.querySelectorAll('label')].some((el) => el.textContent.includes('Банк недоступен')),
+        cash: cash ? cash.querySelector('input').checked : null,
       };
     })()
   `)
@@ -1278,6 +1321,33 @@ async function scenario(profile) {
     cashForm?.name === 'Наличные' && cashForm.pause === false,
     JSON.stringify(cashForm),
   )
+  // Галочка «Наличные» (Р-63): ставит человек, форма её помнит, список называет.
+  check('в форме счёта есть флажок «Наличные», пока не отмечен', cashForm?.cash === false, JSON.stringify(cashForm))
+  await act(`
+    const form = document.querySelector('.form');
+    [...form.querySelectorAll('label')].find((el) => el.textContent.trim() === 'Наличные').querySelector('input').click();
+  `)
+  await sleep(300)
+  await act(`
+    const form = document.querySelector('.form');
+    [...form.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Сохранить').click();
+  `)
+  await sleep(700)
+  const cashBooks = await screen()
+  check('в списке счетов — « · наличные»', has(cashBooks, '· наличные'), line(cashBooks, '· наличные'))
+  await act(`
+    const row = byText('b', 'Наличные')?.closest('li');
+    if (row) [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click();
+  `)
+  await sleep(400)
+  const cashAgain = await run(`
+    (() => {
+      const form = document.querySelector('.form');
+      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Наличные');
+      return cash ? cash.querySelector('input').checked : null;
+    })()
+  `)
+  check('после повторного открытия флажок «Наличные» отмечен', cashAgain === true, JSON.stringify(cashAgain))
   await act(`byText('button', 'Отмена').click();`)
   await sleep(300)
 
@@ -1563,6 +1633,91 @@ async function scenario(profile) {
   check('и честно говорит, когда не нашлось', has(empty2, 'Ничего не нашлось'), line(empty2, 'Ничего не нашлось'))
   await act(`byText('button', 'Сбросить').click();`)
   await sleep(500)
+
+  // ── «Слить с…» (Р-64): та же покупка, что пришла выпиской, внесена ещё
+  //    и руками — две записи. Слияние оставляет запись выписки с категорией
+  //    ручной, и та же выписка снова её не возвращает.
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(500)
+  await act(`
+    const account = [...document.querySelectorAll('select')].find((each) =>
+      [...each.options].some((option) => option.textContent.startsWith('Синий банк')));
+    set(account, [...account.options].find((option) => option.textContent.startsWith('Синий банк')).value);
+    account.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await sleep(300)
+  await act(`
+    set(document.querySelector('input[placeholder="1234,56"]'), '120,50');
+    set(document.querySelector('input[type="date"]'), '2026-09-18');
+    const category = [...document.querySelectorAll('select')].find((each) =>
+      [...each.options].some((option) => option.textContent.trim() === 'Еда'));
+    set(category, [...category.options].find((option) => option.textContent.trim() === 'Еда').value);
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+    const note = [...document.querySelectorAll('.field')].find((el) => el.textContent.includes('Заметка'));
+    set(note.querySelector('input'), 'прогон: дубль');
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Записать').click();`)
+  await sleep(800)
+  const mergeRows = `[...document.querySelectorAll('li.line')].filter((el) =>
+      el.textContent.includes('120,50') &&
+      [...el.querySelectorAll('button')].some((each) => each.textContent.trim() === 'Слить с…'))`
+  check('дубль внесён руками — в месяце две записи на 120,50', (await run(`${mergeRows}.length`)) === 2, 'строки с 120,50')
+
+  await act(`
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('прогон: дубль'));
+    [...row.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Слить с…').click();
+  `)
+  await sleep(600)
+  const candidates = await screen()
+  check('«Слить с…» предлагает запись выписки', has(candidates, 'МЕТРО 120.50 · из выписки'), line(candidates, 'из выписки'))
+  await act(`
+    const row = [...document.querySelectorAll('li.line')].find((el) =>
+      el.textContent.includes('из выписки') && el.textContent.includes('МЕТРО') &&
+      [...el.querySelectorAll('button')].some((each) => each.textContent.trim() === 'Выбрать'));
+    [...row.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Выбрать').click();
+  `)
+  await sleep(500)
+  const preview = await screen()
+  check(
+    'предпросмотр: остаётся запись выписки с категорией ручной',
+    /Останется:[^\n]*Еда · МЕТРО 120\.50 · из выписки/.test(preview),
+    line(preview, 'Останется'),
+  )
+  check('предпросмотр называет, что уйдёт и что перейдёт', has(preview, 'Уйдёт:') && has(preview, 'Перейдёт на оставшуюся: категория, заметка'), line(preview, 'Перейдёт'))
+  // Двойной тап — одно слияние (Р-60).
+  await act(`
+    const button = byText('button', 'Слить');
+    button.click();
+    button.click();
+  `)
+  await sleep(900)
+  const merged = await screen()
+  check('после слияния в месяце одна запись на 120,50', (await run(`${mergeRows}.length`)) === 1, 'строки с 120,50')
+  check(
+    'у неё категория ручной и обе заметки',
+    (await run(`${mergeRows}.some((el) => el.textContent.includes('Еда') && el.textContent.includes('поправил руками · прогон: дубль'))`)) === true,
+    line(merged, 'прогон: дубль'),
+  )
+  check('двойной тап не написал «не записалось»', !has(merged, 'не записалось'), line(merged, 'не записалось'))
+
+  await go('/import')
+  await act(`
+    const field = document.querySelector('.import__text');
+    set(field, ${JSON.stringify(FILE)});
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const afterMerge = await screen()
+  check(
+    'та же выписка после слияния — «Уже есть», добавлять нечего',
+    has(afterMerge, 'Добавлять нечего') && has(afterMerge, 'Уже есть — пропущено'),
+    line(afterMerge, 'Уже есть — пропущено'),
+  )
+  await go('/entries')
+  await sleep(400)
+  check('слитая запись не вернулась', (await run(`${mergeRows}.length`)) === 1, 'строки с 120,50')
 
   // ── Долги: люди, разовый долг с возвратом, комната с событием и тратой.
   // Экранов долгов тестами не покрыть — их проверяет только этот прогон.
@@ -2518,16 +2673,30 @@ async function scenario(profile) {
     [line(about, 'Люди:'), line(about, 'Комнаты:'), line(about, 'Переводы в комнатах')].join(' · '),
   )
   check('видна версия схемы', has(about, 'Версия схемы данных'), line(about, 'Версия схемы данных'))
-  // Миграции на версию 3 (Р-36) и 4 (Р-55): хранилища заметок к капиталу
-  // и особых периодов завелись. Число — само, а не слово «Версия»: слово
-  // стоит на месте при любой версии.
+  // Миграции на версию 3 (Р-36), 4 (Р-55) и 5 (Р-63): хранилища заметок
+  // к капиталу, особых периодов, чеков и товарных категорий завелись. Число —
+  // само, а не слово «Версия»: слово стоит на месте при любой версии.
   check(
-    'схема — версия 4, хранилища заметок и особых периодов есть',
-    /Версия схемы данных\D*4\b/.test(flat) &&
+    'схема — версия 5, хранилища заметок, особых периодов, чеков и товарных категорий есть',
+    /Версия схемы данных\D*5\b/.test(flat) &&
       /Заметки к капиталу:\s*\d+/.test(flat) &&
-      /Особые периоды:\s*\d+/.test(flat),
-    [line(about, 'Версия схемы данных'), line(about, 'Заметки к капиталу'), line(about, 'Особые периоды')].join(' · '),
+      /Особые периоды:\s*\d+/.test(flat) &&
+      /Чеки:\s*1\b/.test(flat) &&
+      /Товарные категории:\s*\d+/.test(flat),
+    [
+      line(about, 'Версия схемы данных'),
+      line(about, 'Заметки к капиталу'),
+      line(about, 'Особые периоды'),
+      line(about, 'Чеки:'),
+      line(about, 'Товарные категории'),
+    ].join(' · '),
   )
+
+  await receiptsScenario()
+
+  await basketScenario()
+
+  await goodsScenario()
 
   await demoScenario()
 
@@ -2548,6 +2717,355 @@ async function scenario(profile) {
     `работник ${controlled ? 'управляет' : 'не управляет'} страницей`,
   )
   await offline(false)
+}
+
+/**
+ * Чек находит свою операцию (Р-63, п. 6–7). После галочки «Наличные» и после
+ * счётчика чеков в «О приложении»: чеки здесь добавляются, а операция
+ * за наличные меняет суммы месяца — числа сценария выше уже проверены.
+ *
+ * Чек первой части сценария — без категории, на «Наличные» до галочки —
+ * ждёт в «Чеках без операции»; на нём проверяется «Удалить чек». Дальше:
+ * чек за наличные — сразу операция, «Чек» раскрывает строки; чек по карте —
+ * «Чеки без операции 1»; выписка через день — «Изменится: 1 чек», блок
+ * пропал; ещё чек — «Создать операцию сейчас». Всё выдумано.
+ */
+async function receiptsScenario() {
+  /** Разобрать файл на экране импорта: текст сводки. `load` — и записать. */
+  async function importFile(file, load) {
+    await go('/import')
+    await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify(file))});`)
+    await sleep(300)
+    await act(`byText('button', 'Разобрать').click();`)
+    await sleep(700)
+    const plan = await screen()
+    if (load) {
+      await act(`startsWith('button', 'Загрузить ').click();`)
+      await sleep(900)
+    }
+    return plan
+  }
+  const receipt = (account, date, shop, total, line) => ({
+    format: 'zloty-import',
+    version: 1,
+    receipts: [{ shop, date, time: '12:00', account, total, category: 'Транспорт', lines: [line] }],
+  })
+  const BLOCK = /Чеки без операции\s*·\s*(\d+)/i
+
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  const before = await screen()
+  check('чек без категории ждёт в «Чеках без операции»', BLOCK.exec(before)?.[1] === '1', line(before, 'Чеки без операции'))
+  await act(`byText('button', 'Удалить чек').click();`)
+  await sleep(300)
+  await act(`byText('button', 'Точно удалить').click();`)
+  await sleep(700)
+  const removed = await screen()
+  check('«Удалить чек» — со второго нажатия; чеков без операции нет — нет и блока', !BLOCK.test(removed), line(removed, 'Чеки без операции'))
+
+  const cashPlan = await importFile(
+    receipt('Наличные', '2026-09-14', 'Лавка «Прогон»', 55, {
+      text: 'КЕФИР 1% 900Г', product: 'Кефир', qty: 1, unit: 'шт', sum: 55, goods: 'Молочное и яйца',
+    }),
+    true,
+  )
+  check('чек за наличные — «Добавится: 1 чек, 1 запись»', /Добавится:[^\n]*1 чек, 1 запись/.test(cashPlan), line(cashPlan, 'Добавится:'))
+
+  await go('/entries')
+  const entries = await screen()
+  check('в «Операциях» у операции — «чек»', has(entries, 'чек · Лавка «Прогон» · 1 позиция'), line(entries, 'чек ·'))
+  await act(`byText('button', 'Чек').click();`)
+  await sleep(400)
+  const opened = await screen()
+  check('«Чек» раскрывает строки: название, количество, итог', has(opened, 'Кефир') && has(opened, '1 шт') && has(opened, 'Отвязать'), line(opened, 'Кефир'))
+
+  const cardPlan = await importFile(
+    receipt('Синий банк', '2026-09-15', 'Пекарня «Прогон»', 64, { text: 'ХЛЕБ', sum: 64, goods: 'Хлеб и выпечка' }),
+    true,
+  )
+  check('чек по карте операции не заводит', /Добавится:[^\n]*1 чек/.test(cardPlan) && !/Добавится:[^\n]*запис/.test(cardPlan), line(cardPlan, 'Добавится:'))
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  const waiting = await screen()
+  check('на «Месяце» — «Чеки без операции 1»', BLOCK.exec(waiting)?.[1] === '1', line(waiting, 'Чеки без операции'))
+
+  const statement = {
+    format: 'zloty-import',
+    version: 1,
+    entries: [
+      { kind: 'expense', account: 'Синий банк', amount: 64, date: '2026-09-16', category: 'Транспорт', bankText: 'ПЕКАРНЯ ПРОГОН' },
+    ],
+    checks: [{ account: 'Синий банк', from: '2026-09-16', to: '2026-09-16', income: 0, expense: 64 }],
+  }
+  const statementPlan = await importFile(statement, true)
+  check('выписка через день — «Изменится: 1 чек»', /Изменится:[^\n]*1 чек(?![а-я])/.test(statementPlan), line(statementPlan, 'Изменится:'))
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  const linked = await screen()
+  check('чек привязался — блок пропал', !BLOCK.test(linked), line(linked, 'Чеки без операции'))
+  const again = await importFile(statement, false)
+  check('та же выписка снова ничего не меняет', !/Изменится:/.test(again), line(again, 'Уже есть'))
+
+  await importFile(
+    receipt('Синий банк', '2026-09-15', 'Киоск «Прогон»', 33, { text: 'ГАЗЕТА', sum: 33, goods: 'Прочее' }),
+    true,
+  )
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  await act(`byText('button', 'Создать операцию сейчас').click();`)
+  await sleep(900)
+  const created = await screen()
+  check('«Создать операцию сейчас» — блок пропал', !BLOCK.test(created), line(created, 'Чеки без операции'))
+  await go('/entries')
+  const withCreated = await screen()
+  check('операция по чеку появилась', has(withCreated, 'Киоск «Прогон» · по чеку') && has(withCreated, 'чек · Киоск «Прогон»'), line(withCreated, 'Киоск'))
+
+  await receiptLinkScenario(receipt)
+}
+
+/**
+ * Чек по ссылке `#/receipt/<данные>` (Р-65). Данные собираются в странице
+ * тем же способом, что в приложении (`modules/receipts/link.ts`): JSON →
+ * UTF-8 → `CompressionStream('deflate')` → base64url без `=`. Импортировать
+ * модуль в прогон нельзя — он собран в бандл.
+ */
+async function receiptLinkScenario(receipt) {
+  const file = receipt('Синий банк', '2026-09-17', 'Аптека «Прогон»', 41, { text: 'ПЛАСТЫРЬ', sum: 41, goods: 'Прочее' })
+  const data = await run(`(async () => {
+    const bytes = new TextEncoder().encode(${JSON.stringify(JSON.stringify(file))});
+    const packed = new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate')));
+    const out = new Uint8Array(await packed.arrayBuffer());
+    let binary = '';
+    for (const byte of out) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+  })()`)
+  check('ссылка на чек собрана в странице', typeof data === 'string' && data.length > 0, String(data).slice(0, 40))
+
+  await go(`/receipt/${data}`)
+  await waitFor(`document.body.innerText.includes('Добавится:')`)
+  const plan = await screen()
+  check(
+    'ссылка открыла «Чек по ссылке» со сводкой — «Добавится: 1 чек»',
+    has(plan, 'Чек по ссылке') && /Добавится:[^\n]*1 чек/.test(plan),
+    line(plan, 'Добавится:') || line(plan, 'Чек по ссылке'),
+  )
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await waitFor(`document.body.innerText.includes('Чек записан')`, 3000)
+  const written = await screen()
+  check('после «Загрузить» — «Чек записан»', has(written, 'Чек записан'), line(written, 'Чек записан'))
+  await waitFor(`location.hash === '#/'`, 5000)
+  await sleep(500)
+  const month = await screen()
+  check(
+    'затем — «Месяц», адрес ссылки заменён',
+    (await run('location.hash')) === '#/' && has(month, 'Месяц') && !has(month, 'Чек по ссылке'),
+    await run('location.hash'),
+  )
+
+  await go(`/receipt/${data}`)
+  await waitFor(`document.body.innerText.includes('Уже есть')`)
+  const again = await screen()
+  check('та же ссылка второй раз — «Уже есть»', has(again, 'Уже есть') && !/Добавится:/.test(again), line(again, 'Уже есть'))
+  await act(`byText('button', 'Отмена').click();`)
+  await sleep(500)
+}
+
+/**
+ * «Корзина» на «Месяце» (Р-66), на ширине телефона 360 px. Два чека одной
+ * сети в августе и сентябре с молоком по разной цене и один — другой сети
+ * в мае: вне окна частых товаров, но в цене за всё время. Сентябрь —
+ * строки категорий с суммами, «Молоко — 2 раза»; касание — линия с двумя
+ * точками и «+11%»; вторая сеть — «одна покупка». Месяц без чеков — словами.
+ * Без прокрутки вбок, надписи блока не вылезают. Всё выдумано.
+ */
+async function basketScenario() {
+  await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 2, mobile: true })
+  const milk = (sum) => ({ text: 'МОЛОКО 3,2% 930МЛ', product: 'Молоко', qty: 2, unit: 'шт', pack: 0.93, sum, goods: 'Молочное и яйца' })
+  const file = {
+    format: 'zloty-import',
+    version: 1,
+    receipts: [
+      {
+        shop: 'ООО «Прогон-Ритейл», магазин 3', chain: 'Ромашка', date: '2026-08-12', time: '10:00', account: 'Синий банк',
+        total: 279.17, category: 'Транспорт',
+        lines: [milk(167.4), { text: 'ЯБЛОКИ ВЕС', product: 'Яблоки', qty: 1, unit: 'кг', sum: 111.77, goods: 'Овощи и фрукты' }],
+      },
+      {
+        shop: 'ООО «Прогон-Ритейл», магазин 3', chain: 'Ромашка', date: '2026-09-12', time: '10:00', account: 'Синий банк',
+        total: 286.13, category: 'Транспорт',
+        lines: [milk(186), { text: 'МЫЛО', product: 'Мыло', qty: 1, unit: 'шт', sum: 100.13, goods: 'Гигиена' }],
+      },
+      {
+        shop: 'ИП «Прогон», «Васильки»', chain: 'Васильки', date: '2026-05-20', time: '10:00', account: 'Синий банк',
+        total: 99.17, category: 'Транспорт',
+        lines: [{ ...milk(99.17), qty: 1 }],
+      },
+    ],
+  }
+  await go('/import')
+  await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify(file))});`)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  const plan = await screen()
+  check('три чека «Корзины» разобраны — «Добавится: 3 чека»', /Добавится:[^\n]*3 чека/.test(plan), line(plan, 'Добавится:'))
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(500)
+  const month = await screen()
+  const rows = await run(`[...document.querySelectorAll('.basket-row')].map((el) => el.textContent.replace(/\\u00A0/g, ' '))`)
+  check(
+    '«Корзина»: основание «по N чекам на …» и строки категорий с суммами и долей',
+    /по \d+ чек\S* на /.test(month.replace(/ /g, ' ')) &&
+      Array.isArray(rows) &&
+      rows.some((row) => /^Молочное и яйца[\d ]+,\d\d ₽ · \d+%$/.test(row)) &&
+      rows.some((row) => /^Гигиена100,13 ₽/.test(row)),
+    `${line(month, ' чекам на ')} · ${(rows ?? []).join(' | ')}`,
+  )
+  const items = await run(`[...document.querySelectorAll('.basket-item')].map((el) => el.textContent.replace(/\\u00A0/g, ' '))`)
+  check(
+    '«Часто покупаю»: «Молоко — 2 раза»: майский чек другой сети — вне окна',
+    Array.isArray(items) && items.some((item) => /^Молоко2 раза · /.test(item)),
+    (items ?? []).join(' | '),
+  )
+
+  await act(`[...document.querySelectorAll('.basket-item')].find((el) => el.textContent.startsWith('Молоко')).click();`)
+  await sleep(600)
+  const price = await run(`(() => {
+    const box = document.querySelector('.basket-price');
+    return box ? { text: box.innerText.replace(/\\u00A0/g, ' '), dots: box.querySelectorAll('svg .line-chart__mark').length } : null;
+  })()`)
+  check(
+    'касание товара — линия цены в сети «Ромашка»: две точки и «+11%»',
+    price !== null && price.dots === 2 && /Ромашка · 2/.test(price.text) && /\+11\s?%/.test(price.text) && /за кг или л/.test(price.text),
+    price ? `${price.dots} точки · ${price.text.split('\n').slice(0, 6).join(' / ')}` : 'блока цены нет',
+  )
+
+  const fits = await run(`(() => {
+    const bad = [];
+    const page = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    if (page > 0) bad.push('прокрутка вбок ' + page + ' px');
+    const block = [...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Корзина')?.closest('section');
+    if (!block) return ['блока «Корзина» нет'];
+    for (const el of block.querySelectorAll('.basket-row, .basket-item, .basket-price button, .basket-price p, svg')) {
+      if (el.offsetParent === null && el.tagName !== 'svg') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.left < 0 || rect.right > innerWidth) bad.push('за краем: ' + el.textContent.slice(0, 30));
+      if (el.tagName !== 'svg' && el.scrollWidth > el.clientWidth) bad.push('вылезает: ' + el.textContent.slice(0, 30));
+    }
+    for (const el of block.querySelectorAll('.basket-item, .basket-price button')) {
+      if (el.getBoundingClientRect().height < 44) bad.push('ниже 44 px: ' + el.textContent.slice(0, 30));
+    }
+    return bad;
+  })()`)
+  check('ширина 360 px: без прокрутки вбок, строки, кнопки и линия в окне', Array.isArray(fits) && fits.length === 0, (fits ?? ['замер не прошёл']).join('; '))
+
+  await act(`[...document.querySelectorAll('.basket-price button')].find((el) => el.textContent.startsWith('Васильки')).click();`)
+  await sleep(500)
+  const other = await run(`document.querySelector('.basket-price')?.innerText ?? ''`)
+  check(
+    'вторая сеть — «одна покупка — сравнивать не с чем», без линии',
+    has(other ?? '', 'одна покупка — сравнивать не с чем') && (await run(`document.querySelectorAll('.basket-price svg').length`)) === 0,
+    line(other ?? '', 'покупка'),
+  )
+
+  // Июль: чеков нет — блок говорит словами, а не пустеет.
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(300)
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(500)
+  const july = await screen()
+  check('месяц без чеков — «Чеков за этот месяц нет»', has(july, 'Чеков за этот месяц нет'), line(july, 'Чеков'))
+
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+}
+
+/**
+ * Товарные категории (Р-63, п. 3): своя заводится, двойник — отказ словами,
+ * переименованная стартовая уходит в промпт новым именем, а прежнего там нет.
+ */
+async function goodsScenario() {
+  /** Раскрыть блок по заголовку, если свёрнут: что раскрыто, помнит устройство. */
+  const unfold = (title) =>
+    act(`
+      const head = startsWith('.fold__btn', ${JSON.stringify(title)});
+      if (head.getAttribute('aria-expanded') === 'false') head.click();
+    `)
+  const add = (name) =>
+    act(`
+      const field = document.querySelector('input[placeholder="Новая категория"]');
+      set(field, ${JSON.stringify(name)});
+      field.closest('.row').querySelector('button').click();
+    `)
+  /** Строки блока «Товарные категории» — названия, без кнопок. */
+  const goodsNames = () =>
+    run(`(() => {
+      const block = document.querySelector('input[placeholder="Новая категория"]').closest('section');
+      return [...block.querySelectorAll('.plain > li > .line__main')].map((el) => (el.childNodes[0]?.textContent ?? el.value ?? '').trim());
+    })()`)
+
+  await go('/books')
+  await unfold('Товарные категории')
+  await sleep(400)
+  const opened = await screen()
+  check(
+    '«Товарные категории» на «Счетах и категориях» — со стартовыми и подписью про ИИ',
+    has(opened, 'ИИ выбирает только из этого списка') && has(opened, 'Молочное и яйца'),
+    line(opened, 'ИИ выбирает'),
+  )
+
+  await add('Кофе')
+  await sleep(700)
+  const withCoffee = (await goodsNames()) ?? []
+  check('своя товарная категория «Кофе» завелась', withCoffee.includes('Кофе'), withCoffee.join(', '))
+
+  await add('кофе')
+  await sleep(700)
+  const twin = await screen()
+  const twice = (await goodsNames()) ?? []
+  check(
+    'та же «кофе» — отказ «уже есть», второй нет',
+    has(twin, 'товарная категория «кофе» уже есть') && twice.filter((each) => each.toLowerCase() === 'кофе').length === 1,
+    line(twin, 'уже есть'),
+  )
+
+  await act(`
+    const row = [...document.querySelectorAll('.line')].find((el) => el.querySelector('.line__main')?.textContent.trim() === 'Сладкое');
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Переименовать').click();
+  `)
+  await sleep(300)
+  await act(`
+    const field = document.querySelector('li.line > input.line__main');
+    set(field, 'Сладости');
+    blur(field);
+  `)
+  await sleep(700)
+  const renamed = (await goodsNames()) ?? []
+  check(
+    'стартовая «Сладкое» переименована в «Сладости»',
+    renamed.includes('Сладости') && !renamed.includes('Сладкое'),
+    renamed.join(', '),
+  )
+
+  await go('/import')
+  await unfold('Как подготовить файл')
+  await sleep(300)
+  await unfold('Показать промпт')
+  await sleep(400)
+  const prompt = await screen()
+  check(
+    'в промпте — «Кофе» и «Сладости», «Сладкого» нет',
+    has(prompt, '«Кофе»') && has(prompt, '«Сладости»') && !has(prompt, '«Сладкое»'),
+    line(prompt, '«Сладости»') || line(prompt, 'Товарные категории — только'),
+  )
 }
 
 /**

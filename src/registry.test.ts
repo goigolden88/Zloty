@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { SYNCED_STORES } from './app/model.ts'
 import { fetchRates, RATE_SOURCE } from './modules/money/currency-api.ts'
 import { importPrompt, planImport, type Data } from './registry.ts'
+import { mergeEntries } from './summary/entry-merge.ts'
 
 /** Всё выдумано: счета, суммы, заметки (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-23T10:00:00.000Z'
@@ -62,12 +63,221 @@ describe('файл переноса капитала целиком — одни
   })
 })
 
+describe('чек и счёт одним файлом (Р-63)', () => {
+  const receiptFile = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    currencies: [{ code: 'RUB', name: 'Рубль', decimals: 2 }],
+    accounts: [{ name: 'Кошелёк', currency: 'RUB', kind: 'savings' }],
+    receipts: [
+      {
+        shop: 'Магазин у дома',
+        date: '2026-09-20',
+        account: 'Кошелёк',
+        total: 150,
+        lines: [
+          { text: 'МОЛОКО', sum: 100, goods: 'Молочное и яйца' },
+          { text: 'БАТОН', sum: 50, goods: 'Хлеб и выпечка' },
+        ],
+      },
+    ],
+  })
+
+  it('чек ложится на счёт, заведённый этим же файлом, без привязки к операции', () => {
+    const plan = planImport(receiptFile, empty(), ctx)
+    expect(plan.issues).toEqual([])
+    const wallet = plan.writes.accounts?.find((each) => each.name === 'Кошелёк')
+    const receipt = plan.writes.receipts?.[0]
+    expect(receipt?.accountId).toBe(wallet?.id)
+    expect(receipt?.entryId).toBeUndefined()
+    expect(plan.writes.goodsCategories).toHaveLength(2)
+    const forms = plan.added.map((each) => each.forms[0])
+    expect(forms).toContain('чек')
+    expect(forms).toContain('товарная категория')
+  })
+})
+
+describe('привязка чеков к операциям (Р-63, п. 6)', () => {
+  const rub = { id: 'rub', updatedAt: AT, code: 'RUB', name: 'Рубль', decimals: 2, order: 0 }
+  const cash = { id: 'cash', updatedAt: AT, name: 'Наличные', currency: 'RUB', kind: 'savings' as const, cash: true, order: 0 }
+  const bank = { id: 'bank', updatedAt: AT, name: 'Синий банк', currency: 'RUB', kind: 'savings' as const, order: 1 }
+  const food = { id: 'food', updatedAt: AT, name: 'Продукты', side: 'expense' as const, order: 0 }
+  const milk = { id: 'goods-молочное-и-яйца', updatedAt: AT, name: 'Молочное и яйца', order: 2 }
+
+  function base(): Data {
+    const data = empty()
+    data.currencies = [rub]
+    data.accounts = [cash, bank]
+    data.categories = [food]
+    data.goodsCategories = [milk]
+    return data
+  }
+
+  const check = (account: string, shop = 'Магазин у дома') =>
+    JSON.stringify({
+      format: 'zloty-import',
+      version: 1,
+      receipts: [
+        {
+          shop,
+          date: '2026-09-20',
+          account,
+          total: 150,
+          category: 'Продукты',
+          lines: [{ text: 'МОЛОКО', sum: 150, goods: 'Молочное и яйца' }],
+        },
+      ],
+    })
+
+  const statement = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    entries: [
+      { kind: 'expense', account: 'Синий банк', amount: 150, date: '2026-09-21', category: 'Продукты', bankText: 'МАГАЗИН' },
+    ],
+    checks: [{ account: 'Синий банк', from: '2026-09-01', to: '2026-09-30', opening: 1000, closing: 850 }],
+  })
+
+  it('чек за наличные — сразу операция: «Добавится: 1 чек, 1 запись», мимо сверки выписки', () => {
+    const plan = planImport(check('Наличные'), base(), ctx)
+    expect(plan.issues).toEqual([])
+    expect(plan.added.map((each) => [each.count, each.forms[0]])).toEqual([
+      [1, 'чек'],
+      [1, 'запись'],
+    ])
+    const made = plan.writes.entries?.[0]
+    expect(made).toMatchObject({ kind: 'expense', accountId: 'cash', date: '2026-09-20', categoryId: 'food' })
+    expect(made?.money).toEqual({ amount: 15000, currency: 'RUB' })
+    expect(made?.ext).toBeUndefined()
+    expect(plan.writes.receipts?.[0]?.entryId).toBe(made?.id)
+    expect(plan.writes.accounts ?? []).toEqual([])
+  })
+
+  it('чек по карте ждёт выписку; выписка — «Изменится: 1 чек»; та же выписка снова — ничего', () => {
+    const first = planImport(check('Синий банк'), base(), ctx)
+    expect(first.writes.entries ?? []).toEqual([])
+    const waiting = first.writes.receipts?.[0]
+    expect(waiting?.entryId).toBeUndefined()
+
+    const data = base()
+    data.receipts = waiting ? [waiting] : []
+    const loaded = planImport(statement, data, ctx)
+    const entry = loaded.writes.entries?.find((each) => !each.deleted)
+    expect(loaded.changed).toContainEqual({ count: 1, forms: ['чек', 'чека', 'чеков'] })
+    expect(loaded.writes.receipts?.map((each) => [each.id, each.entryId])).toEqual([[waiting?.id, entry?.id]])
+
+    data.receipts = loaded.writes.receipts ?? []
+    data.entries = loaded.writes.entries ?? []
+    data.accounts = [cash, ...(loaded.writes.accounts ?? [])]
+    const again = planImport(statement, data, ctx)
+    expect(again.changed ?? []).toEqual([])
+    expect(again.writes.receipts ?? []).toEqual([])
+  })
+
+  it('новый чек цепляется к операции, которая уже в базе', () => {
+    const data = base()
+    data.entries = [
+      { id: 'e1', updatedAt: AT, kind: 'expense', accountId: 'bank', money: { amount: 15000, currency: 'RUB' }, date: '2026-09-19', categoryId: 'food', ext: 'k' },
+    ]
+    const plan = planImport(check('Синий банк'), data, ctx)
+    expect(plan.writes.receipts?.[0]?.entryId).toBe('e1')
+    expect(plan.changed ?? []).toEqual([])
+  })
+
+  it('две подходящие операции — заметка, чек без привязки', () => {
+    const data = base()
+    const one = { id: 'e1', updatedAt: AT, kind: 'expense' as const, accountId: 'bank', money: { amount: 15000, currency: 'RUB' }, date: '2026-09-19', categoryId: 'food' }
+    data.entries = [one, { ...one, id: 'e2' }]
+    const plan = planImport(check('Синий банк'), data, ctx)
+    expect(plan.writes.receipts?.[0]?.entryId).toBeUndefined()
+    expect(plan.notes?.map((each) => each.text)).toContain('подходят 2 операции — привяжите на чеке')
+  })
+})
+
+describe('«Слить с…» и повтор выписки (Р-64)', () => {
+  const rub = { id: 'rub', updatedAt: AT, code: 'RUB', name: 'Рубль', decimals: 2, order: 0 }
+  const bank = { id: 'bank', updatedAt: AT, name: 'Синий банк', currency: 'RUB', kind: 'savings' as const, order: 0 }
+  const food = { id: 'food', updatedAt: AT, name: 'Продукты', side: 'expense' as const, order: 0 }
+  const gifts = { id: 'gifts', updatedAt: AT, name: 'Подарки', side: 'expense' as const, order: 1 }
+  const hand = {
+    id: 'hand',
+    updatedAt: AT,
+    kind: 'expense' as const,
+    accountId: 'bank',
+    money: { amount: 15000, currency: 'RUB' },
+    date: '2026-09-20',
+    categoryId: 'gifts',
+    note: 'подарок',
+  }
+  const statement = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    entries: [
+      { kind: 'expense', account: 'Синий банк', amount: 150, date: '2026-09-21', category: 'Продукты', bankText: 'МАГАЗИН' },
+    ],
+    checks: [{ account: 'Синий банк', from: '2026-09-01', to: '2026-09-30', opening: 1000, closing: 850 }],
+  })
+
+  it('слитая запись выписки не возвращается: та же выписка снова — «Уже есть», ничего не добавится', () => {
+    const data = empty()
+    data.currencies = [rub]
+    data.accounts = [bank]
+    data.categories = [food, gifts]
+
+    // Выписка загружена, потом та же покупка внесена руками — две записи.
+    const first = planImport(statement, data, ctx)
+    expect(first.issues).toEqual([])
+    const loaded = first.writes.entries?.[0]
+    expect(loaded?.ext).toBeDefined()
+    data.accounts = first.writes.accounts ?? [bank]
+    data.entries = [...(first.writes.entries ?? []), hand]
+
+    const merged = mergeEntries(hand, loaded, [], AT)
+    if ('problem' in merged) throw new Error(merged.problem)
+    expect(merged.keep).toMatchObject({ id: loaded?.id, categoryId: 'gifts', bankText: 'МАГАЗИН' })
+    expect(merged.gone).toMatchObject({ id: 'hand', deleted: true })
+    data.entries = [merged.keep, merged.gone]
+
+    // Сверка сходится — надгробие в обороты не входит; запись не вернулась.
+    const again = planImport(statement, data, ctx)
+    expect(again.issues).toEqual([])
+    expect(again.writes.entries ?? []).toEqual([])
+    expect(again.skipped).toBe(1)
+  })
+
+  it('надгробием ушла запись выписки (две из выписки) — её ключ всё равно держит повтор', () => {
+    const data = empty()
+    data.currencies = [rub]
+    data.accounts = [bank]
+    data.categories = [food, gifts]
+    const first = planImport(statement, data, ctx)
+    const loaded = first.writes.entries?.[0]
+    const twin = loaded && { ...loaded, id: 'twin', ext: 'другой-ключ' }
+    const merged = mergeEntries(twin, loaded, [], AT)
+    if ('problem' in merged) throw new Error(merged.problem)
+    expect(merged.gone.id).toBe(loaded?.id)
+    data.accounts = first.writes.accounts ?? [bank]
+    data.entries = [merged.keep, merged.gone]
+
+    const again = planImport(statement, data, ctx)
+    expect(again.issues).toEqual([])
+    expect(again.writes.entries ?? []).toEqual([])
+  })
+})
+
 describe('промпт', () => {
   it('знает разделы капитала', () => {
     const prompt = importPrompt(empty(), '2026-09-23')
     expect(prompt).toContain('"balances"')
     expect(prompt).toContain('"notes"')
     expect(prompt).toContain('"deferred"')
+  })
+
+  it('знает раздел чеков и стартовые товарные категории', () => {
+    const prompt = importPrompt(empty(), '2026-09-23')
+    expect(prompt).toContain('"receipts"')
+    expect(prompt).toContain('«Молочное и яйца»')
+    expect(prompt).toContain('«Прочее»')
   })
 })
 

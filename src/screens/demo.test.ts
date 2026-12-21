@@ -6,6 +6,7 @@ import { addMonths, monthOf } from '../shared/core/dates.ts'
 import { capitalOn } from '../modules/capital/capital.ts'
 import { loanState } from '../modules/debts/loans.ts'
 import { monthReport } from '../modules/ledger/month.ts'
+import { receiptMismatch } from '../modules/receipts/import.ts'
 import { monthData } from '../summary/month-data.ts'
 import { demo } from './demo.ts'
 
@@ -114,6 +115,36 @@ describe('демо «Злотых»', () => {
       expect(capital.missing).toEqual([])
       expect(capital.without).toEqual([])
     }
+  })
+
+  it('чеки: сумма строк — итог, операция живая, с тем же счётом и суммой (Р-63)', () => {
+    for (const day of [DAY, '2026-12-01']) {
+      const data = demo(day)
+      expect(data.receipts.length).toBeGreaterThanOrEqual(3)
+      for (const receipt of data.receipts) {
+        expect(receiptMismatch(receipt)).toBeNull()
+        for (const line of receipt.lines) expect(Number.isInteger(line.sum) && line.sum > 0).toBe(true)
+        const entry = data.entries.find((each) => each.id === receipt.entryId)
+        expect(entry?.deleted).toBeFalsy()
+        expect(entry?.kind).toBe('expense')
+        expect(entry?.accountId).toBe(receipt.accountId)
+        expect(entry?.money).toEqual(receipt.total)
+        expect(entry?.date).toBe(receipt.date)
+        const goods = new Set(data.goodsCategories.map((each) => each.id))
+        for (const line of receipt.lines) if (line.goodsCategoryId) expect(goods.has(line.goodsCategoryId)).toBe(true)
+      }
+      // Два месяца, две сети; молоко в одной сети — по разной цене.
+      expect(new Set(data.receipts.map((each) => each.date.slice(0, 7))).size).toBe(2)
+      expect(new Set(data.receipts.map((each) => each.chain)).size).toBe(2)
+      const milk = data.receipts
+        .filter((each) => each.chain === 'Ромашка')
+        .map((each) => each.lines.find((line) => line.product === 'Молоко')?.price)
+      expect(new Set(milk).size).toBe(2)
+    }
+  })
+
+  it('счёт «Наличные» — с галочкой «Наличные» (Р-63)', () => {
+    expect(demo(DAY).accounts.find((each) => each.name === 'Наличные')?.cash).toBe(true)
   })
 
   it('разовый долг возвращён частью', () => {
