@@ -5,9 +5,11 @@ import { checkDemo } from '../shared/core/demo.ts'
 import { addMonths, monthOf } from '../shared/core/dates.ts'
 import { capitalOn } from '../modules/capital/capital.ts'
 import { loanState } from '../modules/debts/loans.ts'
+import { spendProblem } from '../modules/debts/split.ts'
 import { monthReport } from '../modules/ledger/month.ts'
 import { receiptMismatch } from '../modules/receipts/import.ts'
 import { monthData } from '../summary/month-data.ts'
+import { splitOf } from '../summary/receipt-split.ts'
 import { demo } from './demo.ts'
 
 /**
@@ -135,11 +137,26 @@ describe('демо «Злотых»', () => {
       }
       // Два месяца, две сети; молоко в одной сети — по разной цене.
       expect(new Set(data.receipts.map((each) => each.date.slice(0, 7))).size).toBe(2)
-      expect(new Set(data.receipts.map((each) => each.chain)).size).toBe(2)
+      expect(new Set(data.receipts.flatMap((each) => each.chain ?? [])).size).toBe(2)
       const milk = data.receipts
         .filter((each) => each.chain === 'Ромашка')
         .map((each) => each.lines.find((line) => line.product === 'Молоко')?.price)
       expect(new Set(milk).size).toBe(2)
+    }
+  })
+
+  it('чек кафе разделён на троих: доли в комнате — те, что по отметкам (Р-68)', () => {
+    for (const day of [DAY, '2026-12-01']) {
+      const data = demo(day)
+      const splits = data.receipts.flatMap((receipt) => {
+        const split = splitOf(receipt, data)
+        return split ? [split] : []
+      })
+      expect(splits).toHaveLength(1)
+      expect(splits[0]).toMatchObject({ changed: false, closed: null, room: { name: 'Боря, Вера' } })
+      expect(splits[0]?.spend.split).toHaveLength(3)
+      expect(splits[0]?.mine).toBeGreaterThan(0)
+      expect(splits[0] && spendProblem(splits[0].spend)).toBeNull()
     }
   })
 

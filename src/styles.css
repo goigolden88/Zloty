@@ -145,6 +145,78 @@
   margin-top: 8px;
 }
 
+/* Деление чека (Р-68): блок под чеком и форма с отметками. Форма стоит внутри
+   строки списка, поэтому шире неё стать не может: иначе длинное название
+   комнаты в списке выбора распирало бы экран вбок. */
+.split {
+  margin: 8px 0;
+  min-width: 0;
+}
+
+.split-form__title {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.split-form__add {
+  margin-top: 8px;
+}
+
+.split-form__add input {
+  flex: 1 1 10rem;
+}
+
+.split-form__where {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.split-form select,
+.split-form .field input {
+  width: 100%;
+}
+
+/* Чип — под палец; длинное имя переносится по слову внутри чипа. */
+.split-form .chip {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.split-line {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.split-line__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+
+.split-line__sum {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Доли видны всегда: чек на сорок строк листается, а полоса стоит над
+   нижней панелью. Она последняя в форме, поэтому ничего под собой не прячет:
+   форма кончается ею. */
+.split-total {
+  position: sticky;
+  bottom: calc(var(--tabs-height) + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Линия цен (`screens/LineChart.tsx`): оси и подписи — классами столбиков
    ядра, свои здесь только ломаная и точки. */
 .line-chart__path {

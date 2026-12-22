@@ -117,8 +117,9 @@ export function roomProblem(list: readonly Room[], draft: RoomDraft, id?: string
   return null
 }
 
-export function createRoom(draft: RoomDraft): Room {
-  return { id: ulid(), updatedAt: nowIso(), name: clean(draft.name), currency: draft.currency, personIds: [...draft.personIds] }
+/** Свой `id` задаёт тот, кому повтор записи не должен завести вторую комнату (Р-68). */
+export function createRoom(draft: RoomDraft, id: string = ulid()): Room {
+  return { id,updatedAt: nowIso(), name: clean(draft.name), currency: draft.currency, personIds: [...draft.personIds] }
 }
 
 export function updateRoom(record: Room, draft: RoomDraft): Room {
@@ -152,9 +153,9 @@ export function eventProblem(draft: EventDraft): string | null {
   return null
 }
 
-export function createEvent(roomId: string, draft: EventDraft): RoomEvent {
+export function createEvent(roomId: string, draft: EventDraft, id: string = ulid()): RoomEvent {
   return {
-    id: ulid(),
+    id,
     updatedAt: nowIso(),
     roomId,
     name: clean(draft.name),
@@ -186,9 +187,10 @@ export type SpendDraft = {
   split: { personId: string; share?: number; weight?: number }[]
 }
 
-export function createSpend(eventId: string, draft: SpendDraft): RoomSpend {
+/** Свой `id` — у траты по чеку: он равен `id` чека, один чек — одна трата (Р-68). */
+export function createSpend(eventId: string, draft: SpendDraft, id: string = ulid()): RoomSpend {
   return {
-    id: ulid(),
+    id,
     updatedAt: nowIso(),
     eventId,
     date: draft.date,

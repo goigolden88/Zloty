@@ -37,6 +37,7 @@ import { feedItems } from '../registry.ts'
 import { useFeed } from '../shared/screens/useFeed.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import { ReceiptSplit } from './ReceiptSplit.tsx'
 
 /**
  * «Операции» — то, что внесено руками, и итоги периодов (Р-02).
@@ -472,13 +473,18 @@ function LinkPicker({
  */
 function ReceiptLines({
   receipt,
+  entry,
+  debts,
   goods,
   ledger,
 }: {
   receipt: Receipt
+  entry: Entry
+  debts: DebtsData
   goods: readonly GoodsCategory[]
   ledger: LedgerData
 }) {
+  const [splitting, setSplitting] = useState(false)
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
   const currency = findCurrency(ledger.currencies, receipt.total.currency)
@@ -495,6 +501,19 @@ function ReceiptLines({
       await db.put('receipts', made.receipt)
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
+
+  const split = (
+    <ReceiptSplit
+      receipt={receipt}
+      entry={entry}
+      debts={debts}
+      currencies={ledger.currencies}
+      open={splitting}
+      onOpen={setSplitting}
+    />
+  )
+  // Строки чека форма деления показывает сама — с отметками (Р-68).
+  if (splitting) return split
 
   return (
     <div className="block">
@@ -528,6 +547,7 @@ function ReceiptLines({
         {receipt.address && `, ${receipt.address}`} · {formatDate(receipt.date)}
         {receipt.time && ` ${receipt.time}`}
       </p>
+      {split}
       {error && <p className="error">{error}</p>}
       <div className="row">
         <button type="button" disabled={busy} onClick={() => void unlink()}>
@@ -703,7 +723,9 @@ function EntryLine({
             с основанием — за что и в какой комнате (Р-31). */}
         {link && <div className="muted">{link}</div>}
         {receipt && <div className="muted">{receiptHeadline(receipt)}</div>}
-        {receipt && lines && <ReceiptLines receipt={receipt} goods={goods} ledger={ledger} />}
+        {receipt && lines && (
+          <ReceiptLines receipt={receipt} entry={entry} debts={debts} goods={goods} ledger={ledger} />
+        )}
         {linking && <LinkPicker entry={entry} ledger={ledger} debts={debts} onDone={() => setLinking(false)} />}
         {merging && (
           <MergePicker
