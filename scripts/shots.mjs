@@ -44,13 +44,19 @@ const SHOT_WIDTHS = { open: [360, 1280], unfolded: [360] }
 
 const VIEW_NAMES = { open: 'как открылся', unfolded: 'всё раскрыто' }
 
+/** Блок «Корзина» на странице — выражением. */
+const BASKET = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Корзина')?.closest('section')`
+
 /**
  * Экраны: имя (оно же начало имени файла), адрес и заголовок, по которому
  * видно, что открылся он, а не «Месяц» вместо незнакомого адреса.
- * `prepare` — что нажать после открытия, в обоих видах.
+ * `prepare` — что нажать после открытия, в обоих видах. `crop` — блок,
+ * который попадает на снимок вместо всей страницы.
  */
 const SCREENS = [
   { name: 'month', path: '/', title: 'Месяц' },
+  // «Корзина» прошлого месяца: среди чеков — разделённый (Р-70). Снимок — только блок, замер — весь экран.
+  { name: 'basket', path: '/', title: 'Месяц', prepare: openBasket, crop: BASKET },
   { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt },
   // Деление чека (Р-68): правка разделённого чека кафе и новое деление, где выбирают комнату.
   { name: 'split', path: '/entries', title: 'Операции', prepare: openSplit },
@@ -75,12 +81,15 @@ const SCREENS = [
  * Исправленное отсюда убирают: сценарий назовёт лишние строки сам.
  *
  * Все — подписи сумм слева от столбиков: графику ядра (`BarChart`) под них
- * отведено меньше места, чем занимает сумма с копейками.
+ * отведено меньше места, чем занимает сумма с копейками. `month` и `basket` —
+ * один и тот же «Месяц» с тем же графиком.
  */
 const KNOWN = [
-  { screen: 'month', widths: [320, 360, 390], what: 'за краем окна', text: '50 000,00 ₽' },
-  { screen: 'month', widths: [320, 360, 390], what: 'за краем окна', text: '100 000,00 ₽' },
-  { screen: 'month', widths: [320, 360, 390], what: 'за краем окна', text: '150 000,00 ₽' },
+  ...['month', 'basket'].flatMap((screen) => [
+    { screen, widths: [320, 360, 390], what: 'за краем окна', text: '50 000,00 ₽' },
+    { screen, widths: [320, 360, 390], what: 'за краем окна', text: '100 000,00 ₽' },
+    { screen, widths: [320, 360, 390], what: 'за краем окна', text: '150 000,00 ₽' },
+  ]),
   { screen: 'capital', widths: [320, 360, 390], what: 'за краем окна', text: '500 000,00 ₽' },
   { screen: 'capital', widths: [320, 360, 390, 768], what: 'за краем окна', text: '1 000 000,00 ₽' },
 ].flatMap(({ widths, ...each }) => widths.map((width) => ({ ...each, width })))
@@ -289,6 +298,14 @@ const pressText = (label) =>
     button.click();
   })()`)
 
+/** «Корзина» месяца с разделённым чеком; свёрнута — раскрывается. */
+async function openBasket() {
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  await run(`${BASKET}.querySelector('.fold__btn[aria-expanded="false"]')?.click()`)
+  await waitFor(`${BASKET}.querySelector('.basket-row')`, 'строки «Корзины»')
+}
+
 /** Чеки демо — в прошлых месяцах: на месяц назад и «Чек» у первой операции с ним. */
 async function openReceipt() {
   await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
@@ -464,10 +481,13 @@ async function shoot(screen, view, width) {
     if (full <= height) break
     height = full
   }
+  const part = screen.crop
+    ? await run(`(() => { const { top, height } = ${screen.crop}.getBoundingClientRect(); return { y: top + scrollY, height }; })()`)
+    : { y: 0, height }
   const { data } = await send('Page.captureScreenshot', {
     format: 'png',
     captureBeyondViewport: true,
-    clip: { x: 0, y: 0, width, height, scale: 1 },
+    clip: { x: 0, width, scale: 1, ...part },
   })
   writeFileSync(join(OUT, `${screen.name}-${view}-${width}.png`), Buffer.from(data, 'base64'))
 }

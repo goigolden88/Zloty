@@ -20,6 +20,7 @@ import {
   RECEIPT_DAYS,
   unlinkedReceipts,
 } from '../summary/receipt-links.ts'
+import { ownLines } from '../summary/receipt-split.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { incomeNotEntered, type RecurringData } from '../modules/ledger/recurring.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
@@ -424,10 +425,11 @@ function Report({
         )}
       </div>
 
-      {/* Чеки объясняют расход, а не считают его: числа выше от «Корзины»
-          не зависят (Р-66). */}
+      {/* Чеки объясняют расход, а не считают его (Р-66); от разделённых —
+          своя доля, та же, что в расходе выше (Р-70). */}
       <Basket
         receipts={receipts}
+        own={ownLines(receipts, debts)}
         goods={goods}
         month={month}
         ctx={{ base: data.base, currencies: data.currencies, rates: data.rates }}

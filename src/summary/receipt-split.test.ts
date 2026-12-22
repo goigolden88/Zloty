@@ -3,6 +3,7 @@ import type { Account, Currency, Entry, Person, Receipt, ReceiptLine, Room, Room
 import { roomBalances } from '../modules/debts/balance.ts'
 import { removed, setClosed, updateSpend } from '../modules/debts/records.ts'
 import { spendProblem } from '../modules/debts/split.ts'
+import { spreadDiscount } from '../modules/receipts/basket.ts'
 import { importReceipts } from '../modules/receipts/import.ts'
 import {
   defaultRoomName,
@@ -10,6 +11,7 @@ import {
   linkedByHand,
   marksOf,
   maxParts,
+  ownLines,
   receiptShares,
   roomChoices,
   splitExtra,
@@ -452,6 +454,115 @@ describe('правка и снятие', () => {
     expect(unsplitToWrite(marked, closed)).toEqual({ problem: 'комната закрыта' })
     const ended = { ...base, roomEvents: base.roomEvents.map((each) => setClosed(each, true)) }
     expect(splitOf(marked, ended)?.closed).toBe('событие закрыто')
+  })
+})
+
+describe('своя доля строк — для «Корзины» (Р-70)', () => {
+  const mine = [{ personId: 'me' }]
+  const his = [{ personId: 'borya' }]
+
+  /** Свои строки чека: название и сумма. */
+  const own = (from: Receipt, base: SplitDebts) => ownLines([from], base).get(from.id)?.map((each) => [each.line.text, each.net])
+
+  /** Моя доля в трате поправлена руками в комнате, остальное — Боре. */
+  function byHand(from: Receipt, share: number) {
+    const { receipt: marked, debts: base } = divided(from)
+    const spend = base.roomSpends[0]
+    if (!spend) throw new Error('траты нет')
+    const split = [{ personId: 'me', share }, { personId: 'borya', share: spend.amount - share }]
+    return { marked, base: { ...base, roomSpends: [updateSpend(spend, { ...spend, split })] } }
+  }
+
+  it('отметки — по частям, без отметок — поровну на всех, чужая строка не входит', () => {
+    const from = receipt([
+      line(90000, { text: 'ЛИМОНАД', qty: 3, who: [{ personId: 'me', parts: 2 }, { personId: 'borya' }] }),
+      line(30000, { text: 'ПИЦЦА' }),
+      line(20000, { text: 'ТОРТ', who: his }),
+    ])
+    const { receipt: marked, debts: base } = divided(from)
+    expect(splitOf(marked, base)?.mine).toBe(70000)
+    expect(own(marked, base)).toEqual([['ЛИМОНАД', 60000], ['ПИЦЦА', 10000]])
+  })
+
+  it('скидка на чек — по строкам, сумма своих строк равна своей доле', () => {
+    const from = receipt([
+      line(30000, { text: 'СУП', who: mine }),
+      line(10000, { text: 'ТОРТ', who: his }),
+      line(4000, { text: 'СКИДКА', discount: true }),
+    ])
+    const { receipt: marked, debts: base } = divided(from)
+    expect(splitOf(marked, base)?.mine).toBe(27000)
+    expect(own(marked, base)).toEqual([['СУП', 27000]])
+  })
+
+  it('трату поправили в комнате — свои строки пропорционально её доле, остаток — самой крупной', () => {
+    const from = receipt([
+      line(10000, { text: 'ЧАЙ', who: mine }),
+      line(20000, { text: 'СУП', who: mine }),
+      line(30000, { text: 'ТОРТ', who: his }),
+    ])
+    const { marked, base } = byHand(from, 20000)
+    expect(own(marked, base)).toEqual([['ЧАЙ', 6666], ['СУП', 13334]])
+    // Долю обнулили — своего в чеке нет, хоть отметки и остались.
+    const none = byHand(from, 0)
+    expect(own(none.marked, none.base)).toEqual([])
+  })
+
+  it('отметок «моё» нет, а доля есть — она на всех строках чека', () => {
+    const from = receipt([line(10000, { text: 'ЧАЙ', who: his }), line(30000, { text: 'ТОРТ', who: his })])
+    const { receipt: marked, debts: base } = divided(from)
+    expect(own(marked, base)).toEqual([])
+    const hand = byHand(from, 8000)
+    expect(own(hand.marked, hand.base)).toEqual([['ЧАЙ', 2000], ['ТОРТ', 6000]])
+  })
+
+  it('строки не сходятся с итогом — из доли вычтена та же пропорция расхождения', () => {
+    const lines = [line(30000, { text: 'СУП', who: mine }), line(10000, { text: 'ТОРТ', who: his })]
+    const more = divided(receipt(lines, 44000))
+    expect(splitOf(more.receipt, more.debts)?.mine).toBe(33000)
+    expect(own(more.receipt, more.debts)).toEqual([['СУП', 30000]])
+    const less = divided(receipt(lines, 36000))
+    expect(own(less.receipt, less.debts)).toEqual([['СУП', 30000]])
+  })
+
+  it('весь чек мой — строки те же, что у целого чека', () => {
+    const from = receipt([
+      line(100, { text: 'ЧАЙ', who: mine }),
+      line(101, { text: 'СУП', who: mine }),
+      line(10, { text: 'СКИДКА', discount: true }),
+    ])
+    const { receipt: marked, debts: base } = divided(from)
+    expect(ownLines([marked], base).get('r1')).toEqual(spreadDiscount(marked.lines))
+  })
+
+  it('нет «это я», деление снято, чек удалён — своих долей нет, чек целиком', () => {
+    const { receipt: marked, debts: base } = divided(receipt([line(30000)]))
+    expect(ownLines([marked], base).size).toBe(1)
+    expect(ownLines([marked], { ...base, people: [{ id: 'me', updatedAt: NOW, name: 'Я' }, borya, vera] }).size).toBe(0)
+    expect(ownLines([marked], { ...base, roomSpends: base.roomSpends.map(removed) }).size).toBe(0)
+    expect(ownLines([removed(marked)], base).size).toBe(0)
+  })
+
+  it('перебор: сумма своих строк ровно равна своей доле, минусов нет', () => {
+    let seed = 951222
+    const random = (max: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed % max
+    }
+    for (let round = 0; round < 300; round++) {
+      const lines = Array.from({ length: 1 + random(20) }, () => {
+        const made = line(1 + random(99999), { qty: 1 + random(4) })
+        for (let taps = random(5); taps > 0; taps--) made.who = tapMark(made, made.who ?? [], ALL[random(3)] ?? 'me')
+        return made
+      })
+      const sum = lines.reduce((all, each) => all + each.sum, 0)
+      if (sum > 1 && random(2)) lines.push(line(1 + random(sum - 1), { discount: true }))
+      const from = receipt(lines)
+      const { marked, base } = random(2) ? byHand(from, random(from.total.amount + 1)) : { marked: from, base: divided(from).debts }
+      const nets = ownLines([marked], base).get('r1')?.map((each) => each.net) ?? []
+      expect(nets.reduce((all, each) => all + each, 0)).toBe(splitOf(marked, base)?.mine)
+      expect(nets.every((each) => Number.isInteger(each) && each > 0)).toBe(true)
+    }
   })
 })
 

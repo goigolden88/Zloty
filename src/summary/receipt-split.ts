@@ -27,8 +27,8 @@ import {
 } from '../modules/debts/records.ts'
 import { shareOf, sharesOf, spendProblem, type Shares } from '../modules/debts/split.ts'
 import { selfOf, type DebtsData } from '../modules/debts/summary.ts'
-import { spreadDiscount } from '../modules/receipts/basket.ts'
-import { receiptMismatch } from '../modules/receipts/import.ts'
+import { spreadDiscount, type NetLine, type OwnLines } from '../modules/receipts/basket.ts'
+import { receiptLinesSum, receiptMismatch } from '../modules/receipts/import.ts'
 import { receiptTitle } from './receipt-links.ts'
 
 /** Меньше делить не на кого. */
@@ -99,6 +99,35 @@ function gcd(a: bigint, b: bigint): bigint {
   return b === 0n ? a : gcd(b, a % b)
 }
 
+/** Строка чека в делении: сколько она весит и кто её взял какими частями. */
+type SplitRow = { line: ReceiptLine; weight: bigint; who: readonly LineMark[]; parts: bigint }
+
+/** Строки-товары чека: вес — сумма за вычетом скидки, без отметок — на всех. */
+function splitRows(receipt: Pick<Receipt, 'lines'>, personIds: readonly string[]): SplitRow[] {
+  const everyone: LineMark[] = [...new Set(personIds)].map((personId) => ({ personId }))
+  const spread = spreadDiscount(receipt.lines)
+  const marks = marksOf(
+    spread.map((each) => each.line),
+    personIds,
+  )
+  // Скидка не меньше самих строк — по ней доля съеденного не видна: берутся суммы строк.
+  const bySums = spread.some((each) => each.net < 0) || !spread.some((each) => each.net > 0)
+  return spread.map(({ line, net }, at) => {
+    const own = marks[at] ?? []
+    const who = own.length > 0 ? own : everyone
+    return {
+      line,
+      weight: BigInt(bySums ? line.sum : net),
+      who,
+      parts: BigInt(who.reduce((sum, each) => sum + (each.parts ?? 1), 0)),
+    }
+  })
+}
+
+/** Общий знаменатель частей: доли строк складываются целыми. */
+const commonOf = (rows: readonly SplitRow[]): bigint =>
+  rows.reduce((all, row) => (all / gcd(all, row.parts)) * row.parts, 1n)
+
 /**
  * Доли чека поимённо, в минимальных единицах его валюты.
  *
@@ -117,23 +146,12 @@ export function receiptShares(
 ): Shares {
   const shares: Shares = new Map(personIds.map((id) => [id, 0]))
   if (shares.size === 0) return shares
-  const everyone: LineMark[] = [...shares.keys()].map((personId) => ({ personId }))
 
-  const goods = receipt.lines.filter((line) => !line.discount)
-  const marks = marksOf(goods, personIds)
-  let weights = spreadDiscount(receipt.lines).map((each) => each.net)
-  // Скидка не меньше самих строк — по ней доля съеденного не видна: берутся суммы строк.
-  if (weights.some((each) => each < 0) || !weights.some((each) => each > 0)) weights = goods.map((line) => line.sum)
-
-  const rows = weights.map((weight, at) => {
-    const own = marks[at] ?? []
-    const who = own.length > 0 ? own : everyone
-    return { weight: BigInt(weight), who, parts: BigInt(who.reduce((sum, each) => sum + (each.parts ?? 1), 0)) }
-  })
+  let rows = splitRows(receipt, personIds)
   // Товаров в чеке нет вовсе — весь итог поровну.
-  if (!rows.some((row) => row.weight > 0n)) rows.push({ weight: 1n, who: everyone, parts: BigInt(everyone.length) })
+  if (!rows.some((row) => row.weight > 0n)) rows = splitRows({ lines: [{ text: '', qty: 1, unit: 'pcs', sum: 1 }] }, personIds)
 
-  const common = rows.reduce((all, row) => (all / gcd(all, row.parts)) * row.parts, 1n)
+  const common = commonOf(rows)
   const eaten = new Map<string, bigint>()
   for (const row of rows) {
     for (const each of row.who) {
@@ -206,6 +224,64 @@ export function splitOf(receipt: Receipt, debts: SplitDebts): ReceiptSplit | nul
       [...byMarks].some(([personId, share]) => byRoom.get(personId) !== share),
     closed: room.closed ? 'комната закрыта' : event.closed ? 'событие закрыто' : null,
   }
+}
+
+/**
+ * Своя доля чека по его строкам: что из него — моё и на сколько (Р-70).
+ *
+ * Сколько всего — говорит доля из траты, строки её только раскладывают:
+ * по отметкам «моё» и строкам без отметок. Трату поправили в комнате —
+ * те же строки приводятся к её доле пропорционально; отметок «моё» нет,
+ * а доля есть — она ложится на все строки. Строки не сходятся с итогом
+ * чека — из доли вычитается та же пропорция расхождения: у целого чека
+ * «Корзина» обслуживания тоже не видит.
+ *
+ * Копейки остатка — самой крупной своей строке (первой из равных), как
+ * в `spreadDiscount`. Строка, на которую не пришлось ни копейки, не входит.
+ */
+function ownPart(receipt: Receipt, personIds: readonly string[], selfId: string, mine: number): NetLine[] {
+  if (mine <= 0) return []
+  const rows = splitRows(receipt, personIds)
+  const common = commonOf(rows)
+  let parts = rows.map((row) => {
+    const own = row.who.find((each) => each.personId === selfId)
+    return own ? row.weight * BigInt(own.parts ?? 1) * (common / row.parts) : 0n
+  })
+  if (!parts.some((part) => part > 0n)) parts = rows.map((row) => row.weight)
+  const whole = parts.reduce((sum, part) => sum + part, 0n)
+  if (whole <= 0n) return []
+
+  // Доля за вычетом расхождения — до целой копейки, половина вверх.
+  const total = BigInt(receipt.total.amount)
+  const target =
+    total > 0n ? (2n * BigInt(mine) * BigInt(receiptLinesSum(receipt.lines)) + total) / (2n * total) : BigInt(mine)
+
+  const nets = parts.map((part) => (target * part) / whole)
+  let largest = 0
+  parts.forEach((part, at) => {
+    if (part > (parts[largest] ?? 0n)) largest = at
+  })
+  nets[largest] = (nets[largest] ?? 0n) + target - nets.reduce((sum, net) => sum + net, 0n)
+  return rows.map((row, at) => ({ line: row.line, net: Number(nets[at] ?? 0n) })).filter((each) => each.net !== 0)
+}
+
+/**
+ * Свои доли строк всех разделённых чеков — для «Корзины» (Р-70): модуль чеков
+ * долгов не знает и получает их готовыми. Пометки «это я» нет — чья доля своя,
+ * неизвестно: чеки считаются целиком, как и расход (Р-31).
+ */
+export function ownLines(receipts: readonly Receipt[], debts: SplitDebts): OwnLines {
+  const out = new Map<string, readonly NetLine[]>()
+  const me = selfOf(debts.people)
+  if (!me) return out
+  const spends = new Set(live(debts.roomSpends).map((each) => each.id))
+  for (const receipt of live(receipts)) {
+    const split = spends.has(receipt.id) ? splitOf(receipt, debts) : null
+    if (!split) continue
+    const personIds = split.spend.split.map((part) => part.personId)
+    out.set(receipt.id, ownPart(receipt, personIds, me.id, split.mine ?? 0))
+  }
+  return out
 }
 
 /**
