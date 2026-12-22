@@ -3,8 +3,11 @@
  * и как менялась цена товара — внутри одной сети.
  *
  * Чистые функции: знают только чеки и `modules/money`. К операциям и учёту
- * расчёт не ходит — «Корзина» объясняет расход, а не считает его: числа
- * «Месяца» от неё не зависят.
+ * расчёт не ходит — «Корзина» объясняет расход, а не считает его.
+ *
+ * У разделённого чека в расходе — своя доля (Р-69), и «Корзина» берёт её же
+ * (Р-70). Кто что взял, модуль не знает — это долги: свои доли строк считает
+ * `summary/receipt-split.ts` и передаёт готовыми, `OwnLines`.
  *
  * Чеки — живые: надгробия не считаются нигде.
  */
@@ -54,6 +57,14 @@ export function spreadDiscount(lines: readonly ReceiptLine[]): NetLine[] {
   return goods.map((line, index) => ({ line, net: line.sum - (parts[index] ?? 0) }))
 }
 
+/**
+ * Свои доли строк разделённых чеков — по `id` чека (Р-70). Записи нет — чек
+ * не разделён и считается целиком; пустой список — своего в чеке ничего нет.
+ */
+export type OwnLines = ReadonlyMap<string, readonly NetLine[]>
+
+const NOT_SPLIT: OwnLines = new Map()
+
 // ─── Пересчёт ──────────────────────────────────────────────────────────────
 
 /**
@@ -101,29 +112,45 @@ export type MonthBasket = {
   receipts: number
   /** Сколько чеков месяца не вошло: нет курса на дату чека. */
   noRate: number
+  /** Сколько из вошедших разделено: от них — только своя доля. */
+  shared: number
+  /** Разделённые чеки месяца, где своего ничего нет: ни в сумме, ни в счёте. */
+  notMine: number
 }
 
 /**
  * Траты месяца по товарным категориям: чеки с датой в месяце, строки
- * по категории, скидка на весь чек — по строкам. Порядок — по убыванию
- * суммы, равные — по id категории, чтобы порядок был одним на всех устройствах.
+ * по категории, скидка на весь чек — по строкам; от разделённого чека — своя
+ * часть. Порядок — по убыванию суммы, равные — по id категории, чтобы порядок
+ * был одним на всех устройствах.
  */
-export function monthBasket(receipts: readonly Receipt[], month: string, ctx: BasketContext): MonthBasket {
+export function monthBasket(
+  receipts: readonly Receipt[],
+  month: string,
+  ctx: BasketContext,
+  own: OwnLines = NOT_SPLIT,
+): MonthBasket {
   const sums = new Map<string | null, number>()
   let count = 0
   let noRate = 0
+  let shared = 0
+  let notMine = 0
 
   for (const receipt of live(receipts)) {
     if (!receipt.date.startsWith(`${month}-`)) continue
-    const lines = spreadDiscount(receipt.lines)
-    const own = new Map<string | null, number>()
-    for (const { line, net } of lines) {
-      const key = line.goodsCategoryId ?? null
-      own.set(key, (own.get(key) ?? 0) + net)
+    const mine = own.get(receipt.id)
+    if (mine?.length === 0) {
+      notMine++
+      continue
     }
-    const keys = [...own.keys()]
+    const byCategory = new Map<string | null, number>()
+    for (const { line, net } of mine ?? spreadDiscount(receipt.lines)) {
+      const key = line.goodsCategoryId ?? null
+      byCategory.set(key, (byCategory.get(key) ?? 0) + net)
+    }
+    const keys = [...byCategory.keys()]
     const converted = allToBase(
-      keys.map((key) => own.get(key) ?? 0),
+      keys.map((key) => byCategory.get(key) ?? 0),
       receipt,
       ctx,
     )
@@ -132,6 +159,7 @@ export function monthBasket(receipts: readonly Receipt[], month: string, ctx: Ba
       continue
     }
     count++
+    if (mine) shared++
     keys.forEach((key, index) => sums.set(key, (sums.get(key) ?? 0) + (converted[index] ?? 0)))
   }
 
@@ -140,7 +168,7 @@ export function monthBasket(receipts: readonly Receipt[], month: string, ctx: Ba
     .map(([goodsCategoryId, amount]) => ({ goodsCategoryId, amount, share: total > 0 ? amount / total : 0 }))
     .sort((a, b) => b.amount - a.amount || String(a.goodsCategoryId).localeCompare(String(b.goodsCategoryId)))
 
-  return { rows, total, receipts: count, noRate }
+  return { rows, total, receipts: count, noRate, shared, notMine }
 }
 
 // ─── Частые товары ─────────────────────────────────────────────────────────
@@ -161,6 +189,8 @@ export type Frequent = {
   receipts: number
   /** Чеков в окне без курса — не вошли. */
   noRate: number
+  /** Сколько из вошедших разделено: от них — только своя доля. */
+  shared: number
 }
 
 /** Обычное название товара; пустое — товара нет. */
@@ -170,26 +200,35 @@ const productOf = (line: ReceiptLine) => line.product?.trim() ?? ''
  * Что покупается чаще всего за последние `FREQUENT_MONTHS` месяцев, считая
  * выбранный. Товар — по обычному названию (`product`): без него строка
  * не считается. Покупка — чек, где товар есть: две строки одного товара
- * в чеке — одна покупка. Порядок — по числу покупок, равные — по сумме,
- * дальше — по названию.
+ * в чеке — одна покупка. У разделённого чека покупка — товар, от которого
+ * есть своя часть, и сумма — своя. Порядок — по числу покупок, равные —
+ * по сумме, дальше — по названию.
  */
-export function frequentProducts(receipts: readonly Receipt[], month: string, ctx: BasketContext): Frequent {
+export function frequentProducts(
+  receipts: readonly Receipt[],
+  month: string,
+  ctx: BasketContext,
+  own: OwnLines = NOT_SPLIT,
+): Frequent {
   const from = addMonths(month, -(FREQUENT_MONTHS - 1))
   const found = new Map<string, FrequentItem>()
   let count = 0
   let noRate = 0
+  let shared = 0
 
   for (const receipt of live(receipts)) {
     const at = receipt.date.slice(0, 7)
     if (at < from || at > month) continue
-    const own = new Map<string, number>()
-    for (const { line, net } of spreadDiscount(receipt.lines)) {
+    const mine = own.get(receipt.id)
+    if (mine?.length === 0) continue
+    const byProduct = new Map<string, number>()
+    for (const { line, net } of mine ?? spreadDiscount(receipt.lines)) {
       const product = productOf(line)
-      if (product) own.set(product, (own.get(product) ?? 0) + net)
+      if (product) byProduct.set(product, (byProduct.get(product) ?? 0) + net)
     }
-    const names = [...own.keys()]
+    const names = [...byProduct.keys()]
     const converted = allToBase(
-      names.map((name) => own.get(name) ?? 0),
+      names.map((name) => byProduct.get(name) ?? 0),
       receipt,
       ctx,
     )
@@ -198,6 +237,7 @@ export function frequentProducts(receipts: readonly Receipt[], month: string, ct
       continue
     }
     count++
+    if (mine) shared++
     names.forEach((product, index) => {
       const item = found.get(product) ?? { product, times: 0, amount: 0 }
       item.times++
@@ -210,7 +250,7 @@ export function frequentProducts(receipts: readonly Receipt[], month: string, ct
     .sort((a, b) => b.times - a.times || b.amount - a.amount || a.product.localeCompare(b.product))
     .slice(0, FREQUENT_TOP)
 
-  return { items, from, receipts: count, noRate }
+  return { items, from, receipts: count, noRate, shared }
 }
 
 // ─── Цена во времени ───────────────────────────────────────────────────────
@@ -270,6 +310,7 @@ function measure(line: ReceiptLine): { unit: PriceUnit; amount: number } {
  * берётся единица большинства, остальные называются числом. Несколько покупок
  * в один день — одна точка, средняя по количеству. За всё время, по дате.
  * Скидка на весь чек цену не меняет: цена — та, что напечатана у строки.
+ * Деление чека — тоже: цена за единицу от того, кто сколько взял, не зависит.
  *
  * Порядок — по числу покупок, равные — по названию сети; без сети — последней.
  */

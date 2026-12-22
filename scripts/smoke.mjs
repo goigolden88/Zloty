@@ -3430,6 +3430,35 @@ async function demoScenario() {
     line(month, 'без особых трат'),
   )
 
+  // Прошлый месяц демо: чек кафе разделён на троих. Моё — суп 320 и треть
+  // пиццы 690; лимонады и десерт взяли другие.
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(500)
+  await act(`unfoldAll(document);`)
+  await sleep(500)
+  const basket = await run(`(() => {
+    const block = [...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Корзина').closest('section');
+    const flat = (el) => el.textContent.replace(/\\s+/g, ' ');
+    return {
+      basis: [...block.querySelectorAll('.basis')].map(flat),
+      rows: [...block.querySelectorAll('.basket-row')].map(flat),
+      items: [...block.querySelectorAll('.basket-item')].map(flat),
+    };
+  })()`)
+  check(
+    'демо: «Корзина» называет разделённый чек — «в 1 из них — только моя доля» (Р-70)',
+    /^по 3 чекам на .+ ₽; в 1 из них — только моя доля\. /.test(basket.basis[0] ?? '') && /от разделённых чеков числа месяца выше зависят/.test(basket.basis[0] ?? ''),
+    basket.basis[0],
+  )
+  check(
+    'демо: в «Корзине» от чека кафе — своё: «Готовая еда» 550, чужих лимонадов и десерта нет',
+    basket.rows.some((row) => /^Готовая еда550,00 ₽/.test(row)) &&
+      !basket.rows.some((row) => /^(Напитки|Сладкое)/.test(row)) &&
+      basket.items.some((item) => /^Пицца1 раз · 230,00 ₽/.test(item)) &&
+      !basket.items.some((item) => /^(Лимонад|Десерт)/.test(item)),
+    [...basket.rows, ...basket.items].join(' | '),
+  )
+
   await go('/capital')
   await sleep(500)
   const capital = await screen()

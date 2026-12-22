@@ -9,6 +9,7 @@ import {
   priceLines,
   spreadDiscount,
   type BasketContext,
+  type OwnLines,
 } from './basket.ts'
 
 // Всё выдумано: магазины, товары, цены.
@@ -124,7 +125,63 @@ describe('monthBasket — месяц по товарным категориям'
 
   it('надгробия не считаются; чеков нет — пусто, без деления на ноль', () => {
     const basket = monthBasket([receipt({ deleted: true })], '2026-09', ctx())
-    expect(basket).toEqual({ rows: [], total: 0, receipts: 0, noRate: 0 })
+    expect(basket).toEqual({ rows: [], total: 0, receipts: 0, noRate: 0, shared: 0, notMine: 0 })
+  })
+})
+
+describe('разделённый чек — только своя доля (Р-70)', () => {
+  const soup = item({ product: 'Суп', sum: 300_00, goodsCategoryId: 'ready' })
+  const cake = item({ product: 'Торт', sum: 200_00, goodsCategoryId: 'sweet' })
+  const cafe = () => receipt({ lines: [soup, cake] })
+  const shop = () => receipt({ lines: [item({ product: 'Суп', sum: 100_00, goodsCategoryId: 'ready' })] })
+
+  it('в категории и в сумму идут переданные доли строк, чек считается разделённым', () => {
+    const [split, whole] = [cafe(), shop()]
+    const own: OwnLines = new Map([[split.id, [{ line: soup, net: 150_00 }]]])
+    const basket = monthBasket([split, whole], '2026-09', ctx(), own)
+    expect(basket).toEqual({
+      rows: [{ goodsCategoryId: 'ready', amount: 250_00, share: 1 }],
+      total: 250_00,
+      receipts: 2,
+      noRate: 0,
+      shared: 1,
+      notMine: 0,
+    })
+  })
+
+  it('своего в чеке нет — ни в сумме, ни в счёте чеков, ни среди «без курса»', () => {
+    const [split, whole] = [cafe(), shop()]
+    const own: OwnLines = new Map([[split.id, []]])
+    expect(monthBasket([split, whole], '2026-09', ctx(), own)).toMatchObject({ total: 100_00, receipts: 1, shared: 0, notMine: 1 })
+    expect(frequentProducts([split, whole], '2026-09', ctx(), own)).toMatchObject({ receipts: 1, shared: 0 })
+
+    split.total = { amount: 500_00, currency: 'USD' }
+    expect(monthBasket([split], '2026-09', ctx([]), own)).toMatchObject({ receipts: 0, noRate: 0, notMine: 1 })
+    expect(frequentProducts([split], '2026-09', ctx([]), own).noRate).toBe(0)
+  })
+
+  it('частые товары: покупка — где от товара есть своя часть, сумма — своя', () => {
+    const [split, whole] = [cafe(), shop()]
+    const own: OwnLines = new Map([[split.id, [{ line: soup, net: 150_00 }]]])
+    const frequent = frequentProducts([split, whole], '2026-09', ctx(), own)
+    expect(frequent.items).toEqual([{ product: 'Суп', times: 2, amount: 250_00 }])
+    expect(frequent).toMatchObject({ receipts: 2, shared: 1 })
+  })
+
+  it('своя доля чека в другой валюте — по курсу; нет курса — чек назван', () => {
+    const split = cafe()
+    split.total = { amount: 500_00, currency: 'USD' }
+    const own: OwnLines = new Map([[split.id, [{ line: soup, net: 1_00 }]]])
+    expect(monthBasket([split], '2026-09', ctx(), own)).toMatchObject({ total: 90_00, shared: 1 })
+    expect(monthBasket([split], '2026-09', ctx([]), own)).toMatchObject({ receipts: 0, noRate: 1, shared: 0 })
+  })
+
+  it('разделённых чеков нет — те же числа, что без долей', () => {
+    const list = [cafe(), shop()]
+    const own: OwnLines = new Map([['другой чек', []]])
+    expect(monthBasket(list, '2026-09', ctx(), own)).toEqual(monthBasket(list, '2026-09', ctx()))
+    expect(frequentProducts(list, '2026-09', ctx(), own)).toEqual(frequentProducts(list, '2026-09', ctx()))
+    expect(monthBasket(list, '2026-09', ctx(), own)).toMatchObject({ total: 600_00, receipts: 2, shared: 0, notMine: 0 })
   })
 })
 

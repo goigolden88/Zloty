@@ -7,6 +7,7 @@ import {
   priceChange,
   priceLines,
   type BasketContext,
+  type OwnLines,
   type PriceLine,
   type PriceUnit,
 } from '../modules/receipts/basket.ts'
@@ -20,27 +21,41 @@ import { LineChart } from './LineChart.tsx'
  * категориями, что покупается чаще всего и как менялась цена товара внутри
  * одной сети.
  *
- * Объясняет расход, а не считает его: числа «Месяца» от блока не зависят.
- * Расчёт — `modules/receipts/basket.ts`; этот файл только показывает.
+ * Объясняет расход, а не считает его. От разделённого чека берёт своё (Р-70):
+ * в расход месяца идёт тоже своя доля (Р-69) — от остальных чеков числа
+ * «Месяца» не зависят. Расчёт — `modules/receipts/basket.ts`; этот файл
+ * только показывает.
  */
 export function Basket({
   receipts,
+  own,
   goods,
   month,
   ctx,
 }: {
   receipts: readonly Receipt[]
+  /** Свои доли строк разделённых чеков (`ownLines`). */
+  own: OwnLines
   goods: readonly GoodsCategory[]
   month: string
   ctx: BasketContext
 }) {
   const [open, setOpen] = useState<string | null>(null)
-  const basket = monthBasket(receipts, month, ctx)
-  const frequent = frequentProducts(receipts, month, ctx)
+  const basket = monthBasket(receipts, month, ctx, own)
+  const frequent = frequentProducts(receipts, month, ctx, own)
   const currency = findCurrency(ctx.currencies, ctx.base)
   const show = (amount: number) => formatMoney({ amount: Math.round(amount), currency: ctx.base }, currency)
   const names = new Map(goods.map((each) => [each.id, each.name]))
   const empty = basket.receipts === 0 && basket.noRate === 0
+
+  // Чеки есть, но взяли из них всё другие: «чеков нет» было бы неправдой.
+  if (empty && basket.notMine > 0) {
+    return (
+      <Fold id="month:basket" title="Корзина" summary={<span className="muted">моего нет</span>}>
+        <p className="muted">Чеков за этот месяц: {basket.notMine}. Они разделены, и вашей доли в них нет.</p>
+      </Fold>
+    )
+  }
 
   // Пустой блок читался бы как «ничего не купил»; правда — чеков не загружали.
   if (empty) {
@@ -55,8 +70,10 @@ export function Basket({
     <Fold id="month:basket" title="Корзина" summary={<span className="muted">{show(basket.total)}</span>}>
       <p className="basis">
         по {basket.receipts} {plural(basket.receipts, ['чеку', 'чекам', 'чекам'])} на {show(basket.total)}
+        {sharedWords(basket.shared, basket.receipts)}
         {basket.noRate > 0 && `; без курса: ${receiptsWord(basket.noRate)} — в сумму не вошли`}. Это
-        объяснение расхода, а не второй его счёт: числа месяца выше от чеков не зависят
+        объяснение расхода, а не второй его счёт: от разделённых чеков числа месяца выше зависят — в расход
+        идёт только своя доля, от остальных — нет
       </p>
       <ul className="plain">
         {basket.rows.map((row) => (
@@ -85,6 +102,7 @@ export function Basket({
           <p className="basis">
             за последние {FREQUENT_MONTHS} {plural(FREQUENT_MONTHS, ['месяц', 'месяца', 'месяцев'])} — по{' '}
             {frequent.receipts} {plural(frequent.receipts, ['чеку', 'чекам', 'чекам'])}
+            {sharedWords(frequent.shared, frequent.receipts)}
             {frequent.noRate > 0 && `; без курса: ${receiptsWord(frequent.noRate)}`}. Касание товара — его цена
             во времени
           </p>
@@ -220,6 +238,13 @@ function chainName(chain: string | null): string {
 
 function receiptsWord(count: number): string {
   return `${count} ${plural(count, ['чек', 'чека', 'чеков'])}`
+}
+
+/** Сколько чеков основания разделено: в сумме от них — только своя доля. */
+function sharedWords(shared: number, receipts: number): string {
+  if (shared === 0) return ''
+  if (shared < receipts) return `; в ${shared} из них — только моя доля`
+  return receipts === 1 ? ' — только моя доля' : '; во всех — только моя доля'
 }
 
 function percent(share: number): string {
