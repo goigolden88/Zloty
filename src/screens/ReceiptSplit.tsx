@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
 import type { Currency, Entry, LineMark, Person, Receipt } from '../app/model.ts'
@@ -212,10 +212,10 @@ function SplitForm({
   const eventId = events.some((each) => each.id === eventPick) ? eventPick : NEW
 
   function togglePerson(id: string) {
-    if (!chosen.includes(id)) return setChosen([...chosen, id])
-    setChosen(chosen.filter((each) => each !== id))
-    // Убрали человека — его отметки со строк уходят.
-    setMarks(marks.map((line) => line.filter((each) => each.personId !== id)))
+    // От прошлого состояния, а не с экрана: два быстрых касания приходят раньше перерисовки.
+    setChosen((all) => (all.includes(id) ? all.filter((each) => each !== id) : [...all, id]))
+    // Убрали человека — его отметки со строк уходят; у добавленного их ещё нет.
+    setMarks((all) => all.map((line) => line.filter((each) => each.personId !== id)))
   }
 
   function tap(at: number, personId: string) {
@@ -417,10 +417,11 @@ function SplitForm({
       {enough && (
         <div className="split-total" aria-live="polite">
           {[...shares].map(([id, share], at) => (
-            <span key={id}>
-              {nameOf(people, id)} — {show(share)}
-              {at < shares.size - 1 && ','}
-            </span>
+            <Fragment key={id}>
+              {`${nameOf(people, id)} — `}
+              <b>{show(share)}</b>
+              {at < shares.size - 1 && ', '}
+            </Fragment>
           ))}
         </div>
       )}
