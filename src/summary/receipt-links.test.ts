@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Category, Currency, Entry, Receipt } from '../app/model.ts'
 import {
-  createToWrite,
+  createToWrite as createWith,
   entryChoices,
   entryFromReceipt,
   fitsReceipt,
   linkReceipts,
-  linkToWrite,
+  linkToWrite as linkWith,
   quantityText,
   RECEIPT_DAYS,
   receiptHeadline,
@@ -23,6 +23,13 @@ const RUB: Currency = { id: 'c-rub', updatedAt: NOW, code: 'RUB', name: 'Руб�
 const CASH: Account = { id: 'cash', updatedAt: NOW, name: 'Наличные', currency: 'RUB', kind: 'savings', cash: true, order: 0 }
 const BANK: Account = { id: 'bank', updatedAt: NOW, name: 'Синий банк', currency: 'RUB', kind: 'savings', order: 1 }
 const FOOD: Category = { id: 'food', updatedAt: NOW, name: 'Продукты', side: 'expense', order: 0 }
+
+/** Чеков, за которые платил другой, нет — если проверка не о них (Р-71). */
+const NOBODY: ReadonlySet<string> = new Set()
+const createToWrite = (fresh: Receipt | undefined, data: Parameters<typeof createWith>[1], id: string, now: string) =>
+  createWith(fresh, data, id, NOBODY, now)
+const linkToWrite = (fresh: Receipt, entryId: string, entries: Entry[], receipts: Receipt[], now: string) =>
+  linkWith(fresh, entryId, entries, receipts, NOBODY, now)
 
 function receipt(over: Partial<Receipt> = {}): Receipt {
   return {
@@ -58,6 +65,7 @@ function input(over: Partial<LinkInput> = {}): LinkInput {
   return {
     fresh: [],
     receipts: [],
+    others: NOBODY,
     entries: [],
     incoming: [],
     accounts: [CASH, BANK],
@@ -241,7 +249,8 @@ describe('руками — что записать (Р-60)', () => {
   it('«Привязать»: второй тап — «уже привязан»; занятая другим чеком — отказ', () => {
     const one = linkToWrite(receipt(), 'e1', [entry()], [], NOW)
     expect('receipt' in one && one.receipt.entryId).toBe('e1')
-    const fresh = 'receipt' in one ? one.receipt : undefined
+    if (!('receipt' in one)) throw new Error('не привязан')
+    const fresh = one.receipt
     expect(linkToWrite(fresh, 'e1', [entry()], [], NOW)).toEqual({ problem: 'уже привязан' })
     const other = receipt({ id: 'r0', ext: 'x0', entryId: 'e1' })
     expect(linkToWrite(receipt(), 'e1', [entry()], [other], NOW)).toEqual({
@@ -259,6 +268,32 @@ describe('руками — что записать (Р-60)', () => {
     expect('receipt' in made && 'entryId' in made.receipt).toBe(false)
     expect('receipt' in made && made.entry).toBeUndefined()
     expect(unlinkToWrite(receipt(), NOW)).toEqual({ problem: 'уже отвязан' })
+  })
+})
+
+describe('чек, за который платил другой (Р-71)', () => {
+  const others = new Set(['r1'])
+
+  it('не ждёт операции: в «Чеках без операции» его нет', () => {
+    expect(unlinkedReceipts([receipt(), receipt({ id: 'r2', ext: 'x2' })], others).map((each) => each.id)).toEqual(['r2'])
+  })
+
+  it('при загрузке выписки не привязывается и операцию другому чеку не занимает', () => {
+    const own = receipt({ id: 'r2', ext: 'x2' })
+    const alone = linkReceipts(input({ receipts: [receipt()], others, incoming: [entry()] }))
+    expect(alone.linked).toBe(0)
+    expect(alone.receipts).toEqual([])
+    const both = linkReceipts(input({ receipts: [receipt(), own], others, incoming: [entry()] }))
+    expect(both.receipts.map((each) => [each.id, each.entryId])).toEqual([['r2', 'e1']])
+    // Две похожие операции — ему и заметки не нужно: он их не ищет.
+    expect(linkReceipts(input({ receipts: [receipt()], others, incoming: [entry(), entry({ id: 'e2' })] })).notes).toEqual([])
+  })
+
+  it('руками по устаревшему экрану — отказ: ни привязать, ни создать операцию', () => {
+    const problem = 'за чек платил другой — операции по нему не будет'
+    expect(linkWith(receipt(), 'e1', [entry()], [], others, NOW)).toEqual({ problem })
+    const data = { accounts: [CASH, BANK], currencies: [RUB], categories: [FOOD], entries: [] }
+    expect(createWith(receipt(), data, 'id', others, NOW)).toEqual({ problem })
   })
 })
 
@@ -297,7 +332,7 @@ describe('списки экранов', () => {
       receipt({ id: 'c', entryId: 'e1' }),
       receipt({ id: 'd', deleted: true }),
     ]
-    expect(unlinkedReceipts(list).map((each) => each.id)).toEqual(['b', 'a'])
+    expect(unlinkedReceipts(list, NOBODY).map((each) => each.id)).toEqual(['b', 'a'])
     expect(receiptOf('e1', list)?.id).toBe('c')
     expect(receiptOf('e1', [receipt({ entryId: 'e1', deleted: true })])).toBeNull()
   })

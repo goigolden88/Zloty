@@ -335,6 +335,7 @@ describe('доля операции разделённого чека (Р-69)', 
     const made = linkReceipts({
       fresh: [],
       receipts: [waiting],
+      others: new Set(),
       entries: [],
       incoming: [incoming],
       accounts: [account],

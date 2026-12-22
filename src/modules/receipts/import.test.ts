@@ -72,6 +72,12 @@ describe('промпт раздела чеков', () => {
     expect(list).toHaveLength(GOODS_CATEGORIES.length)
   })
 
+  it('промпт: заплатил другой — счёт всё равно мой карточный, а не наличные (Р-71)', () => {
+    const field = receiptsImportSpec.fields.find((each) => each.startsWith('"account"'))
+    expect(field).toContain('Заплатил не я')
+    expect(field).toContain('мой карточный, а не наличные')
+  })
+
   it('с адресом приложения — абзац о ссылке на чек; без адреса его нет (Р-65)', () => {
     const address = 'https://example.org/Zloty/'
     const [withLink] = receiptsSpecs(data(), address)

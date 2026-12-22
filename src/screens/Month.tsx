@@ -20,7 +20,7 @@ import {
   RECEIPT_DAYS,
   unlinkedReceipts,
 } from '../summary/receipt-links.ts'
-import { ownLines } from '../summary/receipt-split.ts'
+import { ownLines, paidByOthers } from '../summary/receipt-split.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { incomeNotEntered, type RecurringData } from '../modules/ledger/recurring.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
@@ -68,7 +68,7 @@ import { WhatsNew } from '../shared/screens/WhatsNew.tsx'
 import { useFirstRun } from '../shared/screens/useFirstRun.ts'
 import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
 import { Basket } from './Basket.tsx'
-import { ReceiptSplit } from './ReceiptSplit.tsx'
+import { freshDebts, ReceiptSplit } from './ReceiptSplit.tsx'
 import { Welcome } from './Welcome.tsx'
 
 /** Сколько месяцев показывают столбики. */
@@ -759,7 +759,9 @@ type Books = {
  * Чеки, которые ещё ни к чему не привязаны. Чек по карте ждёт выписку и
  * цепляется сам; здесь — то, что сам не нашёл: несколько похожих покупок,
  * наличные без галочки, выписки не будет. Чек деньги не считает: числа
- * «Месяца» от этого блока не зависят. Нет таких чеков — нет и блока.
+ * «Месяца» от этого блока не зависят. Нет таких чеков — нет и блока. Чек,
+ * за который платил другой, операции не ждёт (Р-71) и живёт у своей траты
+ * в комнате.
  */
 function ReceiptsBlock({
   receipts,
@@ -772,7 +774,7 @@ function ReceiptsBlock({
   ledger: Books
   debts: DebtsData
 }) {
-  const list = unlinkedReceipts(receipts)
+  const list = unlinkedReceipts(receipts, paidByOthers(debts))
   if (list.length === 0) return null
 
   return (
@@ -831,6 +833,7 @@ function UnlinkedReceipt({
         chosen,
         await db.getAll('entries'),
         await db.getAll('receipts'),
+        paidByOthers(await freshDebts()),
         nowIso(),
       )
       if ('problem' in made) return setMessage(made.problem)
@@ -845,9 +848,10 @@ function UnlinkedReceipt({
         await db.get('receipts', receipt.id),
         { ...ledger, entries: await db.getAll('entries') },
         ulid(),
+        paidByOthers(await freshDebts()),
         nowIso(),
       )
-      if ('problem' in made) return setMessage(made.problem === 'уже привязан' ? made.problem : `не создана: ${made.problem}`)
+      if ('problem' in made) return setMessage(made.problem ==='уже привязан' ? made.problem : `не создана: ${made.problem}`)
       setMessage('')
       if (made.entry) await db.put('entries', made.entry)
       await db.put('receipts', made.receipt)

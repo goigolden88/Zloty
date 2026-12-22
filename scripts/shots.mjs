@@ -73,6 +73,10 @@ const SCREENS = [
   { name: 'settings', path: '/settings', title: 'Настройки' },
   { name: 'help', path: '/help', title: 'Справка' },
   { name: 'ai', path: '/ai', title: 'Спросить ИИ' },
+  // Чек, за который платил друг (Р-71): форма с «Кто платил» и чек у траты в комнате. Меняют
+  // демо-записи — `writes`: снимаются последними, чтобы остальные экраны остались прежними.
+  { name: 'friendform', path: '/entries', title: 'Операции', prepare: openFriendForm, crop: `document.querySelector('.split-form')`, writes: true },
+  { name: 'friendcheck', path: '/entries', title: 'Операции', prepare: openFriendCheck, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.startsWith('ИП Лютикова'))`, writes: true },
 ]
 
 /**
@@ -81,11 +85,11 @@ const SCREENS = [
  * Исправленное отсюда убирают: сценарий назовёт лишние строки сам.
  *
  * Все — подписи сумм слева от столбиков: графику ядра (`BarChart`) под них
- * отведено меньше места, чем занимает сумма с копейками. `month` и `basket` —
- * один и тот же «Месяц» с тем же графиком.
+ * отведено меньше места, чем занимает сумма с копейками. `month`, `basket`
+ * и `friendform` — один и тот же «Месяц» с тем же графиком.
  */
 const KNOWN = [
-  ...['month', 'basket'].flatMap((screen) => [
+  ...['month', 'basket', 'friendform'].flatMap((screen) => [
     { screen, widths: [320, 360, 390], what: 'за краем окна', text: '50 000,00 ₽' },
     { screen, widths: [320, 360, 390], what: 'за краем окна', text: '100 000,00 ₽' },
     { screen, widths: [320, 360, 390], what: 'за краем окна', text: '150 000,00 ₽' },
@@ -356,6 +360,66 @@ async function openNewSplit() {
   await run(`[...document.querySelectorAll('.split-form .chip')].find((el) => el.textContent.trim() === 'Аня').click()`)
 }
 
+/**
+ * Форма деления на «Месяце», платил Боря. Чек «Васильков» в демо привязан
+ * к операции, а с ней другого плательщика не выбрать — сначала отвязывается.
+ */
+async function openFriendForm() {
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  const row = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Васильки'))`
+  if (await run(`Boolean(${row})`)) {
+    await run(`[...${row}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Чек').click()`)
+    await settle()
+    await pressText('Отвязать')
+    await waitFor(`!${row}`, 'чек отвязан')
+  }
+  await run(`location.hash = '/'`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === 'Месяц'`, '«Месяц»')
+  await settle()
+  await pressText('Разделить')
+  await waitFor(`document.querySelector('.split-form')`, 'форма деления')
+  for (const name of ['Боря', 'Вера']) {
+    await run(`[...document.querySelectorAll('.split-form .chips')][0].querySelectorAll('.chip').forEach((el) => { if (el.textContent.trim() === ${JSON.stringify(name)}) el.click() })`)
+  }
+  await settle()
+  await run(`(() => {
+    const select = document.querySelector('.split-form select');
+    const option = [...select.options].find((el) => el.textContent.trim() === 'Боря');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, option.value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const tap = (at, name) => [...document.querySelectorAll('.split-line')[at].querySelectorAll('.chip')].find((el) => el.textContent.trim() === name).click();
+    tap(0, 'Боря');
+    tap(1, 'Вера');
+  })()`)
+  await settle()
+}
+
+/** Тот же чек, записанный: «Чек» у траты в комнате — строки, деление, «Скопировать друзьям». */
+let friendSaved = false
+async function openFriendCheck() {
+  if (!friendSaved) {
+    await openFriendForm()
+    await pressText('Записать')
+    await waitFor(`!document.querySelector('.split-form')`, 'деление записано')
+    friendSaved = true
+  }
+  await run(`location.hash = '/debts'`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === 'Долги'`, '«Долги»')
+  await settle()
+  await run(`[...document.querySelectorAll('a[href*="#/debts/"]')].find((el) => el.textContent.trim() === 'Боря, Вера').click()`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === 'Боря, Вера'`, 'комната чека')
+  await settle()
+  // Событие старше соседнего стоит свёрнутым.
+  await unfoldAll()
+  await pressText('Чек')
+  await settle()
+  // Буфера у браузера без окна нет — на снимке нужен удачный ответ.
+  await run(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.resolve() } })`)
+  await pressText('Скопировать друзьям')
+  await waitFor(`[...document.querySelectorAll('.split-share p')].some((el) => el.textContent.startsWith('Чек скопирован'))`, 'чек скопирован')
+}
+
 /** Раскрывает все блоки: внутри раскрытого бывают свои, поэтому в несколько проходов. */
 async function unfoldAll() {
   for (let pass = 0; pass < 10; pass++) {
@@ -559,13 +623,16 @@ try {
 
   // Сначала все экраны как открылись, потом раскрытые: что раскрыто, помнит
   // устройство, а блок с одним ключом бывает на двух экранах.
-  for (const view of ['open', 'unfolded']) {
-    for (const screen of chosen) {
-      try {
-        await visit(screen, view)
-      } catch (failure) {
-        problems.push(`${screen.name} · ${VIEW_NAMES[view]}: ${failure.message}`)
-      }
+  const views = ['open', 'unfolded']
+  const passes = [
+    ...views.flatMap((view) => chosen.filter((each) => !each.writes).map((screen) => ({ screen, view }))),
+    ...chosen.filter((each) => each.writes).flatMap((screen) => views.map((view) => ({ screen, view }))),
+  ]
+  for (const { screen, view } of passes) {
+    try {
+      await visit(screen, view)
+    } catch (failure) {
+      problems.push(`${screen.name} · ${VIEW_NAMES[view]}: ${failure.message}`)
     }
   }
 } catch (failure) {

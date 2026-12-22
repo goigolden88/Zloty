@@ -26,9 +26,11 @@ import {
   withMarks,
   type SplitDebts,
 } from '../summary/receipt-split.ts'
+import { receiptText } from '../summary/receipt-text.ts'
+import { CopyText } from './CopyText.tsx'
 
 /** Долги из базы, а не с экрана: второй тап приходит раньше перерисовки (Р-60). */
-async function freshDebts(): Promise<SplitDebts> {
+export async function freshDebts(): Promise<SplitDebts> {
   const [people, rooms, roomEvents, roomSpends] = await Promise.all([
     db.getAll('people'),
     db.getAll('rooms'),
@@ -41,7 +43,8 @@ async function freshDebts(): Promise<SplitDebts> {
 /**
  * Деление чека на людей (Р-68): кнопка «Разделить» — или своя доля, если
  * чек уже разделён, — и форма с отметками. Расчёт и «что записать» —
- * `summary/receipt-split.ts`, здесь только показ.
+ * `summary/receipt-split.ts`, здесь только показ. У разделённого чека, кто бы
+ * ни платил, — «Скопировать друзьям» (Р-71), текст — `summary/receipt-text.ts`.
  *
  * `open` держит тот, кто показывает чек: пока форма открыта, строки чека
  * стоят в ней самой, и второй раз их рядом не нужно.
@@ -119,14 +122,19 @@ export function ReceiptSplit({
   }
 
   const code = split.room.currency
+  // Операция есть — доля в расходе считается по ней, кто бы ни стоял плательщиком (Р-69).
+  const noEntry = split.paidByOther && !receipt.entryId
   return (
     <div className="split">
       <p>
         {split.mine === null
           ? `Разделён: ${show(split.spend.amount, code)}, своя доля не посчитана — нет пометки «это я»`
-          : `Моя доля ${show(split.mine, code)} из ${show(split.spend.amount, code)}`}
+          : `Моя доля ${show(split.mine, code)} из ${show(split.spend.amount, code)}${noEntry ? ' — в расход месяца не входит' : ''}`}
         {' · '}комната <Link to={`/debts/${split.room.id}`}>«{split.room.name}»</Link>
       </p>
+      {noEntry && (
+        <p className="basis">Кто платил: {nameOf(debts.people, split.spend.payerId)} — операции по этому чеку не будет</p>
+      )}
       {split.changed && <p className="basis">доли изменены в комнате</p>}
       {split.closed ? (
         <p className="basis">{split.closed} — деление не правится</p>
@@ -135,6 +143,7 @@ export function ReceiptSplit({
           <p>
             Снять деление? Трата удалится из комнаты «{split.room.name}», а отметки на строках, комната и событие
             останутся.
+            {noEntry && ' Чек снова будет ждать операцию — на «Месяце», в «Чеках без операции».'}
           </p>
           <div className="row row--wrap">
             <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void unsplit()}>
@@ -156,6 +165,19 @@ export function ReceiptSplit({
         </div>
       )}
       {error && <p className="error">{error}</p>}
+      <div className="split-share">
+        <CopyText
+          label="Скопировать друзьям"
+          done="Чек скопирован — отправьте его друзьям"
+          text={() => receiptText({ receipt, split, people: debts.people, currency: findCurrency(currencies, code) })}
+        />
+        {/* Текст читают другие: «Я» им ни о ком не говорит. */}
+        {me && me.name.toLocaleLowerCase('ru') === 'я' && (
+          <p className="basis">
+            В тексте вы — «{me.name}». Своё имя вписывается на <Link to="/debts">«Долгах»</Link>.
+          </p>
+        )}
+      </div>
     </div>
   )
 }
@@ -184,6 +206,7 @@ function SplitForm({
   const [marks, setMarks] = useState<LineMark[][]>(start.marks)
   const [added, setAdded] = useState<Person[]>([])
   const [name, setName] = useState('')
+  const [payerPick, setPayerPick] = useState(start.payerId)
   // null — человек не выбирал сам, берётся умолчание.
   const [roomPick, setRoomPick] = useState<string | null>(start.place?.roomId ?? null)
   const [roomName, setRoomName] = useState<string | null>(null)
@@ -197,11 +220,16 @@ function SplitForm({
   const listed = sortedPeople(people).map((each) => each.id)
   const everyone = [...listed, ...chosen.filter((id) => !listed.includes(id))]
   const ordered = everyone.filter((id) => chosen.includes(id))
+  // Платил я или любой из отмеченных. Плательщика, которого поставили в комнате
+  // и который чек не делит, форма молча не меняет. Сняли отметку с выбранного — снова я.
+  const payers = [...new Set([me.id, ...ordered, ...(was ? [was.spend.payerId] : [])])]
+  const payerId = payers.includes(payerPick) ? payerPick : me.id
+  const byOther = payerId !== me.id
 
   const code = receipt.total.currency
   const show = (amount: number) => formatMoney({ amount, currency: code }, findCurrency(currencies, code))
   const enough = chosen.length >= SPLIT_MIN_PEOPLE
-  const shares = receiptShares({ total: receipt.total, lines: withMarks(receipt.lines, marks) }, ordered, me.id)
+  const shares = receiptShares({ total: receipt.total, lines: withMarks(receipt.lines, marks) }, ordered, payerId)
   const extra = splitExtra(receipt)
 
   const rooms = roomChoices(debts.rooms, code, chosen)
@@ -249,6 +277,7 @@ function SplitForm({
         {
           editing: was !== null,
           personIds: ordered,
+          payerId,
           marks,
           room: roomId === NEW ? { name: newRoomName } : { id: roomId },
           eventId: eventId === NEW ? null : eventId,
@@ -298,6 +327,33 @@ function SplitForm({
         {personError && <p className="error">{personError}</p>}
         {!enough && <p className="basis">Нужно хотя бы двое — отметьте, с кем делите чек.</p>}
       </div>
+
+      {enough && (
+        <div>
+          <label className="field">
+            Кто платил
+            <select value={payerId} onChange={(event) => setPayerPick(event.target.value)}>
+              {payers.map((id) => (
+                <option key={id} value={id} disabled={id !== me.id && receipt.entryId !== undefined}>
+                  {nameOf(people, id)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {receipt.entryId !== undefined ? (
+            <p className="basis">У чека есть операция — значит, платили вы. Платил другой — сначала отвяжите операцию.</p>
+          ) : byOther ? (
+            <p className="basis">
+              Операции по этому чеку не будет, и ваша доля в расход месяца не входит. Чек останется у траты
+              в комнате — кнопкой «Чек».
+            </p>
+          ) : (
+            was?.paidByOther && (
+              <p className="basis">Платили вы — чек снова ждёт операцию: на «Месяце», в «Чеках без операции».</p>
+            )
+          )}
+        </div>
+      )}
 
       {enough && (
         <div>
@@ -396,7 +452,7 @@ function SplitForm({
               {roomId === NEW && <p className="basis">Событие в ней — «{receiptTitle(receipt)}»</p>}
             </>
           )}
-          <p className="basis">Заплатил — {me.name}. Трата ляжет в комнату суммами: каждому — его доля.</p>
+          <p className="basis">Кто платил — {nameOf(people, payerId)}. Трата ляжет в комнату суммами: каждому — его доля.</p>
         </div>
       )}
 

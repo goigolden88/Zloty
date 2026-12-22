@@ -1,7 +1,16 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Currency, Person, Room as RoomRecord, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
+import type {
+  Currency,
+  GoodsCategory,
+  Person,
+  Receipt,
+  Room as RoomRecord,
+  RoomEvent,
+  RoomSpend,
+  RoomTransfer,
+} from '../app/model.ts'
 import {
   eventsOf,
   roomBalances,
@@ -28,7 +37,7 @@ import {
   type SpendDraft,
 } from '../modules/debts/records.ts'
 import { sharesOf, spendProblem, splitMode, type SplitMode } from '../modules/debts/split.ts'
-import type { DebtsData } from '../modules/debts/summary.ts'
+import { selfOf, type DebtsData } from '../modules/debts/summary.ts'
 import { roomText } from '../modules/debts/text.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
@@ -37,9 +46,19 @@ import { findCurrency, formatMoney, parseAmount, toMajor } from '../modules/mone
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { paidByOthers, payerProblem } from '../summary/receipt-split.ts'
 import { receiptEntries, roomLinks } from '../summary/room-links.ts'
+import { CopyText } from './CopyText.tsx'
 import { roomById } from './Debts.tsx'
+import { ReceiptLines } from './ReceiptLines.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+
+/** Чем показать чек у траты, за которую платил другой (Р-71). */
+type Checks = {
+  receipts: readonly Receipt[]
+  goods: readonly GoodsCategory[]
+  currencies: readonly Currency[]
+}
 
 /**
  * Комната: события, траты внутри них, переводы и «кто кому должен» (Р-30).
@@ -47,11 +66,15 @@ import { notSaved, useOnce } from '../shared/ui/once.ts'
  * Всё, кроме фактов, считается заново (условие 4 Р-01): итог события, баланс
  * комнаты и минимизация переводов нигде не хранятся. Записью становится
  * только перевод, который отметили сделанным.
+ *
+ * Чеки читаются ради трат, за которые платил другой (Р-71): операции у такого
+ * чека нет, и открыть его больше негде. Комнату их чтение не задерживает.
  */
 export function Room() {
   const { roomId } = useParams()
   const debts = useDebts()
   const ledger = useLedger()
+  const receipts = useReceipts()
   const room = roomById(debts.data.rooms, roomId)
 
   if (debts.status === 'loading') return <p className="muted">Читаю…</p>
@@ -92,7 +115,14 @@ export function Room() {
 
       <WhoOwes room={room} balances={balances} spends={spends} people={debts.data.people} money={money} />
 
-      <Events room={room} events={events} data={debts.data} currency={currency} />
+      {receipts.status === 'failed' && <p className="error">{receipts.error}</p>}
+      <Events
+        room={room}
+        events={events}
+        data={debts.data}
+        currency={currency}
+        checks={{ receipts: receipts.all, goods: receipts.goods, currencies: ledger.data.currencies }}
+      />
 
       <Transfers room={room} transfers={transfers} people={debts.data.people} money={money} currency={currency} />
 
@@ -122,7 +152,7 @@ export function Room() {
  * Удалить можно только закрытую комнату и только без связей с учётом (Р-57):
  * иначе тихо поменялись бы итоги прошлых месяцев — доля операции стала бы
  * «связь никуда не ведёт». Связь считается любая — и ручная, и от разделённого
- * чека (Р-69). Операции и чеки читаются лишь здесь, у закрытой комнаты, и при
+ * чека (Р-69). Операции читаются лишь здесь, у закрытой комнаты, и при
  * удалении траты или события (`SureDelete`): остальному экрану они не нужны.
  */
 function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
@@ -330,11 +360,13 @@ function Events({
   events,
   data,
   currency,
+  checks,
 }: {
   room: { id: string; personIds: string[] }
   events: readonly RoomEvent[]
   data: DebtsData
   currency: Currency | null
+  checks: Checks
 }) {
   const [adding, setAdding] = useState(false)
 
@@ -360,6 +392,7 @@ function Events({
           room={room}
           data={data}
           currency={currency}
+          checks={checks}
           folded={index > 0}
         />
       ))}
@@ -388,12 +421,14 @@ function EventCard({
   room,
   data,
   currency,
+  checks,
   folded,
 }: {
   event: RoomEvent
   room: { personIds: string[] }
   data: DebtsData
   currency: Currency | null
+  checks: Checks
   folded: boolean
 }) {
   const [adding, setAdding] = useState(false)
@@ -404,11 +439,22 @@ function EventCard({
   const code = currency?.code ?? ''
   const money = (amount: number) => formatMoney({ amount, currency: code }, currency)
 
-  async function saveSpend(draft: SpendDraft) {
+  const others = paidByOthers(data)
+  const receiptOfSpend = (spend: RoomSpend) =>
+    others.has(spend.id) ? (checks.receipts.find((each) => each.id === spend.id) ?? null) : null
+
+  async function saveSpend(draft: SpendDraft): Promise<string | null> {
+    const me = selfOf(data.people)
+    if (editing && me && draft.payerId !== editing.payerId) {
+      // Трата чека с операцией: платил я, иначе операции бы не было (Р-71).
+      const problem = payerProblem(await db.get('receipts', editing.id), draft.payerId, me.id)
+      if (problem) return problem
+    }
     const record = editing ? updateSpend(editing, draft) : createSpend(event.id, draft)
     await db.put('roomSpends', record)
     setEditing(null)
     setAdding(false)
+    return null
   }
 
   return (
@@ -458,7 +504,16 @@ function EventCard({
 
       <ul className="plain">
         {spends.map((spend) => (
-          <SpendLine key={spend.id} spend={spend} event={event} data={data} money={money} onEdit={setEditing} />
+          <SpendLine
+            key={spend.id}
+            spend={spend}
+            event={event}
+            data={data}
+            money={money}
+            receipt={receiptOfSpend(spend)}
+            checks={checks}
+            onEdit={setEditing}
+          />
         ))}
       </ul>
 
@@ -514,16 +569,22 @@ function SpendLine({
   event,
   data,
   money,
+  receipt,
+  checks,
   onEdit,
 }: {
   spend: RoomSpend
   event: RoomEvent
   data: DebtsData
   money: (amount: number) => string
+  /** Чек этой траты, если платил другой (Р-71); иначе null — такой открывается у своей операции. */
+  receipt: Receipt | null
+  checks: Checks
   onEdit: (spend: RoomSpend) => void
 }) {
   const { people } = data
   const [sure, setSure] = useState(false)
+  const [lines, setLines] = useState(false)
   const shares = sharesOf(spend)
   const missing = event.personIds.length - spend.split.length
 
@@ -546,6 +607,15 @@ function SpendLine({
         <div className="muted">
           {[...shares].map(([personId, share]) => `${nameOf(people, personId)} ${money(share)}`).join(' · ')}
         </div>
+        {receipt && lines && (
+          <ReceiptLines
+            receipt={receipt}
+            entry={null}
+            debts={data}
+            goods={checks.goods}
+            currencies={checks.currencies}
+          />
+        )}
       </div>
       <div className="row row--wrap">
         <strong>{money(spend.amount)}</strong>
@@ -558,10 +628,15 @@ function SpendLine({
           />
         ) : (
           <>
-            <button type="button" onClick={() => onEdit(spend)}>
+            {receipt && (
+              <button type="button" className="btn" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
+                Чек
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => onEdit(spend)}>
               Изменить
             </button>
-            <button type="button" onClick={() => setSure(true)}>
+            <button type="button" className="btn" onClick={() => setSure(true)}>
               Удалить
             </button>
           </>
@@ -683,7 +758,8 @@ function SpendForm({
   people: readonly Person[]
   currency: Currency | null
   record: RoomSpend | null
-  onSave: (draft: SpendDraft) => Promise<void>
+  /** Почему не записано — или null. */
+  onSave: (draft: SpendDraft) => Promise<string | null>
   onCancel: () => void
 }) {
   const decimals = currency?.decimals ?? 0
@@ -757,7 +833,7 @@ function SpendForm({
     if (problem) return setError(problem)
 
     setError('')
-    await once(() => onSave(draft)).catch((failure: unknown) => setError(notSaved(failure)))
+    await once(async () => setError((await onSave(draft)) ?? '')).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -976,17 +1052,6 @@ function Transfers({
 // ─── Итог друзьям ──────────────────────────────────────────────────────────
 
 function ShareText({ text }: { text: () => string }) {
-  const [note, setNote] = useState('')
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text())
-      setNote('Итог скопирован — отправьте его друзьям')
-    } catch {
-      setNote('Скопировать не вышло: браузер не дал доступ к буферу обмена')
-    }
-  }
-
   return (
     <div className="unit">
       <h2 className="unit__name">Итог друзьям</h2>
@@ -994,12 +1059,7 @@ function ShareText({ text }: { text: () => string }) {
         Друзья получают снимок текстом, а не живую комнату: вести её может только один человек. В тексте —
         и суммы, и основания.
       </p>
-      <div className="row">
-        <button type="button" onClick={() => void copy()}>
-          Скопировать итог
-        </button>
-      </div>
-      {note && <p className="muted">{note}</p>}
+      <CopyText label="Скопировать итог" done="Итог скопирован — отправьте его друзьям" text={text} />
     </div>
   )
 }

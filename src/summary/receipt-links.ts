@@ -18,6 +18,11 @@
  *   `makeEntry` учёта и по его правилам; у любого другого счёта чек ждёт
  *   выписку. Признак — только `cash`, `loadedThrough` не читается: новая
  *   карта без выписок иначе задвоилась бы первой выпиской.
+ *
+ * **Чек, за который платил другой** (Р-71), операции не ждёт и не ищет: своей
+ * операции по нему не будет, а чужая покупка на ту же сумму ему не пара. Кто
+ * платил, знают долги — такие чеки приходят сюда готовым набором `id`
+ * (`paidByOthers`, `receipt-split.ts`).
  */
 
 import { formatDate, plural } from '../shared/core/dates.ts'
@@ -123,6 +128,8 @@ export type LinkInput = {
   fresh: readonly Receipt[]
   /** Все чеки базы — с надгробиями: по живым видно, какие операции заняты, а без операции ждут. */
   receipts: readonly Receipt[]
+  /** Чеки, за которые платил другой (Р-71): операции не ищут. */
+  others: ReadonlySet<string>
   /** Операции базы. */
   entries: readonly Entry[]
   /** Пришедшие этим файлом — уже после сверки выписки. */
@@ -168,7 +175,7 @@ export function linkReceipts(input: LinkInput): LinkResult {
     })
 
   for (const receipt of live(input.receipts)) {
-    if (receipt.entryId) continue
+    if (receipt.entryId || input.others.has(receipt.id)) continue
     const found = receiptCandidates(receipt, incoming, taken)
     if (found.length > 1) many(receipt, found.length)
     const [one] = found
@@ -244,19 +251,25 @@ export function entryChoices(receipt: Receipt, entries: readonly Entry[], receip
 
 export type ToWrite = { receipt: Receipt; entry?: Entry } | { problem: string }
 
+/** Разделили на другом экране или устройстве, а здесь чек ещё «без операции» (Р-71). */
+const PAID_BY_OTHER = 'за чек платил другой — операции по нему не будет'
+
 /**
  * Что записать по «Привязать»: по свежему чтению базы, а не по экрану —
  * второй тап приходит раньше перерисовки (Р-60). Уже привязан — ничего.
+ * `others` — чеки, за которые платил другой, тоже по свежим долгам.
  */
 export function linkToWrite(
   fresh: Receipt | undefined,
   entryId: string,
   entries: readonly Entry[],
   receipts: readonly Receipt[],
+  others: ReadonlySet<string>,
   now: string,
 ): ToWrite {
   if (!fresh || fresh.deleted) return { problem: 'чека больше нет' }
   if (fresh.entryId) return { problem: 'уже привязан' }
+  if (others.has(fresh.id)) return { problem: PAID_BY_OTHER }
   const entry = entries.find((each) => each.id === entryId && !each.deleted)
   if (!entry) return { problem: 'операции больше нет' }
   if (takenEntries(receipts, fresh.id).has(entryId)) return { problem: 'операция уже привязана к другому чеку' }
@@ -267,9 +280,16 @@ export function linkToWrite(
  * Что записать по «Создать операцию сейчас» — то же создание, что у наличных,
  * для любого счёта. Уже привязан — ничего: двойной тап даёт одну операцию.
  */
-export function createToWrite(fresh: Receipt | undefined, data: EntryData, id: string, now: string): ToWrite {
+export function createToWrite(
+  fresh: Receipt | undefined,
+  data: EntryData,
+  id: string,
+  others: ReadonlySet<string>,
+  now: string,
+): ToWrite {
   if (!fresh || fresh.deleted) return { problem: 'чека больше нет' }
   if (fresh.entryId) return { problem: 'уже привязан' }
+  if (others.has(fresh.id)) return { problem: PAID_BY_OTHER }
   const made = entryFromReceipt(fresh, data, id, now)
   if ('problem' in made) return { problem: made.problem }
   return { receipt: { ...fresh, entryId: made.entry.id, updatedAt: now }, entry: made.entry }
@@ -284,10 +304,10 @@ export function unlinkToWrite(fresh: Receipt | undefined, now: string): ToWrite 
   return { receipt }
 }
 
-/** Живые чеки без операции — для «Месяца»; свежие сверху. */
-export function unlinkedReceipts(receipts: readonly Receipt[]): Receipt[] {
+/** Живые чеки, которые ждут операцию, — для «Месяца»; свежие сверху. Оплаченные другим её не ждут (Р-71). */
+export function unlinkedReceipts(receipts: readonly Receipt[], others: ReadonlySet<string>): Receipt[] {
   return live(receipts)
-    .filter((each) => !each.entryId)
+    .filter((each) => !each.entryId && !others.has(each.id))
     .sort((a, b) => b.date.localeCompare(a.date) || (b.time ?? '').localeCompare(a.time ?? ''))
 }
 

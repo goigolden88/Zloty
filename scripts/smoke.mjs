@@ -3283,6 +3283,12 @@ async function splitScenario() {
   await sleep(400)
   await inEntry(`button('Разделить').click();`)
   await sleep(400)
+  const payers = await run(`[...document.querySelector('.split-form select').options].map((each) => [each.textContent, each.disabled])`)
+  check(
+    'у чека есть операция — другого плательщика не выбрать: «сначала отвяжите операцию» (Р-71)',
+    JSON.stringify(payers) === '[["Аня",false],["Боря",true],["Вера",true]]' && (await entryText()).includes('сначала отвяжите операцию'),
+    JSON.stringify(payers),
+  )
   await inEntry(`button('Записать').click();`)
   await sleep(1000)
   const shared = await entryText()
@@ -3338,6 +3344,10 @@ async function splitScenario() {
   const back = await expense()
   check('после «Снять деление» расход месяца прежний', back === whole, `${back / 100} и ${whole / 100}`)
 
+  await friendPaidScenario({ narrow, flat, receipt, month, expense, inCard, cardText, sideways })
+  await narrow(360)
+  await month()
+
   // Длинный чек: сорок строк, шестеро, у одного — длинное имя.
   await inCard(LONG, `button('Разделить').click();`)
   await sleep(400)
@@ -3388,6 +3398,148 @@ async function splitScenario() {
   await sleep(300)
   await send('Emulation.clearDeviceMetricsOverride')
   await sleep(300)
+}
+
+/**
+ * Чек, за который платил друг (Р-71). «Кто платил — Боря»: чека нет в «Чеках
+ * без операции», расход месяца прежний; открывается он из комнаты, оттуда же
+ * копируется текст друзьям. Плательщик обратно «я» — чек снова ждёт операцию.
+ * Замер формы и открытого чека — на 320 и 360 px.
+ */
+async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCard, cardText, sideways }) {
+  const BAR = 'Бар «Прогон»'
+  const pick = (value) => `(() => {
+    const select = [...document.querySelectorAll('.split-form label')].find((el) => el.textContent.startsWith('Кто платил')).querySelector('select');
+    const option = [...select.options].find((el) => el.textContent.trim() === ${JSON.stringify(value)});
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, option.value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`
+  /** Что не так с вёрсткой блока: край окна, надписи, высота кнопок — на двух ширинах. */
+  const fits = async (selector) => {
+    const bad = []
+    for (const width of [320, 360]) {
+      await narrow(width)
+      await sleep(400)
+      if ((await sideways()) > 0) bad.push(`${width}: прокрутка вбок`)
+      const found = await run(`(() => {
+        const root = document.querySelector(${JSON.stringify(selector)});
+        if (!root) return ['блока нет'];
+        const bad = [];
+        for (const el of root.querySelectorAll('button, select, input, p, label')) {
+          const rect = el.getBoundingClientRect();
+          if (rect.left < 0 || rect.right > document.documentElement.clientWidth + 0.5) bad.push('за краем: ' + el.textContent.slice(0, 30));
+          if (!/INPUT|SELECT/.test(el.tagName) && el.scrollWidth > el.clientWidth) bad.push('вылезает: ' + el.textContent.slice(0, 30));
+          if (/BUTTON|INPUT|SELECT/.test(el.tagName) && rect.height < 44) bad.push('ниже 44 px: ' + el.textContent.slice(0, 30));
+        }
+        return bad;
+      })()`)
+      bad.push(...found.map((each) => `${width}: ${each}`))
+    }
+    return bad
+  }
+  const row = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(BAR)}))`
+  const inRow = (body) =>
+    act(`const row = ${row}; const button = (label) => [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === label);\n${body}`)
+  const rowText = async () => flat(await run(`${row}?.innerText ?? ''`))
+
+  const file = {
+    format: 'zloty-import',
+    version: 1,
+    receipts: [
+      receipt(BAR, 900, [
+        { text: 'СТЕЙК', product: 'Стейк', sum: 500, goods: 'Готовая еда' },
+        { text: 'НАЧОС', product: 'Начос', sum: 400, goods: 'Готовая еда' },
+      ]),
+    ],
+  }
+  await go('/import')
+  await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify(file))});`)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  await month()
+  const before = await expense()
+
+  await inCard(BAR, `button('Разделить').click();`)
+  await sleep(400)
+  await inCard(BAR, `button('Боря').click();`)
+  await sleep(300)
+  await run(pick('Боря'))
+  await inCard(BAR, `[...card.querySelectorAll('.split-line')[0].querySelectorAll('.chip')].find((el) => el.textContent.startsWith('Боря')).click();`)
+  await sleep(300)
+  const form = await cardText(BAR)
+  check(
+    '«Кто платил — Боря»: сказано, что операции не будет и доля в расход месяца не входит (Р-71)',
+    form.includes('Операции по этому чеку не будет, и ваша доля в расход месяца не входит'),
+    form.slice(0, 200),
+  )
+  const formBad = await fits('.split-form')
+  check('форма с «Кто платил» на 320 и 360 px — ничего не вылезает, касание от 44 px', formBad.length === 0, formBad.slice(0, 4).join('; '))
+  await inCard(BAR, `button('Записать').click();`)
+  await sleep(1200)
+  await month()
+  const gone = flat(await screen())
+  check('платил друг — чека нет в «Чеках без операции»', (await cardText(BAR)) === '' && /Чеки без операции/i.test(gone), line(gone, 'Чеки без операции').slice(0, 80))
+  check('расход месяца от чека друга не изменился', (await expense()) === before, `${before / 100} и ${(await expense()) / 100}`)
+
+  // Комната — та, куда легла трата: её адрес — по записям.
+  const roomId = await run(`(async () => {
+    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    const all = (store) => new Promise((done) => { const ask = base.transaction(store).objectStore(store).getAll(); ask.onsuccess = () => done(ask.result); });
+    const spend = (await all('roomSpends')).find((each) => !each.deleted && each.title === ${JSON.stringify(BAR)});
+    const event = (await all('roomEvents')).find((each) => each.id === spend?.eventId);
+    base.close();
+    return event?.roomId ?? '';
+  })()`)
+  const openRoom = async () => {
+    await go(`/debts/${roomId}`)
+    await act(`unfoldAll(document);`)
+    await sleep(400)
+  }
+  await openRoom()
+  await inRow(`button('Чек').click();`)
+  await sleep(500)
+  const opened = await rowText()
+  check(
+    'в комнате у траты — «Чек»: строки, «в расход месяца не входит», правка и снятие деления',
+    ['Стейк', 'Начос', 'Моя доля 200,00 ₽ из 900,00 ₽ — в расход месяца не входит', 'Изменить деление', 'Снять деление', 'Скопировать друзьям'].every((each) => opened.includes(each)) &&
+      !opened.includes('Отвязать'),
+    opened.slice(0, 300),
+  )
+  await run(`${row}.id = 'friend-row'`)
+  const openedBad = await fits('#friend-row')
+  check('открытый чек в комнате на 320 и 360 px — ничего не вылезает', openedBad.length === 0, openedBad.slice(0, 4).join('; '))
+
+  await run(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => { window.__copied = text; return Promise.resolve(); } } })`)
+  await inRow(`button('Скопировать друзьям').click();`)
+  await sleep(500)
+  const copied = String(await run('window.__copied')).replace(/[  ]/g, ' ')
+  check(
+    '«Скопировать друзьям»: кто платил, кто что взял, «на всех», кто кому сколько',
+    copied ===
+      `${BAR}, 18.09.2026 — 900,00 ₽\nКто платил: Боря\n\nАня — 200,00 ₽\nБоря — 700,00 ₽: Стейк\nНа всех поровну: Начос\n\nЗа этот чек:\nАня → Боря: 200,00 ₽\n` &&
+      (await rowText()).includes('Чек скопирован'),
+    copied.replace(/\n/g, ' / '),
+  )
+  await run(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('нет')) } })`)
+  await inRow(`button('Скопировать друзьям').click();`)
+  await sleep(500)
+  check('буфер не дался — та же фраза, что у «Итога друзьям»', (await rowText()).includes('Скопировать не вышло: браузер не дал доступ к буферу обмена'))
+
+  await inRow(`button('Изменить деление').click();`)
+  await sleep(500)
+  const roomForm = await fits('.split-form')
+  check('форма деления в комнате на 320 и 360 px — ничего не вылезает', roomForm.length === 0, roomForm.slice(0, 4).join('; '))
+  await run(pick('Аня'))
+  await sleep(300)
+  await inRow(`button('Сохранить').click();`)
+  await sleep(1000)
+  check('плательщик снова «я» — «Чека» у траты в комнате нет', !(await run(`[...${row}.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Чек')`)))
+  await month()
+  const back = await cardText(BAR)
+  check('и чек снова ждёт операцию: «Моя доля», «Создать операцию сейчас»', back.includes('Моя доля 200,00 ₽ из 900,00 ₽ · комната') && back.includes('Создать операцию сейчас'), back.slice(0, 200))
 }
 
 /**

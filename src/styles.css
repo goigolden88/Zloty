@@ -152,6 +152,11 @@
   margin: 8px 0;
 }
 
+/* «Скопировать друзьям» — под делением, а не в одном ряду с его правкой. */
+.split-share {
+  margin-top: 8px;
+}
+
 .split-form {
   width: 0;
   min-width: 100%;
