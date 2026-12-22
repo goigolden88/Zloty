@@ -55,6 +55,9 @@ const SCREENS = [
   // Деление чека (Р-68): правка разделённого чека кафе и новое деление, где выбирают комнату.
   { name: 'split', path: '/entries', title: 'Операции', prepare: openSplit },
   { name: 'newsplit', path: '/entries', title: 'Операции', prepare: openNewSplit },
+  // Операция разделённого чека (Р-69): пояснение вместо выбора связи и предупреждение при удалении его траты.
+  { name: 'linkedcheck', path: '/entries', title: 'Операции', prepare: openReceiptLink },
+  { name: 'dropspend', path: '/entries', title: 'Операции', prepare: openDropSpend },
   { name: 'debts', path: '/debts', title: 'Долги' },
   // Адрес и название комнаты — со ссылки на «Долгах»: id у демо каждый раз свой.
   { name: 'room', from: '/debts', link: 'a[href*="#/debts/"]' },
@@ -299,6 +302,27 @@ async function openSplit() {
   await openReceipt()
   await pressText('Изменить деление')
   await waitFor(`document.querySelector('.split-form')`, 'форма деления')
+}
+
+/** «Связь» у операции кафе — связь от деления чека, и вместо списка пояснение. */
+async function openReceiptLink() {
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  await pressText('Связь')
+  await waitFor(`document.querySelector('.line .split')`, 'пояснение связи')
+}
+
+/** Из чека кафе — в его комнату, и первое нажатие «Удалить» у траты: предупреждение про расход. */
+async function openDropSpend() {
+  await openReceipt()
+  await run(`document.querySelector('.split a').click()`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === 'Боря, Вера'`, 'комната чека')
+  await settle()
+  await run(`(() => {
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith('Кафе «Одуванчик»'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
+  })()`)
+  await waitFor(`document.querySelector('li.line .error')`, 'предупреждение')
 }
 
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */
