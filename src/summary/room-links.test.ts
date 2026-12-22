@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { Entry, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
+import type { Entry, Receipt, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
-import { roomLinks } from './room-links.ts'
+import { receiptEntries, roomLinks as linksOf } from './room-links.ts'
+
+/** Число ручных связей: чеков в этих проверках нет. */
+const roomLinks = (roomId: string, entries: Entry[], base: DebtsData) => linksOf(roomId, entries, base, []).all
 
 /** Люди, комнаты и суммы выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
@@ -92,5 +95,44 @@ describe('связи комнаты с учётом (Р-57)', () => {
 
   it('связь с уже удалённой тратой не в счёт: доля и так не считается', () => {
     expect(roomLinks('room-1', [entry(['spend-1'])], debts({ roomSpends: [{ ...spend, deleted: true }] }))).toBe(0)
+  })
+})
+
+describe('связи комнаты через разделённый чек (Р-69)', () => {
+  const paid = entry(undefined)
+  /** Чек операции `paid`; трата с его `id` — `spend-1` в комнате «Лето». */
+  const receipt = (over: Partial<Receipt> = {}): Receipt => ({
+    id: 'spend-1',
+    updatedAt: AT,
+    date: '2026-09-12',
+    shop: 'Лавка «Ромашка»',
+    accountId: 'acc',
+    total: { amount: 100000, currency: 'RUB' },
+    lines: [{ text: 'МЯЧИ', qty: 1, unit: 'pcs', sum: 100000 }],
+    entryId: paid.id,
+    ext: 'x1',
+    ...over,
+  })
+
+  it('держит комнату, как ручная, и названа отдельно', () => {
+    expect(linksOf('room-1', [paid, entry(['tr-1'])], debts(), [receipt()])).toEqual({ all: 2, byReceipt: 1 })
+    expect(linksOf('room-2', [paid], debts(), [receipt()])).toEqual({ all: 0, byReceipt: 0 })
+  })
+
+  it('операции у чека нет, чек или операция удалены — комната свободна', () => {
+    const { entryId: _entryId, ...waiting } = receipt()
+    expect(linksOf('room-1', [paid], debts(), [waiting]).all).toBe(0)
+    expect(linksOf('room-1', [paid], debts(), [receipt({ deleted: true })]).all).toBe(0)
+    expect(linksOf('room-1', [{ ...paid, deleted: true }], debts(), [receipt()]).all).toBe(0)
+  })
+
+  it('удаление траты чека вернёт операцию в расход целиком — и только её', () => {
+    expect(receiptEntries(['spend-1'], [paid, entry(['spend-1'])], debts(), [receipt()])).toBe(1)
+    expect(receiptEntries(['spend-2'], [paid], debts(), [receipt()])).toBe(0)
+    expect(receiptEntries([], [paid], debts(), [receipt()])).toBe(0)
+  })
+
+  it('у операции есть ручная связь — удаление траты чека её расход не меняет', () => {
+    expect(receiptEntries(['spend-1'], [{ ...paid, refs: ['tr-1'] }], debts(), [receipt()])).toBe(0)
   })
 })

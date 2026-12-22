@@ -26,7 +26,7 @@ function spend(date: string, amount: number): Entry {
 }
 
 function screen(entries: Entry[], specials: SpecialPeriod[]) {
-  return monthData({ entries, currencies: [RUB], rates: [], base: 'RUB', debts: NO_DEBTS, specials })
+  return monthData({ entries, currencies: [RUB], rates: [], base: 'RUB', debts: NO_DEBTS, receipts: [], specials })
 }
 
 describe('данные «Месяца» с особыми периодами (Р-55)', () => {

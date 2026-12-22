@@ -3131,7 +3131,9 @@ async function goodsScenario() {
  * три лимонада — два Боре и один новому человеку, пицца — на всех, итог
  * больше строк на обслуживание. «Записать» двойным тапом — одна комната
  * и одна трата с теми же долями; правка меняет ту же трату; снятие убирает
- * её, а отметки остаются. «Я» прогона — Аня. Второй чек — на сорок строк
+ * её, а отметки остаются. Затем у чека появляется операция: разделён — расход
+ * месяца меньше ровно на чужие доли, снят — прежний (Р-69).
+ * «Я» прогона — Аня. Второй чек — на сорок строк
  * и шестерых: замер на 320 и 360 px, доли внизу видны при прокрутке.
  */
 async function splitScenario() {
@@ -3255,6 +3257,86 @@ async function splitScenario() {
   check('отметки после снятия остались', (await cardText(CAFE)).includes('Боря ×2'), await totals())
   await inCard(CAFE, `button('Отмена').click();`)
   await sleep(300)
+
+  // ── Разделённый чек в расходе (Р-69): операция чека входит своей долей
+  //    сама; снять деление — расход прежний.
+  /** Весь расход месяца в копейках: обычный и особый вместе. */
+  const expense = () =>
+    run(`['Расход обычный', 'Расход особый'].reduce((sum, name) => {
+      const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith(name));
+      const found = row.lastElementChild.textContent.replace(/[\\s\\u00a0\\u202f]/g, '').match(/\\d+(?:,\\d+)?/);
+      return sum + (found ? Math.round(Number(found[0].replace(',', '.')) * 100) : 0);
+    }, 0)`)
+  const entryRow = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · ${CAFE}'))`
+  const inEntry = (body) =>
+    act(`const row = ${entryRow}; const button = (label) => [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === label);\n${body}`)
+  const entryText = async () => flat(await run(`${entryRow}?.innerText ?? ''`))
+  const sideways = () => run('document.documentElement.scrollWidth - document.documentElement.clientWidth')
+
+  await inCard(CAFE, `button('Создать операцию сейчас').click();`)
+  await sleep(900)
+  await month()
+  const whole = await expense()
+
+  await go('/entries')
+  await inEntry(`button('Чек').click();`)
+  await sleep(400)
+  await inEntry(`button('Разделить').click();`)
+  await sleep(400)
+  await inEntry(`button('Записать').click();`)
+  await sleep(1000)
+  const shared = await entryText()
+  check(
+    'под операцией разделённого чека — «своя доля 315,00 ₽ … по чеку», сумма банка на месте',
+    shared.includes(`своя доля 315,00 ₽ · ${CAFE}, комната «Боря, Вера» · по чеку`) && shared.includes('1 260,00 ₽'),
+    shared.slice(0, 200),
+  )
+  await inEntry(`button('Связь').click();`)
+  await sleep(400)
+  const why = await entryText()
+  check(
+    '«Связь» у неё — пояснение, а не выбор',
+    why.includes('Связь — от деления чека') && (await run(`${entryRow}.querySelectorAll('select').length`)) === 0,
+    why.slice(0, 200),
+  )
+  check('пояснение связи на 360 px — без прокрутки вбок', (await sideways()) === 0, String(await sideways()))
+  await month()
+  const mine = await expense()
+  check('расход месяца меньше ровно на чужие доли — 945,00 ₽', whole - mine === 94500, `${whole / 100} → ${mine / 100}`)
+
+  await go('/entries')
+  await inEntry(`button('Чек').click();`)
+  await sleep(400)
+  await inEntry(`row.querySelector('.split a').click();`)
+  await sleep(800)
+  await act(`unfoldAll(document);`)
+  await sleep(300)
+  await act(`
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(CAFE)}));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
+  `)
+  await sleep(600)
+  const warned = flat(await screen())
+  check(
+    'удаление траты разделённого чека предупреждает: операция войдёт в расход целиком',
+    warned.includes('Это трата разделённого чека: операция снова войдёт в расход месяца целиком.') && warned.includes('Точно удалить'),
+    warned.slice(0, 200),
+  )
+  check('предупреждение на 360 px — без прокрутки вбок', (await sideways()) === 0, String(await sideways()))
+  await act(`byText('button', 'Отмена').click();`)
+  await sleep(300)
+
+  await go('/entries')
+  await inEntry(`button('Чек').click();`)
+  await sleep(400)
+  await inEntry(`button('Снять деление').click();`)
+  await sleep(300)
+  await inEntry(`button('Точно снять').click();`)
+  await sleep(900)
+  check('деление снято — доли под операцией нет', !(await entryText()).includes('своя доля'), (await entryText()).slice(0, 160))
+  await month()
+  const back = await expense()
+  check('после «Снять деление» расход месяца прежний', back === whole, `${back / 100} и ${whole / 100}`)
 
   // Длинный чек: сорок строк, шестеро, у одного — длинное имя.
   await inCard(LONG, `button('Разделить').click();`)
@@ -3384,6 +3466,7 @@ async function demoScenario() {
   await sleep(400)
   const cafe = await screen()
   check('демо: чек кафе разделён — «Моя доля … комната «Боря, Вера»» (Р-68)', /Моя доля .+ из .+ · комната «Боря, Вера»/.test(cafe) && !has(cafe, 'доли изменены'), line(cafe, 'Моя доля'))
+  check('демо: операция этого чека — своей долей, «по чеку» (Р-69)', /своя доля .+ · Кафе «Одуванчик», комната «Боря, Вера» · по чеку/.test(cafe), line(cafe, 'по чеку'))
 
   await go('/settings')
   await sleep(500)

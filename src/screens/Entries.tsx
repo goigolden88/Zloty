@@ -22,6 +22,7 @@ import {
 import { type DebtsData } from '../modules/debts/summary.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
 import { linkChoices, linkNote } from '../summary/links.ts'
+import { entryLinks } from '../summary/shares.ts'
 import { amountWarning, carriedText, entrySnippet, mergeCandidates, mergeEntries } from '../summary/entry-merge.ts'
 import { quantityText, receiptHeadline, receiptOf, unlinkToWrite } from '../summary/receipt-links.ts'
 import { mismatchText, receiptMismatch } from '../modules/receipts/import.ts'
@@ -394,20 +395,29 @@ function kindWord(entry: Entry): string {
  * Один список вместо перебора «комната → событие → трата»: связывают редко
  * и обычно с тем, что случилось в тот же день, — поэтому ближайшее по дате
  * стоит первым. Угадывать приложение не будет: выбирает человек.
+ *
+ * Связь от разделённого чека (Р-69) не выбирается — вместо списка пояснение:
+ * её задал человек, разделив чек, и снимается она там же.
  */
 function LinkPicker({
   entry,
   ledger,
   debts,
+  receipts,
   onDone,
 }: {
   entry: Entry
   ledger: LedgerData
   debts: DebtsData
+  receipts: readonly Receipt[]
   onDone: () => void
 }) {
   const choices = linkChoices(debts, ledger.currencies, entry.date)
   const [chosen, setChosen] = useState(entry.refs?.[0] ?? '')
+  const linkOf = entryLinks(debts, receipts)
+  // Чем операция останется без ручной связи: разделённый чек вернёт свою.
+  const { refs: _manual, ...bare } = entry
+  const splitReceipt = linkOf(bare).byReceipt
 
   async function save() {
     const next: Entry = { ...entry, updatedAt: nowIso() }
@@ -415,6 +425,22 @@ function LinkPicker({
     else delete next.refs
     await db.put('entries', next)
     onDone()
+  }
+
+  if (linkOf(entry).byReceipt) {
+    return (
+      <div className="split">
+        <p>
+          Связь — от деления чека: в расход месяца идёт только ваша доля. Меняется она тоже на чеке — кнопка «Чек»:
+          «Снять деление» или «Отвязать», и операция снова считается целиком.
+        </p>
+        <div className="row">
+          <button type="button" className="btn" onClick={onDone}>
+            Понятно
+          </button>
+        </div>
+      </div>
+    )
   }
 
   if (choices.length === 0) {
@@ -433,7 +459,9 @@ function LinkPicker({
       <label className="field">
         С чем связана
         <select value={chosen} onChange={(event) => setChosen(event.target.value)}>
-          <option value="">Ни с чем — считается целиком</option>
+          <option value="">
+            {splitReceipt ? 'Без ручной связи — доля по чеку' : 'Ни с чем — считается целиком'}
+          </option>
           {groups.map((group) => {
             const rows = choices.filter((each) => each.group === group)
             if (rows.length === 0) return null
@@ -690,7 +718,7 @@ function EntryLine({
   specials: readonly SpecialPeriod[]
   /** Чек, привязанный к операции (Р-63); нет — null. */
   receipt: Receipt | null
-  /** Все чеки и все записи — для «Слить с…» (Р-64). */
+  /** Все чеки — для доли по чеку (Р-69), и вместе со всеми записями — для «Слить с…» (Р-64). */
   receipts: readonly Receipt[]
   entries: readonly Entry[]
   goods: readonly GoodsCategory[]
@@ -701,7 +729,7 @@ function EntryLine({
   const [merging, setMerging] = useState(false)
   const [lines, setLines] = useState(false)
   const category = categoryName(ledger, entry.categoryId)
-  const link = linkNote(entry, debts, ledger.currencies)
+  const link = linkNote(entry, debts, ledger.currencies, receipts)
   // Трата периода называет его (Р-55): особая она не флагом, а датой.
   const special = specialNote(entry, specials)
 
@@ -720,13 +748,16 @@ function EntryLine({
         </div>
         {entry.note && <div className="muted">{entry.note}</div>}
         {/* Сумма банка не подменяется: рядом с ней стоит доля вместе
-            с основанием — за что и в какой комнате (Р-31). */}
+            с основанием — за что и в какой комнате (Р-31), «по чеку» —
+            если связь от его деления (Р-69). */}
         {link && <div className="muted">{link}</div>}
         {receipt && <div className="muted">{receiptHeadline(receipt)}</div>}
         {receipt && lines && (
           <ReceiptLines receipt={receipt} entry={entry} debts={debts} goods={goods} ledger={ledger} />
         )}
-        {linking && <LinkPicker entry={entry} ledger={ledger} debts={debts} onDone={() => setLinking(false)} />}
+        {linking && (
+          <LinkPicker entry={entry} ledger={ledger} debts={debts} receipts={receipts} onDone={() => setLinking(false)} />
+        )}
         {merging && (
           <MergePicker
             entry={entry}

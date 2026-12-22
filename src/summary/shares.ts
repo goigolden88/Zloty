@@ -1,21 +1,23 @@
 /**
- * Своя доля связанной операции (Р-31).
+ * Своя доля связанной операции (Р-31, Р-69).
  *
  * Единственное место, которое смотрит на учёт и на долги разом, — потому
  * и лежит в `src/summary/`, а не в модуле: модули друг про друга не знают
  * (02-Архитектура, «Структура кода»). Связь идёт со стороны учёта, полем
- * `refs` операции; комната про операции не знает вовсе (условие 5 Р-01).
+ * `refs` операции, или от её разделённого чека; комната про операции
+ * не знает вовсе (условие 5 Р-01).
  *
  * Правило одно на расход и на доход: **есть связь — в поток входит доля,
  * а не сумма.** У траты комнаты доля — сумма долей человека с пометкой
  * `self`; у разового долга, возврата и перевода комнаты — ноль: долги
  * не расход и не доход (Р-05).
  *
- * Ничего не угадывается: операция без `refs` считается целиком, как была
- * (Р-19 — тот же принцип, что у встречных переводов).
+ * Ничего не угадывается: операция без `refs` и без разделённого чека
+ * считается целиком, как была (Р-19 — тот же принцип, что у встречных
+ * переводов).
  */
 
-import type { Entry, Money } from '../app/model.ts'
+import type { Entry, Money, Receipt } from '../app/model.ts'
 import { shareOf } from '../modules/debts/split.ts'
 import { selfOf, type DebtsData } from '../modules/debts/summary.ts'
 
@@ -34,6 +36,56 @@ const EMPTY: Shares = { amounts: new Map(), broken: [], mixed: [], noSelf: false
 
 const live = <T extends { deleted?: boolean }>(list: readonly T[]): T[] => list.filter((each) => !each.deleted)
 
+/** Чем связана операция. Пустые `refs` — ничем: считается целиком. */
+export type EntryLink = {
+  /** `id` трат, долгов, возвратов и переводов. */
+  refs: readonly string[]
+  /** Связь — от деления чека, а не поставлена руками: снимается на чеке. */
+  byReceipt: boolean
+}
+
+const NO_LINK: EntryLink = { refs: [], byReceipt: false }
+
+/**
+ * Чем связана операция — одна функция на все места, где читается связь (Р-69).
+ *
+ * Ручные `refs` главнее: есть они — чек к ним ничего не добавляет, и доля
+ * дважды не вычитается. Нет их — трата разделённого чека операции: её `id`
+ * равен `id` чека (Р-68). Чек разделён, пока живы трата, её событие
+ * и комната; чек операции — первый живой, тот же, что показывает экран
+ * (`receiptOf`).
+ *
+ * Связь по чеку выводится, а не хранится: в `refs` её не дописывать — правка
+ * операции сохраняет `refs`, и выведенная связь пережила бы снятое деление.
+ */
+export function entryLinks(
+  debts: Pick<DebtsData, 'rooms' | 'roomEvents' | 'roomSpends'>,
+  receipts: readonly Receipt[],
+): (entry: Entry) => EntryLink {
+  const rooms = new Set(live(debts.rooms).map((each) => each.id))
+  const events = new Set(
+    live(debts.roomEvents)
+      .filter((each) => rooms.has(each.roomId))
+      .map((each) => each.id),
+  )
+  const spends = new Set(
+    live(debts.roomSpends)
+      .filter((each) => events.has(each.eventId))
+      .map((each) => each.id),
+  )
+
+  const byEntry = new Map<string, EntryLink>()
+  for (const receipt of live(receipts)) {
+    if (!receipt.entryId || byEntry.has(receipt.entryId)) continue
+    byEntry.set(receipt.entryId, spends.has(receipt.id) ? { refs: [receipt.id], byReceipt: true } : NO_LINK)
+  }
+
+  return (entry) =>
+    entry.refs && entry.refs.length > 0
+      ? { refs: entry.refs, byReceipt: false }
+      : (byEntry.get(entry.id) ?? NO_LINK)
+}
+
 /**
  * Доли всех связанных операций разом.
  *
@@ -41,8 +93,11 @@ const live = <T extends { deleted?: boolean }>(list: readonly T[]): T[] => list.
  * валютах они не складываются (Р-04), и такая операция не подменяется молча:
  * её называют.
  */
-export function ownShares(entries: readonly Entry[], debts: DebtsData): Shares {
-  const linked = live(entries).filter((entry) => entry.refs && entry.refs.length > 0)
+export function ownShares(entries: readonly Entry[], debts: DebtsData, receipts: readonly Receipt[]): Shares {
+  const linkOf = entryLinks(debts, receipts)
+  const linked = live(entries)
+    .map((entry) => ({ entry, refs: linkOf(entry).refs }))
+    .filter((each) => each.refs.length > 0)
   if (linked.length === 0) return EMPTY
 
   const me = selfOf(debts.people)
@@ -59,11 +114,11 @@ export function ownShares(entries: readonly Entry[], debts: DebtsData): Shares {
   const broken: Entry[] = []
   const mixed: Entry[] = []
 
-  for (const entry of linked) {
+  for (const { entry, refs } of linked) {
     const parts: Money[] = []
     let lost = false
 
-    for (const ref of entry.refs ?? []) {
+    for (const ref of refs) {
       const spend = spends.get(ref)
       if (spend) {
         const room = rooms.get(events.get(spend.eventId)?.roomId ?? '')
@@ -113,9 +168,4 @@ export function ownShares(entries: readonly Entry[], debts: DebtsData): Shares {
   }
 
   return { amounts, broken, mixed, noSelf: false }
-}
-
-/** Связана ли операция хоть с чем-нибудь. */
-export function isLinked(entry: Entry): boolean {
-  return (entry.refs?.length ?? 0) > 0
 }

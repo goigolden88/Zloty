@@ -8,8 +8,10 @@ import { loanState } from '../modules/debts/loans.ts'
 import { spendProblem } from '../modules/debts/split.ts'
 import { monthReport } from '../modules/ledger/month.ts'
 import { receiptMismatch } from '../modules/receipts/import.ts'
+import { linkNote } from '../summary/links.ts'
 import { monthData } from '../summary/month-data.ts'
 import { splitOf } from '../summary/receipt-split.ts'
+import { ownShares } from '../summary/shares.ts'
 import { demo } from './demo.ts'
 
 /**
@@ -98,6 +100,7 @@ describe('демо «Злотых»', () => {
         rates: data.rates,
         base: 'RUB',
         debts: data,
+        receipts: data.receipts,
         specials: data.specials,
       }),
       monthOf(DAY),
@@ -157,6 +160,14 @@ describe('демо «Злотых»', () => {
       expect(splits[0]?.spend.split).toHaveLength(3)
       expect(splits[0]?.mine).toBeGreaterThan(0)
       expect(splits[0] && spendProblem(splits[0].spend)).toBeNull()
+
+      // Операция чека входит в расход своей долей, без `refs` (Р-69).
+      const cafe = data.entries.find((each) => each.id === data.receipts.find((one) => splitOf(one, data))?.entryId)
+      if (!cafe) throw new Error('в демо нет операции разделённого чека')
+      expect(cafe.refs).toBeUndefined()
+      const { amounts } = ownShares(data.entries, data, data.receipts)
+      expect([...amounts]).toEqual([[cafe.id, { amount: splits[0]?.mine, currency: 'RUB' }]])
+      expect(linkNote(cafe, data, data.currencies, data.receipts)).toMatch(/^своя доля .+ · по чеку$/)
     }
   })
 
