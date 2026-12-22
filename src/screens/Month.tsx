@@ -67,6 +67,7 @@ import { WhatsNew } from '../shared/screens/WhatsNew.tsx'
 import { useFirstRun } from '../shared/screens/useFirstRun.ts'
 import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
 import { Basket } from './Basket.tsx'
+import { ReceiptSplit } from './ReceiptSplit.tsx'
 import { Welcome } from './Welcome.tsx'
 
 /** Сколько месяцев показывают столбики. */
@@ -332,6 +333,7 @@ function Report({
         receipts={receipts}
         entries={data.entries}
         ledger={{ accounts, currencies: data.currencies, categories: waiting.categories }}
+        debts={debts}
       />
 
       <SpecialsBlock list={data.specials ?? []} month={month} />
@@ -753,10 +755,12 @@ function ReceiptsBlock({
   receipts,
   entries,
   ledger,
+  debts,
 }: {
   receipts: readonly Receipt[]
   entries: readonly Entry[]
   ledger: Books
+  debts: DebtsData
 }) {
   const list = unlinkedReceipts(receipts)
   if (list.length === 0) return null
@@ -769,7 +773,14 @@ function ReceiptsBlock({
       </p>
       <ul className="plain">
         {list.map((each) => (
-          <UnlinkedReceipt key={each.id} receipt={each} receipts={receipts} entries={entries} ledger={ledger} />
+          <UnlinkedReceipt
+            key={each.id}
+            receipt={each}
+            receipts={receipts}
+            entries={entries}
+            ledger={ledger}
+            debts={debts}
+          />
         ))}
       </ul>
     </Fold>
@@ -781,13 +792,16 @@ function UnlinkedReceipt({
   receipts,
   entries,
   ledger,
+  debts,
 }: {
   receipt: Receipt
   receipts: readonly Receipt[]
   entries: readonly Entry[]
   ledger: Books
+  debts: DebtsData
 }) {
   const [picking, setPicking] = useState(false)
+  const [splitting, setSplitting] = useState(false)
   const [chosen, setChosen] = useState('')
   const [sure, setSure] = useState(false)
   const [message, setMessage] = useState('')
@@ -839,6 +853,15 @@ function UnlinkedReceipt({
           {receipt.time && ` ${receipt.time}`} · {account?.name ?? 'счёт не найден'}
           {receipt.chain && ` · ${receipt.shop}`}
         </div>
+
+        <ReceiptSplit
+          receipt={receipt}
+          entry={null}
+          debts={debts}
+          currencies={ledger.currencies}
+          open={splitting}
+          onOpen={setSplitting}
+        />
 
         {picking && (
           <div className="form">

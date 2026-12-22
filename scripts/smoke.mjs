@@ -2754,6 +2754,8 @@ async function scenario(profile) {
 
   await goodsScenario()
 
+  await splitScenario()
+
   await demoScenario()
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
@@ -3125,6 +3127,188 @@ async function goodsScenario() {
 }
 
 /**
+ * Деление чека на людей (Р-68), на ширине телефона. Чек кафе без операции:
+ * три лимонада — два Боре и один новому человеку, пицца — на всех, итог
+ * больше строк на обслуживание. «Записать» двойным тапом — одна комната
+ * и одна трата с теми же долями; правка меняет ту же трату; снятие убирает
+ * её, а отметки остаются. «Я» прогона — Аня. Второй чек — на сорок строк
+ * и шестерых: замер на 320 и 360 px, доли внизу видны при прокрутке.
+ */
+async function splitScenario() {
+  const narrow = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 2, mobile: true })
+  const flat = (text) => (text ?? '').replace(/[  ]/g, ' ').replace(/\s+/g, ' ')
+  const card = (shop) => `[...document.querySelectorAll('li.line')].find((el) => el.textContent.startsWith(${JSON.stringify(shop)}))`
+  const inCard = (shop, body) => act(`const card = ${card(shop)}; const button = (label) => [...card.querySelectorAll('button')].find((el) => el.textContent.trim() === label);\n${body}`)
+  const cardText = async (shop) => flat(await run(`${card(shop)}?.innerText ?? ''`))
+  const totals = async () => flat(await run(`document.querySelector('.split-total')?.innerText ?? ''`))
+  const CAFE = 'Кафе «Прогон»'
+  const LONG = 'Столовая «Прогон»'
+  const month = async () => {
+    await go('/')
+    await act(`unfoldAll(document);`)
+    await sleep(500)
+  }
+
+  await narrow(360)
+  const receipt = (shop, total, lines) => ({ shop, date: '2026-09-18', time: '21:00', account: 'Синий банк', total, category: 'Транспорт', lines })
+  const file = {
+    format: 'zloty-import',
+    version: 1,
+    receipts: [
+      receipt(CAFE, 1260, [
+        { text: 'ЛИМОНАД', product: 'Лимонад', qty: 3, unit: 'шт', sum: 900, goods: 'Напитки' },
+        { text: 'ПИЦЦА', product: 'Пицца', sum: 300, goods: 'Готовая еда' },
+      ]),
+      receipt(LONG, 4000, Array.from({ length: 40 }, (_, at) => ({ text: `БЛЮДО ДНЯ С ДЛИННЫМ НАЗВАНИЕМ ${at + 1}`, qty: 2, unit: 'шт', sum: 100 }))),
+    ],
+  }
+  await go('/import')
+  await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify(file))});`)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+
+  await month()
+  await inCard(CAFE, `button('Разделить').click();`)
+  await sleep(400)
+  await inCard(CAFE, `button('Боря').click(); set(card.querySelector('input[aria-label="Имя нового человека"]'), 'Вера');`)
+  await sleep(300)
+  await inCard(CAFE, `button('Добавить').click();`)
+  await sleep(800)
+  const tapLine = (at, who) =>
+    inCard(CAFE, `[...card.querySelectorAll('.split-line')[${at}].querySelectorAll('.chip')].find((el) => el.textContent.startsWith(${JSON.stringify(who)})).click();`)
+  await tapLine(0, 'Боря')
+  await sleep(150)
+  await tapLine(0, 'Боря')
+  await sleep(150)
+  await tapLine(0, 'Вера')
+  await sleep(300)
+  const form = await cardText(CAFE)
+  check(
+    '«Разделить»: части «Боря ×2», строка без отметок — «на всех», обслуживание названо',
+    form.includes('Боря ×2') && form.includes('на всех') && form.includes('больше суммы строк на 60,00 ₽'),
+    form.slice(0, 200),
+  )
+  check('доли внизу: Аня 105, Боря 735, Вера 420 — вместе 1 260', (await totals()) === 'Аня — 105,00 ₽, Боря — 735,00 ₽, Вера — 420,00 ₽', await totals())
+
+  await inCard(CAFE, `const save = button('Записать'); save.click(); save.click();`)
+  await sleep(1200)
+  const saved = await cardText(CAFE)
+  check(
+    'чек разделён: «Моя доля 105,00 ₽ из 1 260,00 ₽ · комната «Боря, Вера»»',
+    saved.includes('Моя доля 105,00 ₽ из 1 260,00 ₽ · комната «Боря, Вера»') && saved.includes('Изменить деление'),
+    saved,
+  )
+
+  await inCard(CAFE, `card.querySelector('.split a').click();`)
+  await sleep(800)
+  await act(`unfoldAll(document);`)
+  await sleep(300)
+  const room = flat(await screen())
+  check(
+    'в комнате — одна трата с теми же долями, событие — магазин и дата',
+    room.includes('Аня 105,00 ₽ · Боря 735,00 ₽ · Вера 420,00 ₽') &&
+      /1 событие/i.test(room) &&
+      has(room, `${CAFE}, 18.09.2026`) &&
+      has(room, '1 трата'),
+    room.slice(0, 160),
+  )
+
+  await month()
+  await inCard(CAFE, `button('Изменить деление').click();`)
+  await sleep(400)
+  check('«Изменить деление» открывает прежние отметки', (await cardText(CAFE)).includes('Боря ×2') && (await totals()).includes('Боря — 735,00 ₽'), await totals())
+  await tapLine(1, 'Аня')
+  await sleep(300)
+  await inCard(CAFE, `button('Сохранить').click();`)
+  await sleep(1000)
+  const changed = await cardText(CAFE)
+  check('правка меняет ту же трату: моя доля 315', changed.includes('Моя доля 315,00 ₽ из 1 260,00 ₽'), changed)
+  const written = await run(`(async () => {
+    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    const all = (store) => new Promise((done) => { const ask = base.transaction(store).objectStore(store).getAll(); ask.onsuccess = () => done(ask.result); });
+    const receipt = (await all('receipts')).find((each) => each.shop === ${JSON.stringify(CAFE)});
+    const out = {
+      rooms: (await all('rooms')).filter((each) => !each.deleted && each.name === 'Боря, Вера').length,
+      events: (await all('roomEvents')).filter((each) => !each.deleted && each.name.startsWith(${JSON.stringify(CAFE)})).length,
+      spends: (await all('roomSpends')).filter((each) => !each.deleted && each.title === ${JSON.stringify(CAFE)}).map((each) => each.id === receipt.id),
+    };
+    base.close();
+    return out;
+  })()`)
+  check(
+    'двойной тап и правка — одна комната, одно событие, одна трата с id чека',
+    written?.rooms === 1 && written.events === 1 && written.spends.length === 1 && written.spends[0] === true,
+    JSON.stringify(written),
+  )
+
+  await inCard(CAFE, `button('Снять деление').click();`)
+  await sleep(300)
+  await inCard(CAFE, `button('Точно снять').click();`)
+  await sleep(900)
+  const undone = await cardText(CAFE)
+  check('«Снять деление» со второго нажатия — чек снова не разделён', !undone.includes('Моя доля') && undone.includes('Разделить'), undone)
+  await inCard(CAFE, `button('Разделить').click();`)
+  await sleep(400)
+  check('отметки после снятия остались', (await cardText(CAFE)).includes('Боря ×2'), await totals())
+  await inCard(CAFE, `button('Отмена').click();`)
+  await sleep(300)
+
+  // Длинный чек: сорок строк, шестеро, у одного — длинное имя.
+  await inCard(LONG, `button('Разделить').click();`)
+  await sleep(400)
+  for (const name of ['Глеб', 'Дарья', 'Константин Константинопольский']) {
+    await inCard(LONG, `set(card.querySelector('input[aria-label="Имя нового человека"]'), ${JSON.stringify(name)});`)
+    await sleep(200)
+    await inCard(LONG, `button('Добавить').click();`)
+    await sleep(700)
+  }
+  await inCard(LONG, `button('Боря').click(); button('Вера').click();`)
+  await sleep(200)
+  await inCard(LONG, `for (const chip of card.querySelectorAll('.split-line .chip')) chip.click();`)
+  await sleep(200)
+  await inCard(LONG, `for (const chip of card.querySelectorAll('.split-line .chip')) chip.click();`)
+  await sleep(400)
+  for (const width of [320, 360]) {
+    await narrow(width)
+    await sleep(400)
+    const bad = await run(`(async () => {
+      const bad = [];
+      const page = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      if (page > 0) bad.push('прокрутка вбок ' + page + ' px');
+      const form = document.querySelector('.split-form');
+      if (!form) return ['формы нет'];
+      const people = form.querySelector('.split-line').querySelectorAll('.chip').length;
+      if (people !== 6 || form.querySelectorAll('.split-line').length !== 40) bad.push('людей ' + people);
+      const edge = form.getBoundingClientRect();
+      for (const el of form.querySelectorAll('button, input, select, p, .split-line__head, .split-total')) {
+        const rect = el.getBoundingClientRect();
+        if (rect.left < edge.left || rect.right > edge.right + 0.5) bad.push('за краем: ' + el.textContent.slice(0, 30));
+        // Поле и список длинное значение прокручивают внутри себя — это не надпись.
+        if (!/INPUT|SELECT/.test(el.tagName) && el.scrollWidth > el.clientWidth) bad.push('вылезает: ' + el.textContent.slice(0, 30));
+        if (/BUTTON|INPUT|SELECT/.test(el.tagName) && rect.height < 44) bad.push('ниже 44 px: ' + el.textContent.slice(0, 30));
+      }
+      const tabs = document.querySelector('.tabs').getBoundingClientRect().top;
+      for (const at of [0, 20, 39]) {
+        form.querySelectorAll('.split-line')[at].scrollIntoView({ block: 'center' });
+        await new Promise((done) => setTimeout(done, 100));
+        const bar = form.querySelector('.split-total').getBoundingClientRect();
+        // Рамка панели — один пиксель сверх её высоты, он ложится на поле полосы.
+        if (bar.top < 0 || bar.bottom > tabs + 1.5) bad.push('доли не видны у строки ' + (at + 1));
+      }
+      return bad;
+    })()`)
+    check(`форма деления на ${width} px: 40 строк, шестеро, без прокрутки вбок, касание от 44 px, доли видны`, Array.isArray(bad) && bad.length === 0, (bad ?? ['замер не прошёл']).slice(0, 5).join('; '))
+  }
+  await inCard(LONG, `button('Отмена').click();`)
+  await sleep(300)
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+}
+
+/**
  * Демо-данные (Я-44, Я-45 «FamilyCore»): вход из настроек на устройстве
  * со своими записями; в демо — полоса, выдуманные месяц, капитал и долги,
  * своих записей не видно, синхронизации нет и к GitHub не уходит ни один
@@ -3189,6 +3373,17 @@ async function demoScenario() {
     has(debts, bar) && has(debts, 'Вера') && has(debts, 'Дача'),
     [line(debts, 'Вера'), line(debts, 'Дача')].join(' · '),
   )
+
+  await go('/entries')
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(500)
+  await act(`
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Кафе «Одуванчик»'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Чек').click();
+  `)
+  await sleep(400)
+  const cafe = await screen()
+  check('демо: чек кафе разделён — «Моя доля … комната «Боря, Вера»» (Р-68)', /Моя доля .+ из .+ · комната «Боря, Вера»/.test(cafe) && !has(cafe, 'доли изменены'), line(cafe, 'Моя доля'))
 
   await go('/settings')
   await sleep(500)

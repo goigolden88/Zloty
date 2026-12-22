@@ -52,6 +52,9 @@ const VIEW_NAMES = { open: 'как открылся', unfolded: 'всё раск
 const SCREENS = [
   { name: 'month', path: '/', title: 'Месяц' },
   { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt },
+  // Деление чека (Р-68): правка разделённого чека кафе и новое деление, где выбирают комнату.
+  { name: 'split', path: '/entries', title: 'Операции', prepare: openSplit },
+  { name: 'newsplit', path: '/entries', title: 'Операции', prepare: openNewSplit },
   { name: 'debts', path: '/debts', title: 'Долги' },
   // Адрес и название комнаты — со ссылки на «Долгах»: id у демо каждый раз свой.
   { name: 'room', from: '/debts', link: 'a[href*="#/debts/"]' },
@@ -289,6 +292,27 @@ async function openReceipt() {
   await settle()
   await pressText('Чек')
   await waitFor(`document.querySelector('.line button[aria-expanded="true"]')`, 'раскрытый «Чек»')
+}
+
+/** Первый чек месяца в демо — кафе, он уже разделён: форма правки с отметками. */
+async function openSplit() {
+  await openReceipt()
+  await pressText('Изменить деление')
+  await waitFor(`document.querySelector('.split-form')`, 'форма деления')
+}
+
+/** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */
+async function openNewSplit() {
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  await run(`(() => {
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Васильки'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Чек').click();
+  })()`)
+  await settle()
+  await pressText('Разделить')
+  await waitFor(`document.querySelector('.split-form')`, 'форма деления')
+  await run(`[...document.querySelectorAll('.split-form .chip')].find((el) => el.textContent.trim() === 'Аня').click()`)
 }
 
 /** Раскрывает все блоки: внутри раскрытого бывают свои, поэтому в несколько проходов. */

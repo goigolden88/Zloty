@@ -5,8 +5,8 @@
  * месяца и текущий по день входа, снимки счетов с заметкой к капиталу,
  * поездка особым периодом; в долгах — разовый долг с частичным возвратом
  * и комната с событием, тратами и переводом; чеки магазинов на операции
- * «Продуктов» двух прошлых месяцев (Р-63). Даты — от `day`, так демо
- * всегда живое.
+ * «Продуктов» двух прошлых месяцев (Р-63) и чек кафе, разделённый на троих
+ * (Р-68). Даты — от `day`, так демо всегда живое.
  *
  * Ядро кладёт эти записи в свою базу `zloty-demo` при её создании;
  * синхронизации у неё нет. Репозиторий публичный — ничего настоящего.
@@ -24,6 +24,8 @@
 import { addDays, addMonths, lastDayOf, monthOf, type DateStr } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
 import { GOODS_CATEGORIES, OTHER_GOODS, starterGoodsId } from '../modules/receipts/goods.ts'
+import { receiptTitle } from '../summary/receipt-links.ts'
+import { receiptShares } from '../summary/receipt-split.ts'
 import type {
   Account,
   Balance,
@@ -31,6 +33,7 @@ import type {
   Currency,
   Entry,
   GoodsCategory,
+  LineMark,
   Loan,
   Note,
   Person,
@@ -336,6 +339,57 @@ export function demo(day: DateStr): DemoData {
     { ...base(), eventId: event.id, date: event.date, title: 'Мясо и овощи', payerId: me.id, amount: kop(6000), split: everyone },
     { ...base(), eventId: event.id, date: event.date, title: 'Аренда беседки', payerId: anya.id, amount: kop(3000), split: everyone },
   ]
+
+  // Разделённый чек кафе (Р-68): лимонады — два Боре и один Вере, пицца —
+  // без отметок, на всех. Доли считает та же функция, что и форма.
+  const cafe = entries.find((each) => each.date === dateIn(months[2] ?? first, 12) && each.categoryId === categoryId('Кафе'))
+  const cafeRooms: Room[] = []
+  const cafeEvents: RoomEvent[] = []
+  if (cafe?.date) {
+    const dish = (text: string, product: string, goods: string, rubles: number, who?: LineMark[]): ReceiptLine => {
+      const line: ReceiptLine = { text, product, qty: 1, unit: 'pcs', price: kop(rubles), sum: kop(rubles), goodsCategoryId: goodsId(goods) }
+      if (who) line.who = who
+      return line
+    }
+    const lemonade = dish('ЛИМОНАД 0,3Л', 'Лимонад', 'Напитки', 150, [{ personId: borya.id, parts: 2 }, { personId: vera.id }])
+    const lines: ReceiptLine[] = [
+      dish('ПИЦЦА БОЛЬШАЯ', 'Пицца', 'Готовая еда', 690),
+      { ...lemonade, qty: 3, sum: lemonade.sum * 3 },
+      dish('СУП ДНЯ', 'Суп', 'Готовая еда', 320, [{ personId: me.id }]),
+    ]
+    // Последнее блюдо добирает сумму операции — итог чека равен ей.
+    const rest = cafe.money.amount - lines.reduce((total, line) => total + line.sum, 0)
+    lines.push({ ...dish('ДЕСЕРТ ДНЯ', 'Десерт', 'Сладкое', 0, [{ personId: vera.id }]), price: rest, sum: rest })
+    const receipt: Receipt = {
+      ...base(),
+      date: cafe.date,
+      time: '20:10',
+      shop: 'Кафе «Одуванчик»',
+      accountId: cafe.accountId,
+      total: cafe.money,
+      categoryId: cafe.categoryId,
+      lines,
+      entryId: cafe.id,
+      ext: `fiscal:7380000000000001:${receipts.length + 1}:${1000000 + receipts.length}`,
+    }
+    receipts.push(receipt)
+    const personIds = [me.id, borya.id, vera.id]
+    const cafeRoom: Room = { ...base(), name: 'Боря, Вера', currency: BASE, personIds }
+    const dinner: RoomEvent = { ...base(), roomId: cafeRoom.id, name: receiptTitle(receipt), date: receipt.date, personIds }
+    cafeRooms.push(cafeRoom)
+    cafeEvents.push(dinner)
+    roomSpends.push({
+      id: receipt.id,
+      updatedAt: at,
+      eventId: dinner.id,
+      date: receipt.date,
+      title: receipt.shop,
+      payerId: me.id,
+      amount: receipt.total.amount,
+      split: [...receiptShares(receipt, personIds, me.id)].map(([personId, share]) => ({ personId, share })),
+    })
+  }
+
   const roomTransfers: RoomTransfer[] = [
     { ...base(), roomId: room.id, date: addDays(day, -15), fromId: borya.id, toId: me.id, amount: kop(2000), note: 'на Северный банк' },
   ]
@@ -350,8 +404,8 @@ export function demo(day: DateStr): DemoData {
     entries,
     balances,
     people,
-    rooms: [room],
-    roomEvents: [event],
+    rooms: [room, ...cafeRooms],
+    roomEvents: [event, ...cafeEvents],
     roomSpends,
     roomTransfers,
     loans: [loan],

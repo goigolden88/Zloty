@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Loan, Person, Room, RoomEvent, RoomSpend, RoomTransfer } from '../../app/model.ts'
 import {
+  createEvent,
   createLoan,
   createPerson,
   createRepayment,
   createRoom,
+  createSpend,
   createTransfer,
   eventProblem,
   nameOf,
@@ -166,6 +168,16 @@ describe('события и переводы', () => {
       'Без названия событие не завести',
     )
     expect(eventProblem({ name: 'Корт', date: '', personIds: [anya.id] })).toBe('Не указана дата события')
+  })
+
+  it('комната, событие и трата берут свой id, если его дали, иначе новый (Р-68)', () => {
+    const room = { name: 'Лето', currency: 'RUB', personIds: [anya.id, borya.id] }
+    const event = { name: 'Корт', date: '2026-08-21', personIds: [anya.id] }
+    const spend = { title: 'Мячи', date: '2026-08-21', payerId: anya.id, amount: 100, split: [{ personId: anya.id }] }
+    expect(createRoom(room, 'room-1').id).toBe('room-1')
+    expect(createEvent('room-1', event, 'event-1').id).toBe('event-1')
+    expect(createSpend('event-1', spend, 'receipt-1').id).toBe('receipt-1')
+    expect(createSpend('event-1', spend).id).not.toBe(createSpend('event-1', spend).id)
   })
 
   it('перевод самому себе ничего не меняет', () => {
