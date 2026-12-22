@@ -8,7 +8,7 @@
  * и экран не показывал этого ничем.
  */
 
-import type { Currency, Entry, Rate, SpecialPeriod } from '../app/model.ts'
+import type { Currency, Entry, Rate, Receipt, SpecialPeriod } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
 import type { MonthData } from '../modules/ledger/month.ts'
 import { liveSpecials } from '../modules/ledger/specials.ts'
@@ -20,6 +20,8 @@ export function monthData(input: {
   rates: readonly Rate[]
   base: string
   debts: DebtsData
+  /** Операция разделённого чека входит своей долей (Р-69). */
+  receipts: readonly Receipt[]
   specials: readonly SpecialPeriod[]
 }): MonthData {
   return {
@@ -27,8 +29,8 @@ export function monthData(input: {
     currencies: input.currencies,
     rates: input.rates,
     base: input.base,
-    // Связанная операция входит в поток долей, а не суммой (Р-31).
-    shares: ownShares(input.entries, input.debts).amounts,
+    // Связанная операция входит в поток долей, а не суммой (Р-31, Р-69).
+    shares: ownShares(input.entries, input.debts, input.receipts).amounts,
     // Расход с датой внутри живого периода — особый (Р-55).
     specials: liveSpecials(input.specials),
   }

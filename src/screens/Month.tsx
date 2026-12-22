@@ -98,12 +98,15 @@ export function Month() {
   // отметки о прочитанном, и вместо «Месяца» открылся бы список изменений.
   if (!db.demo && whatsNew.show.length > 0) return <WhatsNew changes={whatsNew.show} onDone={whatsNew.dismiss} />
 
-  // Без периодов особый расход посчитался бы только по флагу (Р-55):
-  // число вышло бы уверенным и другим, поэтому их ждут, как и записи.
+  // Без периодов особый расход посчитался бы только по флагу (Р-55), а без
+  // долгов и чеков операция за компанию — целиком (Р-31, Р-69): число вышло
+  // бы уверенным и другим, поэтому их ждут, как и записи.
   const busy =
     ledger.status === 'loading' ||
     entries.status === 'loading' ||
     rates.status === 'loading' ||
+    debts.status === 'loading' ||
+    receipts.status === 'loading' ||
     specials.status === 'loading'
   const profile = readProfile(ledger.data.profile)
 
@@ -167,14 +170,16 @@ export function Month() {
           <Report
             month={month}
             onMonth={setMonth}
-            // Доли связанных операций (Р-31) и особые периоды (Р-55)
-            // сводит сводка: учёт про комнаты не знает.
+            // Доли связанных операций (Р-31), в том числе по разделённым
+            // чекам (Р-69), и особые периоды (Р-55) сводит сводка: учёт
+            // про комнаты и чеки не знает.
             data={monthData({
               entries: entries.all,
               currencies: ledger.data.currencies,
               rates: rates.all,
               base: currency.code,
               debts: debts.data,
+              receipts: receipts.all,
               specials: specials.all,
             })}
             goal={profile?.savingsGoal ?? null}
@@ -216,7 +221,10 @@ function Report({
   waiting: RecurringData
   accounts: readonly Account[]
   debts: DebtsData
-  /** Чеки (Р-63): «Месяц» показывает те, что без операции; в числа они не входят. */
+  /**
+   * Чеки (Р-63): «Месяц» показывает те, что без операции. В числа входит
+   * только деление: операция разделённого чека — своей долей (Р-69).
+   */
   receipts: readonly Receipt[]
   /** Товарные категории — названия строк «Корзины» (Р-66). */
   goods: readonly GoodsCategory[]
@@ -379,7 +387,7 @@ function Report({
             excluded: seen.excluded,
             due: dueThisMonth(waiting, month),
             names,
-            debts: debtsForReport({ month, entries: data.entries, debts, data }),
+            debts: debtsForReport({ month, entries: data.entries, debts, receipts, data }),
           })
         }
       />

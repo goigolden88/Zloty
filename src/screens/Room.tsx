@@ -34,9 +34,10 @@ import { useDebts } from '../modules/debts/useDebts.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount, toMajor } from '../modules/money/money.ts'
+import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
-import { roomLinks } from '../summary/room-links.ts'
+import { receiptEntries, roomLinks } from '../summary/room-links.ts'
 import { roomById } from './Debts.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 
@@ -120,15 +121,21 @@ export function Room() {
 /**
  * Удалить можно только закрытую комнату и только без связей с учётом (Р-57):
  * иначе тихо поменялись бы итоги прошлых месяцев — доля операции стала бы
- * «связь никуда не ведёт». Операции читаются лишь здесь, у закрытой комнаты:
- * открытой они не нужны.
+ * «связь никуда не ведёт». Связь считается любая — и ручная, и от разделённого
+ * чека (Р-69). Операции и чеки читаются лишь здесь, у закрытой комнаты, и при
+ * удалении траты или события (`SureDelete`): остальному экрану они не нужны.
  */
 function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
   const entries = useEntries()
+  const receipts = useReceipts()
   const navigate = useNavigate()
   const [asked, setAsked] = useState(false)
 
-  const links = entries.status === 'ready' ? roomLinks(room.id, entries.all, data) : null
+  const held =
+    entries.status === 'ready' && receipts.status === 'ready'
+      ? roomLinks(room.id, entries.all, data, receipts.all)
+      : null
+  const links = held?.all ?? null
   const removal = roomRemoval(room, data)
   const events = removal.events.length
   const spends = removal.spends.length
@@ -148,6 +155,7 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
         Комната закрыта. Удаляется вместе с событиями, тратами и переводами; люди и разовые долги остаются.
       </p>
       {entries.status === 'failed' && <p className="error">{entries.error}</p>}
+      {receipts.status === 'failed' && <p className="error">{receipts.error}</p>}
 
       {!asked && (
         <div className="row">
@@ -157,12 +165,17 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
         </div>
       )}
 
-      {asked && links !== null && links > 0 && (
+      {asked && held !== null && held.all > 0 && (
         <>
           <p className="error">
-            Связана с {links} {plural(links, ['операцией', 'операциями', 'операциями'])} учёта — удалить нельзя:
-            их доля перестанет считаться. Сначала снимите связь в операциях.
+            Связана с {held.all} {plural(held.all, ['операцией', 'операциями', 'операциями'])} учёта — удалить нельзя:
+            их доля перестанет считаться.{held.byReceipt < held.all && ' Сначала снимите связь в операциях.'}
           </p>
+          {held.byReceipt > 0 && (
+            <p className="error">
+              По разделённым чекам — {held.byReceipt}: откройте комнату снова и нажмите у чека «Снять деление».
+            </p>
+          )}
           <div className="row">
             <button type="button" onClick={() => setAsked(false)}>
               Понятно
@@ -268,6 +281,50 @@ function WhoOwes({
 
 // ─── События и траты ───────────────────────────────────────────────────────
 
+/**
+ * Второе нажатие удаления траты или события. Среди удаляемых трат есть трата
+ * разделённого чека (Р-69) — сказано до записи, что расход месяца вырастет:
+ * её операция снова войдёт в него целиком. Операции и чеки читаются, только
+ * когда это окошко открыто; пока не прочитаны, удалить нельзя — предупреждение
+ * не должно опоздать.
+ */
+function SureDelete({
+  spendIds,
+  data,
+  onDelete,
+  onCancel,
+}: {
+  spendIds: readonly string[]
+  data: DebtsData
+  onDelete: () => void
+  onCancel: () => void
+}) {
+  const entries = useEntries()
+  const receipts = useReceipts()
+  const loading = entries.status === 'loading' || receipts.status === 'loading'
+  const back = loading ? 0 : receiptEntries(spendIds, entries.all, data, receipts.all)
+
+  return (
+    <>
+      {back > 0 && (
+        <p className="error">
+          {spendIds.length === 1 ? 'Это трата разделённого чека' : 'Среди трат есть траты разделённых чеков'}:{' '}
+          {back === 1
+            ? 'операция снова войдёт в расход месяца целиком'
+            : `${back} ${plural(back, ['операция', 'операции', 'операций'])} снова войдут в расход месяца целиком`}
+          .
+        </p>
+      )}
+      <button type="button" className="btn--danger" disabled={loading} onClick={onDelete}>
+        Точно удалить
+      </button>
+      <button type="button" onClick={onCancel}>
+        Отмена
+      </button>
+    </>
+  )
+}
+
 function Events({
   room,
   events,
@@ -276,7 +333,7 @@ function Events({
 }: {
   room: { id: string; personIds: string[] }
   events: readonly RoomEvent[]
-  data: { people: readonly Person[]; roomSpends: readonly RoomSpend[] }
+  data: DebtsData
   currency: Currency | null
 }) {
   const [adding, setAdding] = useState(false)
@@ -335,7 +392,7 @@ function EventCard({
 }: {
   event: RoomEvent
   room: { personIds: string[] }
-  data: { people: readonly Person[]; roomSpends: readonly RoomSpend[] }
+  data: DebtsData
   currency: Currency | null
   folded: boolean
 }) {
@@ -381,12 +438,12 @@ function EventCard({
       ) : sure ? (
         // Удалённое событие прячет и свои траты, а вернуть его нечем — поэтому со второго нажатия.
         <div className="row row--wrap">
-          <button type="button" className="btn--danger" onClick={() => void db.put('roomEvents', removed(event))}>
-            Точно удалить
-          </button>
-          <button type="button" onClick={() => setSure(false)}>
-            Отмена
-          </button>
+          <SureDelete
+            spendIds={spends.map((each) => each.id)}
+            data={data}
+            onDelete={() => void db.put('roomEvents', removed(event))}
+            onCancel={() => setSure(false)}
+          />
         </div>
       ) : (
         <div className="row row--wrap">
@@ -401,7 +458,7 @@ function EventCard({
 
       <ul className="plain">
         {spends.map((spend) => (
-          <SpendLine key={spend.id} spend={spend} event={event} people={data.people} money={money} onEdit={setEditing} />
+          <SpendLine key={spend.id} spend={spend} event={event} data={data} money={money} onEdit={setEditing} />
         ))}
       </ul>
 
@@ -455,16 +512,17 @@ function EventCard({
 function SpendLine({
   spend,
   event,
-  people,
+  data,
   money,
   onEdit,
 }: {
   spend: RoomSpend
   event: RoomEvent
-  people: readonly Person[]
+  data: DebtsData
   money: (amount: number) => string
   onEdit: (spend: RoomSpend) => void
 }) {
+  const { people } = data
   const [sure, setSure] = useState(false)
   const shares = sharesOf(spend)
   const missing = event.personIds.length - spend.split.length
@@ -492,14 +550,12 @@ function SpendLine({
       <div className="row row--wrap">
         <strong>{money(spend.amount)}</strong>
         {sure ? (
-          <>
-            <button type="button" className="btn--danger" onClick={() => void db.put('roomSpends', removed(spend))}>
-              Точно удалить
-            </button>
-            <button type="button" onClick={() => setSure(false)}>
-              Отмена
-            </button>
-          </>
+          <SureDelete
+            spendIds={[spend.id]}
+            data={data}
+            onDelete={() => void db.put('roomSpends', removed(spend))}
+            onCancel={() => setSure(false)}
+          />
         ) : (
           <>
             <button type="button" onClick={() => onEdit(spend)}>

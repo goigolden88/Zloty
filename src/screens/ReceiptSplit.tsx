@@ -91,7 +91,7 @@ export function ReceiptSplit({
       return (
         <div className="split">
           <p>
-            Операция чека уже связана с долгами: {entry && linkNote(entry, debts, currencies)}. Разделить чек ещё раз —
+            Операция чека уже связана с долгами: {entry && linkNote(entry, debts, currencies, [receipt])}. Разделить чек ещё раз —
             посчитать трату дважды. Сначала снимите связь — «Связь» у операции.
           </p>
           <div className="row">

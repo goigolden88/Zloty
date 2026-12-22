@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { Currency, Entry, Loan, Person, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
+import type { Currency, Entry, Loan, Person, Receipt, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
-import { linkChoices, linkNote } from './links.ts'
+import { linkChoices, linkNote as noteOf } from './links.ts'
+
+/** Без чеков, если не сказано иное: ручная связь от них не зависит. */
+const linkNote = (entry: Entry, debts: DebtsData, currencies: Currency[], receipts: Receipt[] = []) =>
+  noteOf(entry, debts, currencies, receipts)
 
 /** Люди, комнаты и суммы выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
@@ -136,5 +140,36 @@ describe('что написано под связанной операцией',
   it('без пометки «это я» доля не выдумывается', () => {
     const noSelf = debts({ people: people.map(({ self: _self, ...rest }) => rest) })
     expect(linkNote(entry(['spend-1']), noSelf, [RUB])).toContain('нет пометки «это я»')
+  })
+
+  describe('разделённый чек (Р-69)', () => {
+    const receipt: Receipt = {
+      id: 'receipt-1',
+      updatedAt: AT,
+      date: '2026-09-12',
+      shop: 'Кафе «Ромашка»',
+      accountId: 'acc',
+      total: { amount: 300000, currency: 'RUB' },
+      lines: [{ text: 'УЖИН', qty: 1, unit: 'pcs', sum: 300000 }],
+      entryId: 'e-1',
+      ext: 'x1',
+    }
+    const divided = debts({ roomSpends: [spend, { ...spend, id: 'receipt-1', title: 'Кафе «Ромашка»' }] })
+
+    it('та же строка доли — и «по чеку»', () => {
+      expect(flat(linkNote(entry(), divided, [RUB], [receipt]) ?? '')).toBe(
+        'своя доля 1 000,00 ₽ · Кафе «Ромашка», комната «Лето» · по чеку',
+      )
+    })
+
+    it('ручная связь главнее — «по чеку» не пишется', () => {
+      expect(linkNote(entry(['loan-1']), divided, [RUB], [receipt])).toBe(
+        'дал в долг: Боря · в расход и доход не входит',
+      )
+    })
+
+    it('чек не разделён — строки нет', () => {
+      expect(linkNote(entry(), debts(), [RUB], [receipt])).toBeNull()
+    })
   })
 })

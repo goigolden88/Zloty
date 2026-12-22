@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import type { Currency, Entry, Loan, Person, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
+import type { Account, Currency, Entry, Loan, Person, Receipt, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
+import { removed, updateSpend } from '../modules/debts/records.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
 import { monthReport, type MonthData } from '../modules/ledger/month.ts'
-import { ownShares } from './shares.ts'
-import { debtsForReport } from './debts-report.ts'
+import { entryLinks, ownShares as sharesFor } from './shares.ts'
+import { debtsForReport as reportFor } from './debts-report.ts'
+import { mergeEntries } from './entry-merge.ts'
+import { monthData } from './month-data.ts'
+import { linkReceipts, unlinkToWrite } from './receipt-links.ts'
+import { unsplitToWrite } from './receipt-split.ts'
+
+/** Без чеков: числа ручных связей от них не зависят — проверки прежние. */
+const ownShares = (entries: Entry[], base: DebtsData) => sharesFor(entries, base, [])
+const debtsForReport = (input: Omit<Parameters<typeof reportFor>[0], 'receipts'>) => reportFor({ ...input, receipts: [] })
 
 /** Люди, комнаты и суммы выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
@@ -197,6 +206,12 @@ describe('числа долгов для отчёта месяца (Р-31)', () 
     expect(out.cut).toEqual({ amount: 200000, entries: 1 })
   })
 
+  it('чужие доли других месяцев сюда не входят: их нет и в расходе этого месяца', () => {
+    const before = entry({ kind: 'expense', amount: 300000, date: '2026-08-12', refs: ['spend-1'] })
+    const out = debtsForReport({ month: '2026-09', entries: [before, paid], debts: debts(), data })
+    expect(out.cut).toEqual({ amount: 200000, entries: 1 })
+  })
+
   it('долг на конец месяца считает то, что уже случилось', () => {
     const out = debtsForReport({ month: '2026-09', entries: [paid], debts: debts({ loans: [loan] }), data })
     // 2 000 по комнате (Боря и Вера по 1 000) и 5 000 разовым долгом.
@@ -234,5 +249,136 @@ describe('числа долгов для отчёта месяца (Р-31)', () 
       data: clean,
     })
     expect(out).toMatchObject({ cut: { amount: 0, entries: 0 }, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0 })
+  })
+})
+
+/**
+ * Связь выводится из чека при каждом расчёте и нигде не записана: что бы
+ * ни случилось с чеком, операцией или тратой, доля верна сразу.
+ */
+describe('доля операции разделённого чека (Р-69)', () => {
+  const paid = entry({ kind: 'expense', amount: 300000, date: '2026-09-12', categoryId: 'food' })
+  const receipt: Receipt = {
+    id: 'receipt-1',
+    updatedAt: AT,
+    date: '2026-09-12',
+    shop: 'Кафе «Ромашка»',
+    accountId: 'acc',
+    total: { amount: 300000, currency: 'RUB' },
+    lines: [{ text: 'УЖИН', qty: 1, unit: 'pcs', sum: 300000 }],
+    entryId: paid.id,
+    ext: 'x1',
+  }
+  /** Трата чека: `id` — чека, моя доля — 1 200 из 3 000. */
+  const shared: RoomSpend = {
+    ...spend,
+    id: receipt.id,
+    title: receipt.shop,
+    split: [
+      { personId: ANYA, share: 120000 },
+      { personId: BORYA, share: 180000 },
+    ],
+  }
+  const divided = (over: Partial<DebtsData> = {}) => debts({ roomSpends: [spend, shared], ...over })
+
+  const month = (entries: Entry[], base: DebtsData, receipts: Receipt[]) =>
+    monthData({ entries, currencies: [RUB], rates: [], base: 'RUB', debts: base, receipts, specials: [] })
+  const expense = (entries: Entry[], base: DebtsData, receipts: Receipt[]) =>
+    monthReport(month(entries, base, receipts), '2026-09').expense.amount
+
+  it('в расход идёт своя доля, а `refs` операции пусты', () => {
+    expect(sharesFor([paid], divided(), [receipt]).amounts.get(paid.id)).toEqual({ amount: 120000, currency: 'RUB' })
+    expect(expense([paid], divided(), [receipt])).toBe(120000)
+    expect(paid.refs).toBeUndefined()
+    expect(entryLinks(divided(), [receipt])(paid)).toEqual({ refs: ['receipt-1'], byReceipt: true })
+  })
+
+  it('«Месяц» и отчёт месяца сходятся: доля и чужое вместе — сумма банка', () => {
+    const data = month([paid], divided(), [receipt])
+    const { cut } = reportFor({ month: '2026-09', entries: [paid], debts: divided(), receipts: [receipt], data })
+    expect(cut).toEqual({ amount: 180000, entries: 1 })
+    expect(monthReport(data, '2026-09').expense.amount + cut.amount).toBe(paid.money.amount)
+  })
+
+  it('ручная связь главнее: чек к ней ничего не добавляет', () => {
+    const byHand = { ...paid, refs: ['spend-1'] }
+    expect(expense([byHand], divided(), [receipt])).toBe(100000)
+    // Руками связана с тратой самого чека — это она же, один раз.
+    expect(expense([{ ...paid, refs: ['receipt-1'] }], divided(), [receipt])).toBe(120000)
+    // И ручная связь, ведущая в никуда, чеком не подменяется: о ней сказано.
+    expect(sharesFor([{ ...paid, refs: ['нет'] }], divided(), [receipt]).broken).toHaveLength(1)
+  })
+
+  it('чек отвязан — операция целиком', () => {
+    const made = unlinkToWrite(receipt, AT)
+    if ('problem' in made) throw new Error(made.problem)
+    expect(expense([paid], divided(), [made.receipt])).toBe(300000)
+  })
+
+  it('деление снято — операция целиком, и связью в никуда это не называется', () => {
+    const made = unsplitToWrite(receipt, divided())
+    if ('problem' in made) throw new Error(made.problem)
+    const after = divided({ roomSpends: [spend, made.spend] })
+    expect(expense([paid], after, [receipt])).toBe(300000)
+    expect(sharesFor([paid], after, [receipt]).broken).toEqual([])
+  })
+
+  it('событие или комнату траты удалили — деления нет, операция целиком', () => {
+    expect(expense([paid], divided({ roomEvents: [removed(event)] }), [receipt])).toBe(300000)
+    expect(expense([paid], divided({ rooms: [removed(room)] }), [receipt])).toBe(300000)
+  })
+
+  it('чек ждал выписку и привязался при импорте — доля работает сама', () => {
+    const { entryId: _entryId, ...waiting } = receipt
+    const incoming: Entry = { ...paid, id: 'из-выписки', date: '2026-09-13', ext: 'acc:1' }
+    const account: Account = { id: 'acc', updatedAt: AT, name: 'Банк', currency: 'RUB', kind: 'savings', order: 0 }
+    const made = linkReceipts({
+      fresh: [],
+      receipts: [waiting],
+      entries: [],
+      incoming: [incoming],
+      accounts: [account],
+      currencies: [RUB],
+      categories: [],
+      newId: () => 'новая',
+      now: AT,
+    })
+    expect(made.linked).toBe(1)
+    expect(expense([incoming], divided(), made.receipts)).toBe(120000)
+  })
+
+  it('две операции слиты — чек перешёл на оставшуюся, и доля с ним', () => {
+    const statement: Entry = { ...paid, id: 'из-выписки', date: '2026-09-13', ext: 'acc:1' }
+    const plan = mergeEntries(paid, statement, [receipt], AT)
+    if ('problem' in plan) throw new Error(plan.problem)
+    expect(plan.keep.id).toBe('из-выписки')
+    expect(plan.keep.refs).toBeUndefined()
+    expect(expense([plan.keep, plan.gone], divided(), plan.receipts)).toBe(120000)
+  })
+
+  it('трату поправили в комнате — берётся её доля, а не отметки чека', () => {
+    const edited = updateSpend(shared, {
+      ...shared,
+      split: [
+        { personId: ANYA, share: 50000 },
+        { personId: BORYA, share: 250000 },
+      ],
+    })
+    expect(expense([paid], divided({ roomSpends: [edited] }), [receipt])).toBe(50000)
+  })
+
+  it('чек удалён — операция целиком', () => {
+    expect(expense([paid], divided(), [{ ...receipt, deleted: true }])).toBe(300000)
+  })
+
+  it('чек есть, но не разделён — числа как без чеков', () => {
+    expect(expense([paid], debts(), [receipt])).toBe(300000)
+    expect(sharesFor([paid], debts(), [receipt])).toEqual(sharesFor([paid], debts(), []))
+  })
+
+  it('пометки «это я» нет — операция целиком, и об этом сказано', () => {
+    const noSelf = divided({ people: people.map(({ self: _self, ...rest }) => rest) })
+    expect(sharesFor([paid], noSelf, [receipt])).toMatchObject({ noSelf: true })
+    expect(expense([paid], noSelf, [receipt])).toBe(300000)
   })
 })

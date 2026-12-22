@@ -9,12 +9,13 @@
  * сортируется по близости даты, но выбирает он сам (Р-19).
  */
 
-import type { Currency, Entry, Money } from '../app/model.ts'
+import type { Currency, Entry, Money, Receipt } from '../app/model.ts'
 import { nameOf } from '../modules/debts/records.ts'
 import { shareOf } from '../modules/debts/split.ts'
 import { selfOf, type DebtsData } from '../modules/debts/summary.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { formatDateLoose } from '../shared/core/dates.ts'
+import { entryLinks } from './shares.ts'
 
 export type LinkGroup = 'Траты комнат' | 'Долги и возвраты'
 
@@ -114,15 +115,18 @@ export function linkChoices(
  * Что показать под связанной операцией: доля вместе с основанием.
  *
  * `null` — операция ни с чем не связана. Связь, ведущая в никуда, тоже
- * называется: она означает, что в расход операция вошла целиком.
+ * называется: она означает, что в расход операция вошла целиком. Связь
+ * от разделённого чека (Р-69) — та же строка и «по чеку».
  */
 export function linkNote(
   entry: Entry,
   debts: DebtsData,
   currencies: readonly Currency[],
+  receipts: readonly Receipt[],
 ): string | null {
-  const refs = entry.refs ?? []
+  const { refs, byReceipt } = entryLinks(debts, receipts)(entry)
   if (refs.length === 0) return null
+  const source = byReceipt ? ' · по чеку' : ''
 
   const me = selfOf(debts.people)
   const show = (money: Money) => formatMoney(money, findCurrency(currencies, money.currency))
@@ -174,7 +178,7 @@ export function linkNote(
   }
 
   if (!known) return 'связь ведёт в никуда: записи больше нет, и в расход операция вошла целиком'
-  if (!me) return `${parts.join(', ')} · доля не посчитана: нет пометки «это я»`
+  if (!me) return `${parts.join(', ')} · доля не посчитана: нет пометки «это я»${source}`
   if (currency === '') return `${parts.join(', ')} · в расход и доход не входит`
-  return `своя доля ${show({ amount: share, currency })} · ${parts.join(', ')}`
+  return `своя доля ${show({ amount: share, currency })} · ${parts.join(', ')}${source}`
 }

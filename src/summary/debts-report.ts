@@ -14,8 +14,9 @@
  *   меньше, чем ушло со счёта.
  */
 
-import type { Entry, Money } from '../app/model.ts'
+import type { Entry, Money, Receipt } from '../app/model.ts'
 import { debtTotals, type DebtsData } from '../modules/debts/summary.ts'
+import { entriesOfMonth } from '../modules/ledger/entries.ts'
 import { convertTo, type Missing, type MonthData } from '../modules/ledger/month.ts'
 import { lastDayOf } from '../shared/core/dates.ts'
 import { ownShares } from './shares.ts'
@@ -62,12 +63,16 @@ export function debtsOn(debts: DebtsData, day: string): { owedToMe: Money[]; owe
 export function debtsForReport(input: {
   /** ГГГГ-ММ */
   month: string
-  /** Операции этого месяца — те же, по которым считан расход. */
+  /** Записи учёта; операции месяца — те же, по которым считан расход, — отбираются здесь. */
   entries: readonly Entry[]
   debts: DebtsData
+  receipts: readonly Receipt[]
   data: MonthData
 }): ReportDebts {
-  const { month, entries, debts, data } = input
+  const { month, debts, receipts, data } = input
+  // Чужая доля прошлого месяца в этот расход и не входила: называть её здесь —
+  // неправда. По чекам таких операций больше, чем связанных руками (Р-69).
+  const entries = entriesOfMonth(input.entries, month).operations
   const end = lastDayOf(month)
   const missing = new Map<string, Missing>()
 
@@ -88,13 +93,13 @@ export function debtsForReport(input: {
   }
 
   // Сколько не вошло в расход: разница между суммой банка и долей.
-  const shares = ownShares(entries, debts)
+  const shares = ownShares(entries, debts, receipts)
   let amount = 0
   let counted = 0
-  for (const entry of live(entries)) {
+  for (const entry of entries) {
     const share = shares.amounts.get(entry.id)
     if (!share) continue
-    const day = entry.date ?? entry.period?.to ?? end
+    const day = entry.date ?? end
     const cut = toBase(entry.money, day) - toBase(share, day)
     if (cut === 0) continue
     amount += cut
