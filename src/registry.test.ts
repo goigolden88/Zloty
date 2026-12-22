@@ -174,6 +174,29 @@ describe('привязка чеков к операциям (Р-63, п. 6)', () 
     expect(again.writes.receipts ?? []).toEqual([])
   })
 
+  it('за чек платил друг — выписка с такой же суммой его не трогает (Р-71)', () => {
+    const waiting = planImport(check('Синий банк'), base(), ctx).writes.receipts?.[0]
+    if (!waiting) throw new Error('чек не разобран')
+    const data = base()
+    data.receipts = [waiting]
+    data.people = [
+      { id: 'me', updatedAt: AT, name: 'Аня', self: true },
+      { id: 'borya', updatedAt: AT, name: 'Боря' },
+    ]
+    data.rooms = [{ id: 'room', updatedAt: AT, name: 'Лето', currency: 'RUB', personIds: ['me', 'borya'] }]
+    data.roomEvents = [{ id: 'event', updatedAt: AT, roomId: 'room', name: 'Ужин', date: '2026-09-20', personIds: ['me', 'borya'] }]
+    const spend = { id: waiting.id, updatedAt: AT, eventId: 'event', date: '2026-09-20', title: 'Ужин', payerId: 'borya', amount: 15000, split: [{ personId: 'me' }, { personId: 'borya' }] }
+    data.roomSpends = [spend]
+    const loaded = planImport(statement, data, ctx)
+    expect(loaded.writes.entries).toHaveLength(1)
+    expect(loaded.writes.receipts ?? []).toEqual([])
+    expect(loaded.changed ?? []).not.toContainEqual({ count: 1, forms: ['чек', 'чека', 'чеков'] })
+
+    // Платил всё-таки я — чек ищет операцию, как обычный.
+    data.roomSpends = [{ ...spend, payerId: 'me' }]
+    expect(planImport(statement, data, ctx).writes.receipts?.[0]?.entryId).toBeDefined()
+  })
+
   it('новый чек цепляется к операции, которая уже в базе', () => {
     const data = base()
     data.entries = [

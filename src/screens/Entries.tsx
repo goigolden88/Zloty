@@ -24,8 +24,7 @@ import { useDebts } from '../modules/debts/useDebts.ts'
 import { linkChoices, linkNote } from '../summary/links.ts'
 import { entryLinks } from '../summary/shares.ts'
 import { amountWarning, carriedText, entrySnippet, mergeCandidates, mergeEntries } from '../summary/entry-merge.ts'
-import { quantityText, receiptHeadline, receiptOf, unlinkToWrite } from '../summary/receipt-links.ts'
-import { mismatchText, receiptMismatch } from '../modules/receipts/import.ts'
+import { receiptHeadline, receiptOf } from '../summary/receipt-links.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { specialNote } from '../modules/ledger/feed.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
@@ -38,7 +37,7 @@ import { feedItems } from '../registry.ts'
 import { useFeed } from '../shared/screens/useFeed.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
-import { ReceiptSplit } from './ReceiptSplit.tsx'
+import { ReceiptLines } from './ReceiptLines.tsx'
 
 /**
  * «Операции» — то, что внесено руками, и итоги периодов (Р-02).
@@ -494,98 +493,6 @@ function LinkPicker({
   )
 }
 
-/**
- * Строки чека под операцией (Р-63, п. 7): что куплено, сколько и почём.
- * Чек деньги не считает — сумма операции остаётся банковской, расхождение
- * строк с итогом называется. «Отвязать» трогает только чек.
- */
-function ReceiptLines({
-  receipt,
-  entry,
-  debts,
-  goods,
-  ledger,
-}: {
-  receipt: Receipt
-  entry: Entry
-  debts: DebtsData
-  goods: readonly GoodsCategory[]
-  ledger: LedgerData
-}) {
-  const [splitting, setSplitting] = useState(false)
-  const [error, setError] = useState('')
-  const { busy, once } = useOnce()
-  const currency = findCurrency(ledger.currencies, receipt.total.currency)
-  const show = (amount: number) => formatMoney({ amount, currency: receipt.total.currency }, currency)
-  const goodsName = (id: string | undefined) => goods.find((each) => each.id === id)?.name
-  const mismatch = receiptMismatch(receipt)
-
-  async function unlink() {
-    // Свежий чек из базы, а не с экрана: второй тап не пишет второй раз (Р-60).
-    await once(async () => {
-      const made = unlinkToWrite(await db.get('receipts', receipt.id), nowIso())
-      if ('problem' in made) return setError(made.problem)
-      setError('')
-      await db.put('receipts', made.receipt)
-    }).catch((failure: unknown) => setError(notSaved(failure)))
-  }
-
-  const split = (
-    <ReceiptSplit
-      receipt={receipt}
-      entry={entry}
-      debts={debts}
-      currencies={ledger.currencies}
-      open={splitting}
-      onOpen={setSplitting}
-    />
-  )
-  // Строки чека форма деления показывает сама — с отметками (Р-68).
-  if (splitting) return split
-
-  return (
-    <div className="block">
-      <ul className="plain">
-        {receipt.lines.map((line, at) => (
-          <li key={at} className="line">
-            <div className="line__main">
-              {line.discount ? 'Скидка на чек' : (line.product ?? line.text)}
-              {!line.discount && (
-                <div className="basis">
-                  {quantityText(line)}
-                  {goodsName(line.goodsCategoryId) && ` · ${goodsName(line.goodsCategoryId)}`}
-                </div>
-              )}
-            </div>
-            <div>{line.discount ? `−${show(line.sum)}` : show(line.sum)}</div>
-          </li>
-        ))}
-        <li className="line">
-          <div className="line__main">
-            <b>Итог</b>
-          </div>
-          <div>
-            <b>{show(receipt.total.amount)}</b>
-          </div>
-        </li>
-      </ul>
-      {mismatch && <p className="error">{mismatchText(mismatch, currency)}</p>}
-      <p className="basis">
-        {receipt.shop}
-        {receipt.address && `, ${receipt.address}`} · {formatDate(receipt.date)}
-        {receipt.time && ` ${receipt.time}`}
-      </p>
-      {split}
-      {error && <p className="error">{error}</p>}
-      <div className="row">
-        <button type="button" disabled={busy} onClick={() => void unlink()}>
-          Отвязать
-        </button>
-      </div>
-    </div>
-  )
-}
-
 /** «12.12.2026 · 1 240,00 ₽ · Продукты · ОПЛАТА МАГАЗИН · из выписки» — запись в списке слияния. */
 function mergeLine(data: LedgerData, entry: Entry): string {
   const parts = [entry.date ? formatDate(entry.date) : '', money(data, entry)]
@@ -753,7 +660,7 @@ function EntryLine({
         {link && <div className="muted">{link}</div>}
         {receipt && <div className="muted">{receiptHeadline(receipt)}</div>}
         {receipt && lines && (
-          <ReceiptLines receipt={receipt} entry={entry} debts={debts} goods={goods} ledger={ledger} />
+          <ReceiptLines receipt={receipt} entry={entry} debts={debts} goods={goods} currencies={ledger.currencies} />
         )}
         {linking && (
           <LinkPicker entry={entry} ledger={ledger} debts={debts} receipts={receipts} onDone={() => setLinking(false)} />

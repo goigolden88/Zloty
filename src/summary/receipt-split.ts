@@ -11,7 +11,10 @@
  *   видно по `split` траты. Главнее трата: правка её в комнате называется
  *   («доли изменены в комнате»), а не затирается молча.
  * — **Сумма долей равна итогу чека всегда.** Счёт идёт в целых дробях,
- *   округление одно — в конце; копейки остатка — плательщику (Р-32).
+ *   округление одно — в конце; копейки остатка — плательщику (Р-32), если он
+ *   сам что-то взял (Р-71).
+ * — **Кто платил — плательщик траты** (Р-71), второго признака у чека нет.
+ *   Платил другой — операции по чеку не будет: он её не ждёт и не ищет.
  */
 
 import type { Entry, LineMark, Person, Receipt, ReceiptLine, Room, RoomEvent, RoomSpend } from '../app/model.ts'
@@ -128,24 +131,13 @@ function splitRows(receipt: Pick<Receipt, 'lines'>, personIds: readonly string[]
 const commonOf = (rows: readonly SplitRow[]): bigint =>
   rows.reduce((all, row) => (all / gcd(all, row.parts)) * row.parts, 1n)
 
-/**
- * Доли чека поимённо, в минимальных единицах его валюты.
- *
- * Строка — тем, кто на ней отмечен, пропорционально частям; без отметок —
- * на всех выбранных поровну. Скидка на чек уже разложена по строкам
- * (`spreadDiscount`), а расхождение строк с итогом ложится по доле
- * съеденного: итог делится в той же пропорции, что и сумма строк.
- *
- * Дроби — целые с общим знаменателем, а не двоичные: копейка не теряется
- * на трети строки. Остаток — плательщику; его среди выбранных нет — первому.
- */
-export function receiptShares(
+/** Доли до целой копейки вниз, что осталось неразданным и кто вообще что-то взял — по порядку списка. */
+function floorShares(
   receipt: Pick<Receipt, 'lines' | 'total'>,
   personIds: readonly string[],
-  payerId: string,
-): Shares {
+): { shares: Shares; left: number; took: string[] } {
   const shares: Shares = new Map(personIds.map((id) => [id, 0]))
-  if (shares.size === 0) return shares
+  if (shares.size === 0) return { shares, left: 0, took: [] }
 
   let rows = splitRows(receipt, personIds)
   // Товаров в чеке нет вовсе — весь итог поровну.
@@ -167,8 +159,30 @@ export function receiptShares(
     shares.set(personId, share)
     given += share
   }
-  const owner = shares.has(payerId) ? payerId : [...shares.keys()][0]
-  if (owner !== undefined) shares.set(owner, (shares.get(owner) ?? 0) + receipt.total.amount - given)
+  const took = [...shares.keys()].filter((personId) => (eaten.get(personId) ?? 0n) > 0n)
+  return { shares, left: receipt.total.amount - given, took }
+}
+
+/**
+ * Доли чека поимённо, в минимальных единицах его валюты.
+ *
+ * Строка — тем, кто на ней отмечен, пропорционально частям; без отметок —
+ * на всех выбранных поровну. Скидка на чек уже разложена по строкам
+ * (`spreadDiscount`), а расхождение строк с итогом ложится по доле
+ * съеденного: итог делится в той же пропорции, что и сумма строк.
+ *
+ * Дроби — целые с общим знаменателем, а не двоичные: копейка не теряется
+ * на трети строки. Остаток — плательщику, если он сам что-то взял; нет —
+ * первому из взявших (Р-71): кто не ел, у того доля ровно ноль.
+ */
+export function receiptShares(
+  receipt: Pick<Receipt, 'lines' | 'total'>,
+  personIds: readonly string[],
+  payerId: string,
+): Shares {
+  const { shares, left, took } = floorShares(receipt, personIds)
+  const owner = took.includes(payerId) ? payerId : took[0]
+  if (owner !== undefined) shares.set(owner, (shares.get(owner) ?? 0) + left)
   return shares
 }
 
@@ -189,7 +203,9 @@ export type ReceiptSplit = {
   room: Room
   /** Своя доля — из траты, а не из отметок: главнее трата. Нет пометки «это я» — null. */
   mine: number | null
-  /** Трату поправили в комнате: доли, сумма или плательщик — уже не те, что по чеку. */
+  /** Платил не я (Р-71): операции по чеку не будет. Нет пометки «это я» — неизвестно, значит false. */
+  paidByOther: boolean
+  /** Трату поправили в комнате: доли или сумма — уже не те, что по отметкам чека. */
   changed: boolean
   /** Комната или событие закрыты: деление видно, но не правится. */
   closed: 'комната закрыта' | 'событие закрыто' | null
@@ -206,24 +222,53 @@ export function splitOf(receipt: Receipt, debts: SplitDebts): ReceiptSplit | nul
   if (!spend || !event || !room) return null
 
   const me = selfOf(debts.people)
-  const payerId = me?.id ?? spend.payerId
-  const byMarks = receiptShares(
+  const { shares: byMarks } = floorShares(
     receipt,
     spend.split.map((part) => part.personId),
-    payerId,
   )
   const byRoom = sharesOf(spend)
+  // Больше доли вниз у одного — это остаток копеек: чей он, отметки не говорят,
+  // и смена плательщика в комнате доли не правит. Разошлись двое — доли другие.
+  const differ = [...byMarks].filter(([personId, share]) => byRoom.get(personId) !== share).length
   return {
     spend,
     event,
     room,
     mine: me ? shareOf(spend, me.id) : null,
-    changed:
-      spend.payerId !== payerId ||
-      spend.amount !== receipt.total.amount ||
-      [...byMarks].some(([personId, share]) => byRoom.get(personId) !== share),
+    paidByOther: me !== null && spend.payerId !== me.id,
+    changed: spend.amount !== receipt.total.amount || differ > 1,
     closed: room.closed ? 'комната закрыта' : event.closed ? 'событие закрыто' : null,
   }
+}
+
+/**
+ * Траты, за которые платил другой, — по `id` (Р-71). `id` траты чека равен
+ * `id` чека, так что это и есть чеки, которые операции не ждут: их нет
+ * в «Чеках без операции», и при загрузке выписки они ничего не ищут. Трату,
+ * её событие или комнату удалили — чек снова ждёт. Пометки «это я» нет —
+ * кто «другой», неизвестно: набор пуст.
+ */
+export function paidByOthers(debts: SplitDebts): Set<string> {
+  const me = selfOf(debts.people)
+  if (!me) return new Set()
+  const rooms = new Set(live(debts.rooms).map((each) => each.id))
+  const events = new Set(
+    live(debts.roomEvents)
+      .filter((each) => rooms.has(each.roomId))
+      .map((each) => each.id),
+  )
+  return new Set(
+    live(debts.roomSpends)
+      .filter((each) => each.payerId !== me.id && events.has(each.eventId))
+      .map((each) => each.id),
+  )
+}
+
+/** Почему плательщиком не поставить другого: операция есть — значит, платил я (Р-71). */
+export function payerProblem(receipt: Receipt | undefined, payerId: string, selfId: string): string | null {
+  return payerId !== selfId && receipt && !receipt.deleted && receipt.entryId
+    ? 'сначала отвяжите операцию — у чека она уже есть'
+    : null
 }
 
 /**
@@ -269,6 +314,10 @@ function ownPart(receipt: Receipt, personIds: readonly string[], selfId: string,
  * Свои доли строк всех разделённых чеков — для «Корзины» (Р-70): модуль чеков
  * долгов не знает и получает их готовыми. Пометки «это я» нет — чья доля своя,
  * неизвестно: чеки считаются целиком, как и расход (Р-31).
+ *
+ * Чек, за который платил другой, — пустой список (Р-71): «Корзина» объясняет
+ * расход, а в расход он не входит. Есть у такого чека операция — плательщика
+ * поменяли мимо приложения, — и доля в расходе есть, значит, и здесь.
  */
 export function ownLines(receipts: readonly Receipt[], debts: SplitDebts): OwnLines {
   const out = new Map<string, readonly NetLine[]>()
@@ -278,6 +327,10 @@ export function ownLines(receipts: readonly Receipt[], debts: SplitDebts): OwnLi
   for (const receipt of live(receipts)) {
     const split = spends.has(receipt.id) ? splitOf(receipt, debts) : null
     if (!split) continue
+    if (split.paidByOther && !receipt.entryId) {
+      out.set(receipt.id, [])
+      continue
+    }
     const personIds = split.spend.split.map((part) => part.personId)
     out.set(receipt.id, ownPart(receipt, personIds, me.id, split.mine ?? 0))
   }
@@ -331,15 +384,18 @@ export function eventChoices(events: readonly RoomEvent[], roomId: string): Room
 /** С чем форма открывается. */
 export type SplitStart = {
   personIds: string[]
+  /** Кто платил; по умолчанию — я. */
+  payerId: string
   marks: LineMark[][]
   /** Прежнее место снятого деления, если оно ещё открыто; нет — выбирается заново. */
   place: { roomId: string; eventId: string } | null
 }
 
 /**
- * Начало формы. Разделённый чек — люди его траты и прежние отметки. Снятое
- * деление — то же: трата лежит надгробием и помнит, кого делили и где.
- * Ни того ни другого — «я» и те, кто отмечен на строках.
+ * Начало формы. Разделённый чек — люди его траты, плательщик и прежние
+ * отметки. Снятое деление — то же: трата лежит надгробием и помнит, кого
+ * делили, где и кто платил; но если у чека с тех пор появилась операция,
+ * платил я. Ни того ни другого — «я» и те, кто отмечен на строках.
  */
 export function splitStart(receipt: Receipt, debts: SplitDebts, selfId: string): SplitStart {
   const now = splitOf(receipt, debts)
@@ -347,6 +403,7 @@ export function splitStart(receipt: Receipt, debts: SplitDebts, selfId: string):
     const personIds = now.spend.split.map((part) => part.personId)
     return {
       personIds,
+      payerId: now.spend.payerId,
       marks: marksOf(receipt.lines, personIds),
       place: { roomId: now.room.id, eventId: now.event.id },
     }
@@ -367,6 +424,7 @@ export function splitStart(receipt: Receipt, debts: SplitDebts, selfId: string):
     )
   return {
     personIds,
+    payerId: before && personIds.includes(before.payerId) && !receipt.entryId ? before.payerId : selfId,
     marks: marksOf(receipt.lines, personIds),
     place: event && room ? { roomId: room.id, eventId: event.id } : null,
   }
@@ -378,6 +436,8 @@ export type SplitDraft = {
   /** Правка разделённого чека: комната и событие остаются прежними. */
   editing: boolean
   personIds: readonly string[]
+  /** Кто платил: я или любой из отмеченных (Р-71). */
+  payerId: string
   marks: readonly (readonly LineMark[])[]
   room: { id: string } | { name: string }
   /** `null` — новое событие: «<магазин>, ДД.ММ.ГГГГ». */
@@ -426,11 +486,19 @@ export function splitToWrite(
   if (!was && linkedByHand(fresh.entry, receipt.id)) return { problem: 'операция чека уже связана с долгами' }
   if (was?.closed) return { problem: was.closed }
 
+  const { payerId } = draft
+  // Прежний плательщик траты может и не делить чек: поставили в комнате.
+  if (payerId !== me.id && payerId !== was?.spend.payerId && !personIds.includes(payerId)) {
+    return { problem: 'того, кто платил, нет среди отмеченных' }
+  }
+  const notPayer = payerProblem(receipt, payerId, me.id)
+  if (notPayer) return { problem: notPayer }
+
   const lines = withMarks(receipt.lines, draft.marks)
   const marked: Receipt = { ...receipt, lines: withMarks(lines, marksOf(lines, personIds)), updatedAt: now }
-  const shares = receiptShares(marked, personIds, me.id)
+  const shares = receiptShares(marked, personIds, payerId)
   // Плательщик — участник комнаты и события, даже если сам ничего не брал.
-  const party = personIds.includes(me.id) ? personIds : [me.id, ...personIds]
+  const party = personIds.includes(payerId) ? personIds : [payerId, ...personIds]
   const out: { room?: Room; event?: RoomEvent } = {}
 
   let room = was?.room
@@ -467,7 +535,7 @@ export function splitToWrite(
   const content = {
     title: was?.spend.title ?? receipt.shop,
     date: was?.spend.date ?? receipt.date,
-    payerId: me.id,
+    payerId,
     amount: receipt.total.amount,
     split: [...shares].map(([personId, share]) => ({ personId, share })),
   }

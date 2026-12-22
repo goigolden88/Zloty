@@ -5,6 +5,7 @@ import { removed, setClosed, updateSpend } from '../modules/debts/records.ts'
 import { spendProblem } from '../modules/debts/split.ts'
 import { spreadDiscount } from '../modules/receipts/basket.ts'
 import { importReceipts } from '../modules/receipts/import.ts'
+import { unlinkedReceipts } from './receipt-links.ts'
 import {
   defaultRoomName,
   eventChoices,
@@ -12,6 +13,8 @@ import {
   marksOf,
   maxParts,
   ownLines,
+  paidByOthers,
+  payerProblem,
   receiptShares,
   roomChoices,
   splitExtra,
@@ -73,6 +76,7 @@ const debts = (over: Partial<SplitDebts> = {}): SplitDebts => ({
 const draft = (from: Receipt, over: Partial<SplitDraft> = {}): SplitDraft => ({
   editing: false,
   personIds: ALL,
+  payerId: 'me',
   marks: marksOf(from.lines, ALL),
   room: { name: 'Боря, Вера' },
   eventId: null,
@@ -153,6 +157,17 @@ describe('доли по чеку', () => {
     expect(shares(from)).toEqual({ me: 3334, borya: 3333, vera: 3333 })
     expect(shares(from, ALL, 'vera')).toEqual({ me: 3333, borya: 3333, vera: 3334 })
     expect(shares(receipt([line(10001)]), ['borya', 'vera'])).toEqual({ borya: 5001, vera: 5000 })
+  })
+
+  it('плательщик ничего не взял — его доля ровно ноль, остаток — первому из взявших (Р-71)', () => {
+    const his = [{ personId: 'borya' }, { personId: 'vera' }]
+    const from = receipt([line(10001, { who: his })])
+    expect(shares(from)).toEqual({ me: 0, borya: 5001, vera: 5000 })
+    // Плательщик взял — остаток ему, хоть он и не первый.
+    expect(shares(from, ALL, 'vera')).toEqual({ me: 0, borya: 5000, vera: 5001 })
+    // Чужой чек «Корзине» не свой: ни копейки, ни одной строки.
+    const { receipt: marked, debts: base } = divided(from)
+    expect(ownLines([marked], base).get('r1')).toEqual([])
   })
 
   it('копейка не набегает со строк: три трети строки — целое', () => {
@@ -348,6 +363,7 @@ describe('правка и снятие', () => {
     expect(splitOf(marked, base)).toMatchObject({ mine: 10000, changed: false, closed: null, room: { name: 'Боря, Вера' } })
     expect(splitStart(marked, base, 'me')).toEqual({
       personIds: ALL,
+      payerId: 'me',
       marks: [[{ personId: 'borya' }], []],
       place: { roomId: 'room-new', eventId: 'event-new' },
     })
@@ -383,7 +399,8 @@ describe('правка и снятие', () => {
 
     const hand = by({ split: [{ personId: 'me', share: 20000 }, { personId: 'borya', share: 40000 }] })
     expect(splitOf(marked, hand)).toMatchObject({ mine: 20000, changed: true })
-    expect(splitOf(marked, by({ payerId: 'borya' }))?.changed).toBe(true)
+    // Плательщик — не доли (Р-71): сменили его в комнате, отметки верны по-прежнему.
+    expect(splitOf(marked, by({ payerId: 'borya' }))).toMatchObject({ changed: false, paidByOther: true })
     expect(splitOf(marked, by({ amount: 60001, split: [{ personId: 'me' }, { personId: 'borya' }] }))?.changed).toBe(true)
 
     // Название — не доли: предупреждать не о чем, и сохранение его не затирает.
@@ -406,6 +423,7 @@ describe('правка и снятие', () => {
     expect(unsplitToWrite(marked, after)).toEqual({ problem: 'чек уже не разделён' })
     expect(splitStart(marked, after, 'me')).toEqual({
       personIds: ALL,
+      payerId: 'me',
       marks: [[{ personId: 'borya' }], []],
       place: { roomId: 'room-new', eventId: 'event-new' },
     })
@@ -454,6 +472,83 @@ describe('правка и снятие', () => {
     expect(unsplitToWrite(marked, closed)).toEqual({ problem: 'комната закрыта' })
     const ended = { ...base, roomEvents: base.roomEvents.map((each) => setClosed(each, true)) }
     expect(splitOf(marked, ended)?.closed).toBe('событие закрыто')
+  })
+})
+
+describe('платил другой (Р-71)', () => {
+  const from = receipt([line(30000, { who: [{ personId: 'borya' }] }), line(10000)])
+
+  it('плательщик траты — он, остаток копеек ему; чек операции не ждёт и в «Корзину» не идёт', () => {
+    const { made, receipt: marked, debts: base } = divided(from, debts(), { payerId: 'vera' })
+    expect(made.spend.payerId).toBe('vera')
+    expect(made.spend.split).toEqual([
+      { personId: 'me', share: 3333 },
+      { personId: 'borya', share: 33333 },
+      { personId: 'vera', share: 3334 },
+    ])
+    expect(splitOf(marked, base)).toMatchObject({ mine: 3333, paidByOther: true, changed: false })
+    expect([...paidByOthers(base)]).toEqual(['r1'])
+    expect(unlinkedReceipts([marked], paidByOthers(base))).toEqual([])
+    expect(ownLines([marked], base).get('r1')).toEqual([])
+    expect(splitStart(marked, base, 'me').payerId).toBe('vera')
+  })
+
+  it('сменил плательщика обратно на себя — та же трата, чек снова ждёт операцию', () => {
+    const { receipt: marked, debts: base } = divided(from, debts(), { payerId: 'vera' })
+    const next = written(
+      splitToWrite({ receipt: marked, entry: undefined, debts: base }, draft(marked, { editing: true }), IDS, NOW),
+    )
+    const after = apply(base, next)
+    expect(after.roomSpends).toHaveLength(1)
+    expect(after.roomSpends[0]?.payerId).toBe('me')
+    expect(paidByOthers(after).size).toBe(0)
+    expect(unlinkedReceipts([next.receipt], paidByOthers(after))).toHaveLength(1)
+  })
+
+  it('снял деление — тоже ждёт, а плательщик помнится; появилась операция — платил я', () => {
+    const { receipt: marked, debts: base } = divided(from, debts(), { payerId: 'vera' })
+    const gone = unsplitToWrite(marked, base)
+    if ('problem' in gone) throw new Error(gone.problem)
+    const after = apply(base, gone)
+    expect(paidByOthers(after).size).toBe(0)
+    expect(splitStart(marked, after, 'me').payerId).toBe('vera')
+    expect(splitStart({ ...marked, entryId: 'e1' }, after, 'me').payerId).toBe('me')
+  })
+
+  it('у чека есть операция — другой плательщик не записывается: сначала отвязать', () => {
+    const paid = { ...from, entryId: 'e1' }
+    const refused = splitToWrite({ receipt: paid, entry: undefined, debts: debts() }, draft(paid, { payerId: 'vera' }), IDS, NOW)
+    expect(refused).toEqual({ problem: 'сначала отвяжите операцию — у чека она уже есть' })
+    expect(payerProblem(paid, 'vera', 'me')).toContain('сначала отвяжите операцию')
+    expect(payerProblem(paid, 'me', 'me')).toBeNull()
+    expect(payerProblem(from, 'vera', 'me')).toBeNull()
+    expect(payerProblem(undefined, 'vera', 'me')).toBeNull()
+  })
+
+  it('операция всё же есть (разошлись устройства) — доля в расходе, значит, и в «Корзине»', () => {
+    const { receipt: marked, debts: base } = divided(from, debts(), { payerId: 'vera' })
+    expect(ownLines([{ ...marked, entryId: 'e1' }], base).get('r1')).toHaveLength(1)
+  })
+
+  it('платить может только отмеченный; себя можно не отмечать вовсе', () => {
+    const attempt = splitToWrite(
+      { receipt: from, entry: undefined, debts: debts() },
+      draft(from, { personIds: ['me', 'borya'], payerId: 'vera' }),
+      IDS,
+      NOW,
+    )
+    expect(attempt).toEqual({ problem: 'того, кто платил, нет среди отмеченных' })
+    const { made } = divided(from, debts(), { personIds: ['borya', 'vera'], payerId: 'borya' })
+    expect(made.room?.personIds).toEqual(['borya', 'vera'])
+  })
+
+  it('удалили событие или комнату, нет «это я» — чек ждёт операцию, как обычный', () => {
+    const { debts: base } = divided(from, debts(), { payerId: 'vera' })
+    expect(paidByOthers({ ...base, rooms: base.rooms.map(removed) }).size).toBe(0)
+    expect(paidByOthers({ ...base, roomEvents: base.roomEvents.map(removed) }).size).toBe(0)
+    expect(paidByOthers({ ...base, people: [borya, vera] }).size).toBe(0)
+    // Комнату закрыли — рассчитались: операции по чеку всё равно не будет.
+    expect(paidByOthers({ ...base, rooms: base.rooms.map((each) => setClosed(each, true)) }).size).toBe(1)
   })
 })
 

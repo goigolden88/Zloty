@@ -59,6 +59,7 @@ import {
   type LedgerImportData,
 } from './modules/ledger/import.ts'
 import { linkReceipts } from './summary/receipt-links.ts'
+import { paidByOthers } from './summary/receipt-split.ts'
 import {
   importReceipts,
   RECEIPT_FORMS,
@@ -300,12 +301,15 @@ function withReplacedTotals(plan: Plan, data: Data, now: string): Plan {
 function withReceipts(plan: Plan, current: Data, data: Data, ctx: ImportContext): Plan {
   const fresh = plan.writes.receipts ?? []
   const incoming = (plan.writes.entries ?? []).filter((each) => !each.deleted)
-  const waiting = data.receipts.some((each) => !each.deleted && !each.entryId)
+  // Чек, за который платил другой, операции не ждёт (Р-71).
+  const others = paidByOthers(data)
+  const waiting = data.receipts.some((each) => !each.deleted && !each.entryId && !others.has(each.id))
   if (fresh.length === 0 && !(waiting && incoming.length > 0)) return plan
 
   const result = linkReceipts({
     fresh,
     receipts: data.receipts,
+    others,
     entries: data.entries,
     incoming,
     accounts: current.accounts,
