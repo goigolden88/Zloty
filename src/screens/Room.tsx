@@ -629,14 +629,14 @@ function SpendLine({
         ) : (
           <>
             {receipt && (
-              <button type="button" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
+              <button type="button" className="btn" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
                 Чек
               </button>
             )}
-            <button type="button" onClick={() => onEdit(spend)}>
+            <button type="button" className="btn" onClick={() => onEdit(spend)}>
               Изменить
             </button>
-            <button type="button" onClick={() => setSure(true)}>
+            <button type="button" className="btn" onClick={() => setSure(true)}>
               Удалить
             </button>
           </>

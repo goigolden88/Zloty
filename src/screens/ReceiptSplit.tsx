@@ -174,7 +174,7 @@ export function ReceiptSplit({
         {/* Текст читают другие: «Я» им ни о ком не говорит. */}
         {me && me.name.toLocaleLowerCase('ru') === 'я' && (
           <p className="basis">
-            В тексте вы — «{me.name}»: так вас зовут в «Долгах». Имя меняется там же, на <Link to="/debts">«Долгах»</Link>.
+            В тексте вы — «{me.name}». Своё имя вписывается на <Link to="/debts">«Долгах»</Link>.
           </p>
         )}
       </div>
