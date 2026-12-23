@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Currency, Entry, Rate } from '../../app/model.ts'
 import {
+  basisWords,
   DAYS_IN_MONTH,
   growthByCategory,
   growthOf,
   GROWTH_MIN,
+  isEmptySum,
   monthlyExpenses,
   monthReport,
   monthShare,
@@ -20,6 +22,7 @@ import {
   toDate,
   usualMonth,
   USUAL_MONTHS,
+  type FriendShare,
   type MonthData,
   type Observation,
 } from './month.ts'
@@ -254,6 +257,75 @@ describe('доля ноль — не операция потока (Р-72)', () 
     expect(observations(shown, '2026-10').list).toEqual([])
     expect(overUsual(shown, '2026-10').months).toBe(0)
     expect(growthByCategory(shown, '2026-10').months).toBe(0)
+  })
+})
+
+describe('доли в тратах, за которые платил другой (Р-74)', () => {
+  const friend = (date: string, amount: number, categoryId?: string): FriendShare => ({
+    id: `f-${date}-${amount}`,
+    kind: 'expense',
+    paidByOther: true,
+    date,
+    money: { amount, currency: 'RUB' },
+    ...(categoryId === undefined ? {} : { categoryId }),
+  })
+  const withFriends = (entries: Entry[], friendShares: FriendShare[]): MonthData => ({ ...data(entries), friendShares })
+  const food = (date: string, amount: number) => entry({ kind: 'expense', amount, date, categoryId: 'food' })
+  const past = [food('2026-05-10', 1000000), food('2026-06-10', 1000000), food('2026-07-10', 1000000), food('2026-08-10', 1000000)]
+
+  it('в расход и в отложенное входят, а операциями не считаются', () => {
+    const list = [entry({ kind: 'income', amount: 1000000, date: '2026-09-05' }), food('2026-09-10', 300000)]
+    const report = monthReport(withFriends(list, [friend('2026-09-12', 100000), friend('2026-10-01', 900000)]), '2026-09')
+    expect(report.expense).toEqual({ amount: 400000, entries: 1, friends: { amount: 100000, count: 1 }, missing: [] })
+    expect(report.saved).toBe(600000)
+    expect(report.income.friends).toBeUndefined()
+  })
+
+  it('срок записей не сдвигают: доля после записанного дня в сравнение не идёт', () => {
+    const shown = withFriends([food('2026-09-05', 300000)], [friend('2026-09-04', 100000), friend('2026-09-20', 700000)])
+    const report = monthReport(shown, '2026-09', '2026-09-25', '2026-09-10')
+    expect(report.running?.passed).toBe(10)
+    expect(report.expense.amount).toBe(1100000)
+    expect(report.spanExpense.amount).toBe(400000)
+  })
+
+  it('обычный месяц: к своим тратам прибавляются, а месяца без них не заводят', () => {
+    const shown = withFriends(past, [friend('2026-08-20', 400000), friend('2026-04-20', 100000)])
+    const { list } = observations(shown, '2026-09')
+    expect(list.map((each) => [each.label, each.monthly])).toEqual([
+      ['2026-08', 1400000],
+      ['2026-07', 1000000],
+      ['2026-06', 1000000],
+      ['2026-05', 1000000],
+    ])
+    const only = withFriends([], [friend('2026-08-20', 400000)])
+    expect(observations(only, '2026-09').list).toEqual([])
+    expect(overUsual(only, '2026-09').months).toBe(0)
+    expect(growthByCategory(only, '2026-09').months).toBe(0)
+  })
+
+  it('«вышло за обычное», рост по категориям и столбики — с ними', () => {
+    const shown = withFriends([...past, food('2026-09-10', 1000000)], [
+      friend('2026-08-20', 400000, 'food'),
+      friend('2026-09-20', 200000, 'food'),
+      friend('2026-04-20', 100000),
+    ])
+    expect(overUsual(shown, '2026-09').over).toMatchObject([{ categoryId: 'food', now: 1200000, usual: 1100000 }])
+    expect(growthByCategory(shown, '2026-09').rows).toMatchObject([{ categoryId: 'food', early: 1000000, late: 1200000 }])
+    expect(monthlyExpenses(shown, '2026-09', 6).map((each) => each.amount)).toEqual([
+      100000, 1000000, 1000000, 1000000, 1400000, 1200000,
+    ])
+  })
+
+  it('основание называет их отдельно; нет таких трат — прежнее', () => {
+    const sum = { amount: 0, missing: [] }
+    expect(basisWords({ ...sum, entries: 14 })).toBe('14 операциям')
+    expect(basisWords({ ...sum, entries: 14, friends: { amount: 1, count: 2 } })).toBe(
+      '14 операциям и 2 тратам, за которые платил другой',
+    )
+    expect(basisWords({ ...sum, entries: 0, friends: { amount: 1, count: 1 } })).toBe('1 трате, за которую платил другой')
+    expect(isEmptySum({ ...sum, entries: 0 })).toBe(true)
+    expect(isEmptySum({ ...sum, entries: 0, friends: { amount: 1, count: 1 } })).toBe(false)
   })
 })
 

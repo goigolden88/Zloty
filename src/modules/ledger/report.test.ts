@@ -304,6 +304,26 @@ describe('долги в отчёте (Р-31)', () => {
     expect(text).toContain('- За компанию в расход не вошло: 2 000,00 ₽ по 1 операции')
   })
 
+  it('за что платили другие — в основании расхода и своей строкой (Р-74)', () => {
+    const data: MonthData = {
+      entries: spent,
+      currencies: [RUB],
+      rates: [],
+      base: 'RUB',
+      friendShares: ['2026-09-12', '2026-09-13'].map((date) => ({
+        id: date,
+        kind: 'expense',
+        paidByOther: true,
+        date,
+        money: { amount: 100000, currency: 'RUB' },
+      })),
+    }
+    const text = flat(monthReportText(input(spent, { report: monthReport(data, '2026-09') })))
+    expect(text).toContain('- Расход: 5 000,00 ₽ по 1 операции и 2 тратам, за которые платил другой — обычный 5 000,00 ₽')
+    expect(text).toContain('- За вас платили другие: 2 000,00 ₽ по 2 тратам — в расходе, долг за них в «Долгах»\n')
+    expect(flat(monthReportText(input(spent)))).not.toContain('За вас платили другие')
+  })
+
   it('долг на конец месяца назван обеими сторонами', () => {
     const text = flat(
       monthReportText(

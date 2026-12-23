@@ -30,6 +30,8 @@ import { useRates } from '../modules/ledger/useRates.ts'
 import { useSpecials } from '../modules/ledger/useSpecials.ts'
 import { specialProblem, specialTitle, specialToWrite } from '../modules/ledger/specials.ts'
 import {
+  basisWords,
+  isEmptySum,
   monthlyExpenses,
   monthReport,
   monthSpecials,
@@ -178,8 +180,9 @@ export function Month() {
             month={month}
             onMonth={setMonth}
             // Доли связанных операций (Р-31), в том числе по разделённым
-            // чекам (Р-69), и особые периоды (Р-55) сводит сводка: учёт
-            // про комнаты и чеки не знает.
+            // чекам (Р-69), доли в тратах, за которые платил другой (Р-74),
+            // и особые периоды (Р-55) сводит сводка: учёт про комнаты
+            // и чеки не знает.
             data={monthData({
               entries: entries.all,
               currencies: ledger.data.currencies,
@@ -337,7 +340,7 @@ function Report({
           <SpecialLine report={report} parts={specials} show={show} />
         </ul>
         <p className="basis">
-          {report.expense.entries === 0 && report.savedProblem === 'covered'
+          {isEmptySum(report.expense) && report.savedProblem === 'covered'
             ? 'расход этого месяца записан периодом, а не операциями'
             : basis(report.expense, 'расход')}
           {report.transfers > 0 &&
@@ -700,8 +703,8 @@ function SpecialLine({
 
 /** «в этом месяце — по 3 операциям»: период через границу месяцев считается здесь своей частью. */
 function inMonth(sum: Sum): string {
-  if (sum.entries === 0 && sum.missing.length === 0) return 'в этом месяце трат нет'
-  return `в этом месяце — по ${sum.entries} ${plural(sum.entries, ['операции', 'операциям', 'операциям'])}`
+  if (isEmptySum(sum) && sum.missing.length === 0) return 'в этом месяце трат нет'
+  return `в этом месяце — по ${basisWords(sum)}`
 }
 
 /**
@@ -1390,15 +1393,15 @@ function OverUsualBlock({
  * (Р-07: число без основания хуже, чем его отсутствие).
  */
 function spent(report: MonthReport, amount: number, show: (amount: number) => string) {
-  if (report.expense.entries === 0 && report.savedProblem === 'covered') {
+  if (isEmptySum(report.expense) && report.savedProblem === 'covered') {
     return <span className="muted">записан периодом</span>
   }
   return show(amount)
 }
 
-/** «по 142 операциям» — число вместе с тем, по чему оно посчитано (Р-07). */
+/** «по 142 операциям» — число вместе с тем, по чему оно посчитано (Р-07); чужие оплаты — отдельно (Р-74). */
 function basis(sum: Sum, what: string): string {
-  return `${what} — по ${sum.entries} ${plural(sum.entries, ['операции', 'операциям', 'операциям'])}`
+  return `${what} — по ${basisWords(sum)}`
 }
 
 function usualBasis(months: number, periods: number): string {

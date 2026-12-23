@@ -12,6 +12,7 @@ import type { Currency, Entry, Rate, Receipt, SpecialPeriod } from '../app/model
 import type { DebtsData } from '../modules/debts/summary.ts'
 import type { MonthData } from '../modules/ledger/month.ts'
 import { liveSpecials } from '../modules/ledger/specials.ts'
+import { friendShares } from './friend-shares.ts'
 import { ownShares } from './shares.ts'
 
 export function monthData(input: {
@@ -31,6 +32,9 @@ export function monthData(input: {
     base: input.base,
     // Связанная операция входит в поток долей, а не суммой (Р-31, Р-69).
     shares: ownShares(input.entries, input.debts, input.receipts).amounts,
+    // Платил другой — своя доля в день траты (Р-74). Отдельным полем, а не
+    // в `entries`: это расчёт, и операцией он нигде не выглядит.
+    friendShares: friendShares(input.entries, input.debts, input.receipts),
     // Расход с датой внутри живого периода — особый (Р-55).
     specials: liveSpecials(input.specials),
   }

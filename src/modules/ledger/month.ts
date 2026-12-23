@@ -20,9 +20,11 @@
  *   в итоги он не входит никогда.
  * — **Обычный месяц — без особых трат** (Р-05, Р-07). Особая — по флагу
  *   или по особому периоду, одной функцией `isSpecial` (Р-55).
+ * — **Платил другой — своя доля в расходе в день траты** (Р-74), названная
+ *   в основании отдельно от операций.
  */
 
-import { daysBetween, formatDate, formatMonth, lastDayOf, monthOf, periodDays } from '../../shared/core/dates.ts'
+import { daysBetween, formatDate, formatMonth, lastDayOf, monthOf, periodDays, plural } from '../../shared/core/dates.ts'
 import type { Account, Currency, Entry, Money, Rate, SpecialPeriod } from '../../app/model.ts'
 import { convert } from '../money/rates.ts'
 import type { Recorded } from './entries.ts'
@@ -98,10 +100,53 @@ export type Sum = {
   amount: number
   /** По скольким записям посчитано. Операция с долей ноль сюда не входит (Р-72). */
   entries: number
+  /**
+   * Доли в тратах, за которые платил другой (Р-74): в `amount` входят,
+   * в `entries` — нет, это не операции. Поля нет — таких трат нет.
+   */
+  friends?: { amount: number; count: number }
   missing: Missing[]
 }
 
-type Converted = { entry: Entry; amount: number } | { entry: Entry; missing: Missing }
+/** «14 операциям и 2 тратам, за которые платил другой» — по чему посчитан итог (Р-07, Р-74). */
+export function basisWords(sum: Sum): string {
+  const operations = `${sum.entries} ${plural(sum.entries, ['операции', 'операциям', 'операциям'])}`
+  const count = sum.friends?.count ?? 0
+  if (count === 0) return operations
+  const what = plural(count, ['трате, за которую', 'тратам, за которые', 'тратам, за которые'])
+  const friends = `${count} ${what} платил другой`
+  return sum.entries === 0 ? friends : `${operations} и ${friends}`
+}
+
+/** Итог, в который не вошло ничего: ни операции, ни доли в чужой трате. */
+export function isEmptySum(sum: Sum): boolean {
+  return sum.entries === 0 && sum.friends === undefined
+}
+
+/**
+ * Своя доля в трате, за которую платил другой (Р-74): расход без операции.
+ * Приходит готовой, как `shares`: комнат учёт не знает
+ * (`src/summary/friend-shares.ts`).
+ */
+export type FriendShare = {
+  /** `id` траты комнаты. */
+  id: string
+  kind: 'expense'
+  paidByOther: true
+  /** ГГГГ-ММ-ДД, день траты. */
+  date: string
+  /** Доля в валюте комнаты. */
+  money: Money
+  /** Категория учёта от разделённого чека; нет — «Без категории». */
+  categoryId?: string
+}
+
+/** То, что складывается в поток месяца: операция или доля в чужой трате. */
+type Flow = Pick<Entry, 'id' | 'kind' | 'money' | 'date' | 'period' | 'categoryId' | 'recurringId' | 'special'> & {
+  paidByOther?: true
+}
+
+type Converted = { amount: number } | { missing: Missing }
 
 /** Всё, что нужно расчёту. Записи — уже без надгробий. */
 export type MonthData = {
@@ -119,6 +164,11 @@ export type MonthData = {
    */
   shares?: ReadonlyMap<string, Money>
   /**
+   * Доли в тратах, за которые платил другой (Р-74). Не в `entries`: операций
+   * за ними нет, и в основание «по N операциям» они не входят.
+   */
+  friendShares?: readonly FriendShare[]
+  /**
    * Особые периоды трат (Р-55): расход с датой внутри них — особый.
    * Нет — особые только по флагу.
    */
@@ -126,7 +176,7 @@ export type MonthData = {
 }
 
 /** Особая ли трата — по флагу или по периоду данных (Р-55). */
-function special(entry: Entry, data: MonthData): boolean {
+function special(entry: Flow, data: MonthData): boolean {
   return isSpecial(entry, data.specials)
 }
 
@@ -160,14 +210,12 @@ export function convertTo(
   return { amount: result.money.amount }
 }
 
-function toBase(entry: Entry, data: MonthData): Converted {
-  const day = entry.date ?? entry.period?.to ?? ''
-  const result = convertTo(flowOf(entry, data), day, data)
-  return 'missing' in result ? { entry, missing: result.missing } : { entry, amount: result.amount }
+function toBase(entry: Flow, data: MonthData): Converted {
+  return convertTo(flowOf(entry, data), entry.date ?? entry.period?.to ?? '', data)
 }
 
 /** Сколько из операции идёт в поток: доля, если связь есть, иначе вся сумма (Р-31). */
-export function flowOf(entry: Entry, data: MonthData): Money {
+export function flowOf(entry: Flow, data: MonthData): Money {
   return data.shares?.get(entry.id) ?? entry.money
 }
 
@@ -181,8 +229,9 @@ function inFlow(entry: Entry, data: MonthData): boolean {
   return entry.kind === 'transfer' || data.shares?.get(entry.id)?.amount !== 0
 }
 
-function sumOf(entries: readonly Entry[], data: MonthData): Sum {
+function sumOf(entries: readonly Flow[], data: MonthData): Sum {
   const missing = new Map<string, Missing>()
+  const friends = { amount: 0, count: 0 }
   let amount = 0
   let counted = 0
 
@@ -196,10 +245,17 @@ function sumOf(entries: readonly Entry[], data: MonthData): Sum {
       continue
     }
     amount += result.amount
-    counted += 1
+    if (entry.paidByOther) {
+      friends.amount += result.amount
+      friends.count += 1
+    } else {
+      counted += 1
+    }
   }
 
-  return { amount, entries: counted, missing: [...missing.values()] }
+  const sum: Sum = { amount, entries: counted, missing: [...missing.values()] }
+  if (friends.count > 0) sum.friends = friends
+  return sum
 }
 
 // ─── Отбор записей ─────────────────────────────────────────────────────────
@@ -211,6 +267,20 @@ function sumOf(entries: readonly Entry[], data: MonthData): Sum {
  */
 function operationsOf(data: MonthData, month: string): Entry[] {
   return data.entries.filter((each) => !each.deleted && each.date?.startsWith(`${month}-`) && inFlow(each, data))
+}
+
+/** Доли месяца в тратах, за которые платил другой, — по дню траты (Р-74). */
+function friendsOf(data: MonthData, month: string): FriendShare[] {
+  return (data.friendShares ?? []).filter((each) => each.date.startsWith(`${month}-`))
+}
+
+/**
+ * Весь поток месяца: операции и доли в чужих тратах. Им считаются суммы;
+ * записан ли месяц вообще, решает `operationsOf`: доля за месяц, где учёт
+ * ещё не вёлся, — не месяц трат, и обычное она занизила бы (Р-74).
+ */
+function flowsOf(data: MonthData, month: string): Flow[] {
+  return [...operationsOf(data, month), ...friendsOf(data, month)]
 }
 
 /** Итоги периодов, задевающие месяц. Числами месяца они не становятся. */
@@ -408,7 +478,7 @@ export function monthReport(
   today?: string,
   through?: string | null,
 ): MonthReport {
-  const operations = operationsOf(data,month)
+  const operations = flowsOf(data, month)
 
   const income = sumOf(operations.filter((each) => each.kind === 'income'), data)
   const expenses = operations.filter((each) => each.kind === 'expense')
@@ -483,9 +553,9 @@ export function monthSpecials(data: MonthData, month: string): MonthSpecials {
   const last = lastDayOf(month)
   const touching = liveSpecials(data.specials ?? []).filter((each) => each.from <= last && first <= each.to)
 
-  const expenses = operationsOf(data,month).filter((each) => each.kind === 'expense')
-  const byPeriod = new Map<string, Entry[]>()
-  const outside: Entry[] = []
+  const expenses = flowsOf(data, month).filter((each) => each.kind === 'expense')
+  const byPeriod = new Map<string, Flow[]>()
+  const outside: Flow[] = []
 
   for (const entry of expenses) {
     const period = specialPeriodOf(entry, data.specials)
@@ -561,6 +631,8 @@ export type Usual = {
  *
  * Месяц без единой записи наблюдением не становится: он означает «я тогда
  * не вносил», а не «я тогда не тратил», и в среднем занизил бы обычный месяц.
+ * Месяц, где есть только доли в чужих тратах, — тоже (Р-74): к своим тратам они
+ * прибавляются, но сами месяца не заводят.
  */
 export function observations(
   data: MonthData,
@@ -587,7 +659,8 @@ export function observations(
     const expenses = all.filter((each) => !(each.recurringId !== undefined && without.has(each.recurringId)))
     excluded += all.length - expenses.length
     if (expenses.length === 0) continue
-    const sum = sumOf(expenses, data)
+    const friends = friendsOf(data, cursor).filter((each) => !special(each, data))
+    const sum = sumOf([...expenses, ...friends], data)
     missing.push(...sum.missing)
     if (sum.entries > 0) {
       found.push({ kind: 'month', label: cursor, end: lastDayOf(cursor), monthly: sum.amount })
@@ -791,7 +864,7 @@ export function growthByCategory(
   const meanOf = (months: readonly string[]) => {
     const sums = new Map<string, number>()
     for (const each of months) {
-      for (const [categoryId, amount] of byCategory(operationsOf(data,each), data, without)) {
+      for (const [categoryId, amount] of byCategory(flowsOf(data, each), data, without)) {
         sums.set(categoryId, (sums.get(categoryId) ?? 0) + amount)
       }
     }
@@ -906,7 +979,7 @@ export function overUsual(
 
   // Этот месяц берётся за тот же срок, что и урезанное обычное: иначе
   // сравниваются разные промежутки и каждая категория «выше обычного».
-  const now = byCategory(within(operationsOf(data,month), spanEnd(month, running)), data)
+  const now = byCategory(within(flowsOf(data, month),spanEnd(month, running)), data)
 
   // Не только сумма за прошлые месяцы, но и в скольких месяцах категория
   // вообще встречалась: разовый платёж, размазанный по шести месяцам, даёт
@@ -914,7 +987,7 @@ export function overUsual(
   const before = new Map<string, number>()
   const seen = new Map<string, number>()
   for (const each of past) {
-    for (const [categoryId, amount] of byCategory(operationsOf(data,each), data)) {
+    for (const [categoryId, amount] of byCategory(flowsOf(data, each), data)) {
       before.set(categoryId, (before.get(categoryId) ?? 0) + amount)
       if (amount !== 0) seen.set(categoryId, (seen.get(categoryId) ?? 0) + 1)
     }
@@ -962,7 +1035,7 @@ const NO_CATEGORY = '—'
 
 /** Обычный расход по категориям: особые не в счёт (Р-05). */
 function byCategory(
-  entries: readonly Entry[],
+  entries: readonly Flow[],
   data: MonthData,
   without: ReadonlySet<string> = new Set(),
 ): Map<string, number> {
@@ -992,7 +1065,7 @@ export function monthlyExpenses(data: MonthData, month: string, count: number): 
   const bars: { month: string; amount: number }[] = []
   let cursor = month
   for (let step = 0; step < count; step++) {
-    const expenses = operationsOf(data,cursor).filter((each) => each.kind === 'expense')
+    const expenses = flowsOf(data, cursor).filter((each) => each.kind === 'expense')
     bars.unshift({ month: cursor, amount: sumOf(expenses, data).amount })
     cursor = previousMonth(cursor)
   }
@@ -1013,7 +1086,7 @@ export function spanEnd(month: string, running: Running | null): string | null {
 }
 
 /** Записи месяца не позже записанного дня. `end` пуст — месяц берётся целиком. */
-function within(entries: readonly Entry[], end: string | null): Entry[] {
+function within(entries: readonly Flow[], end: string | null): Flow[] {
   if (end === null) return [...entries]
   return entries.filter((each) => (each.date ?? '') <= end)
 }

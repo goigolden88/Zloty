@@ -48,13 +48,13 @@ export function Basket({
   const names = new Map(goods.map((each) => [each.id, each.name]))
   const empty = basket.receipts === 0 && basket.noRate === 0
 
-  // Чеки есть, но взяли из них всё другие или платил друг: «чеков нет» было бы неправдой.
+  // Чеки есть, но взяли из них всё другие: «чеков нет» было бы неправдой.
   if (empty && basket.notMine > 0) {
     return (
       <Fold id="month:basket" title="Корзина" summary={<span className="muted">моего нет</span>}>
         <p className="muted">
           Чеков за этот месяц: {basket.notMine}. Они разделены, и в расход месяца из них ничего не вошло: вашей доли
-          там нет или платил другой.
+          там нет.
         </p>
       </Fold>
     )

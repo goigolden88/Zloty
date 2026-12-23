@@ -478,7 +478,7 @@ describe('правка и снятие', () => {
 describe('платил другой (Р-71)', () => {
   const from = receipt([line(30000, { who: [{ personId: 'borya' }] }), line(10000)])
 
-  it('плательщик траты — он, остаток копеек ему; чек операции не ждёт и в «Корзину» не идёт', () => {
+  it('плательщик траты — он, остаток копеек ему; чек операции не ждёт, а в «Корзину» идёт своей долей (Р-74)', () => {
     const { made, receipt: marked, debts: base } = divided(from, debts(), { payerId: 'vera' })
     expect(made.spend.payerId).toBe('vera')
     expect(made.spend.split).toEqual([
@@ -489,7 +489,7 @@ describe('платил другой (Р-71)', () => {
     expect(splitOf(marked, base)).toMatchObject({ mine: 3333, paidByOther: true, changed: false })
     expect([...paidByOthers(base)]).toEqual(['r1'])
     expect(unlinkedReceipts([marked], paidByOthers(base))).toEqual([])
-    expect(ownLines([marked], base).get('r1')).toEqual([])
+    expect(ownLines([marked], base).get('r1')?.map((each) => each.net)).toEqual([3333])
     expect(splitStart(marked, base, 'me').payerId).toBe('vera')
   })
 
@@ -530,7 +530,7 @@ describe('платил другой (Р-71)', () => {
     expect(ownLines([{ ...marked, entryId: 'e1' }], base).get('r1')).toHaveLength(1)
   })
 
-  it('операцию чека удалили — друга можно выбрать без «Отвязать», и «Корзина» такой чек не считает', () => {
+  it('операцию чека удалили — друга можно выбрать без «Отвязать»; «Корзине» есть операция или нет, всё равно', () => {
     const gone: Entry = { id: 'e1', updatedAt: NOW, kind: 'expense', accountId: 'bank', money: from.total, date: from.date, deleted: true }
     const paid = { ...from, entryId: 'e1' }
     expect(payerProblem(withoutGoneEntry(paid, [gone]), 'vera', 'me')).toBeNull()
@@ -544,7 +544,7 @@ describe('платил другой (Р-71)', () => {
 
     const base = apply(debts(), made)
     const lost = { ...made.receipt, entryId: 'e1' }
-    expect(ownLines([withoutGoneEntry(lost, [gone])], base).get('r1')).toEqual([])
+    expect(ownLines([withoutGoneEntry(lost, [gone])], base).get('r1')).toHaveLength(1)
     expect(ownLines([withoutGoneEntry(lost, [{ ...gone, deleted: false }])], base).get('r1')).toHaveLength(1)
   })
 

@@ -31,11 +31,14 @@ export function liveSpecials(specials: readonly SpecialPeriod[]): SpecialPeriod[
   return specials.filter((each) => !each.deleted).sort((a, b) => a.from.localeCompare(b.from))
 }
 
+/** По чему видно, особая ли трата: операция или доля в трате, за которую платил другой (Р-74). */
+type Dated = Pick<Entry, 'kind' | 'date' | 'period' | 'recurringId' | 'special'>
+
 /**
  * Особый период, в который трата попадает датой. Null — не попадает
  * или по периоду особой не становится: не расход, итог периода, регулярная.
  */
-export function specialPeriodOf(entry: Entry, specials: readonly SpecialPeriod[] = []): SpecialPeriod | null {
+export function specialPeriodOf(entry: Dated,specials: readonly SpecialPeriod[] = []): SpecialPeriod | null {
   if (entry.kind !== 'expense' || entry.recurringId !== undefined || entry.period !== undefined) return null
   const day = entry.date
   if (day === undefined) return null
@@ -49,7 +52,7 @@ export function specialPeriodOf(entry: Entry, specials: readonly SpecialPeriod[]
  * месяца, обычный месяц, «вышло за обычное», отчёт. Флаг работает
  * как прежде — и у итога периода тоже.
  */
-export function isSpecial(entry: Entry, specials: readonly SpecialPeriod[] = []): boolean {
+export function isSpecial(entry: Dated,specials: readonly SpecialPeriod[] = []): boolean {
   return entry.special === true || specialPeriodOf(entry, specials) !== null
 }
 
