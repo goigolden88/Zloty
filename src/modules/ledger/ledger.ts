@@ -70,6 +70,31 @@ export function archived<T extends Named>(list: readonly T[]): T[] {
   return sorted(list).filter((each) => each.archived === true)
 }
 
+/** Строка списка в форме: что выбирают и как оно названо. `record` нет — запись ссылается на то, чего нет в базе. */
+export type Choice<T> = { id: string; name: string; record?: T }
+
+/**
+ * Список формы: предложенное и то, что уже стоит в правимой записи.
+ *
+ * Прошлая запись ссылается и на архивное. Без своей строки список показал
+ * бы первое попавшееся вместо стоящего, а вернуться к прежнему было бы
+ * нельзя. Своё — последним и с пометкой, почему новой записи его не выбрать.
+ */
+export function choicesWith<T extends Named>(
+  offered: readonly T[],
+  all: readonly T[],
+  ownId: string | undefined,
+  words: { deleted: string; missing: string },
+): Choice<T>[] {
+  const choices: Choice<T>[] = offered.map((each) => ({ id: each.id, name: each.name, record: each }))
+  if (!ownId || offered.some((each) => each.id === ownId)) return choices
+
+  const own = all.find((each) => each.id === ownId)
+  if (!own) return [...choices, { id: ownId, name: words.missing }]
+  const mark = own.deleted ? ` · ${words.deleted}` : own.archived ? ' · в архиве' : ''
+  return [...choices, { id: own.id, name: `${own.name}${mark}`, record: own }]
+}
+
 /** Номер следующей записи: она встаёт в конец, а не в середину чужого порядка. */
 export function nextOrder(list: readonly Named[]): number {
   const live = list.filter((each) => !each.deleted)

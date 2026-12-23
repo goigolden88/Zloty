@@ -51,13 +51,14 @@ const BASKET = `[...document.querySelectorAll('.fold__btn')].find((el) => el.tex
  * Экраны: имя (оно же начало имени файла), адрес и заголовок, по которому
  * видно, что открылся он, а не «Месяц» вместо незнакомого адреса.
  * `prepare` — что нажать после открытия, в обоих видах. `crop` — блок,
- * который попадает на снимок вместо всей страницы.
+ * который попадает на снимок вместо всей страницы. `widths` — свои ширины
+ * снимка вместо общих телефонных.
  */
 const SCREENS = [
   { name: 'month', path: '/', title: 'Месяц' },
   // «Корзина» прошлого месяца: среди чеков — разделённый (Р-70). Снимок — только блок, замер — весь экран.
   { name: 'basket', path: '/', title: 'Месяц', prepare: openBasket, crop: BASKET },
-  { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt },
+  { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt, widths: [320, 390] },
   // Деление чека (Р-68): правка разделённого чека кафе и новое деление, где выбирают комнату.
   { name: 'split', path: '/entries', title: 'Операции', prepare: openSplit },
   { name: 'newsplit', path: '/entries', title: 'Операции', prepare: openNewSplit },
@@ -81,6 +82,8 @@ const SCREENS = [
   // демо-записи — `writes`: снимаются последними, чтобы остальные экраны остались прежними.
   { name: 'friendform', path: '/entries', title: 'Операции', prepare: openFriendForm, crop: `document.querySelector('.split-form')`, writes: true },
   { name: 'friendcheck', path: '/entries', title: 'Операции', prepare: openFriendCheck, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.startsWith('ИП Лютикова'))`, writes: true },
+  // Итоги за период: в форме — итог дохода с архивного счёта, в списке у второго — первое нажатие «Удалить».
+  { name: 'entriestotal', path: '/entries', title: 'Операции', prepare: openTotal, writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -453,6 +456,81 @@ async function openFriendCheck() {
   await waitFor(`[...document.querySelectorAll('.split-share p')].some((el) => el.textContent.startsWith('Чек скопирован'))`, 'чек скопирован')
 }
 
+/**
+ * Итоги за период: в демо их нет, как и импорта, — два вносятся формой на
+ * свой счёт, и счёт убирается в архив. Открыта правка итога дохода.
+ */
+let totalsMade = false
+async function openTotal() {
+  if (!totalsMade) {
+    const moveTo = async (path, title) => {
+      await run(`location.hash = ${JSON.stringify(path)}`)
+      await waitFor(`document.querySelector('#root h1')?.textContent.trim() === ${JSON.stringify(title)}`, `«${title}»`)
+      await settle()
+    }
+    const type = (placeholder, value) =>
+      run(`(() => {
+        const field = [...document.querySelectorAll('input')].find((el) => el.placeholder === ${JSON.stringify(placeholder)});
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+    /** Выбор в списке с такой подписью — по началу строки списка. */
+    const pick = async (label, option) => {
+      await run(`(() => {
+        const field = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}));
+        const select = field.querySelector('select');
+        const chosen = [...select.options].find((el) => el.textContent.trim().startsWith(${JSON.stringify(option)}));
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, chosen.value);
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`)
+      await settle()
+    }
+
+    await moveTo('/books', 'Счета и категории')
+    await pressText('Завести счёт')
+    await settle()
+    await type('Банк или «Наличные»', 'Старая таблица')
+    await pressText('Завести')
+    await settle()
+
+    await moveTo('/entries', 'Операции')
+    await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+    await settle()
+    for (const [kind, amount] of [['Расход', '41000'], ['Доход', '97000']]) {
+      await run(`document.querySelector('.btn--primary').click()`)
+      await settle()
+      await pick('Что вносим', 'Итог за период')
+      await pick('Вид итога', kind)
+      await pick('Счёт', 'Старая таблица')
+      await type('1234,56', amount)
+      await pressText('Записать')
+      await waitFor(`!document.querySelector('.form')`, 'итог записан')
+      await settle()
+    }
+
+    await moveTo('/books', 'Счета и категории')
+    await run(`(() => {
+      const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith('Старая таблица'));
+      [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'В архив').click();
+    })()`)
+    await settle()
+    totalsMade = true
+    await moveTo('/entries', 'Операции')
+  }
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  await unfoldAll()
+  await run(`(() => {
+    const press = (kind, label) => {
+      const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('· ' + kind + ' · за 01.08.2026'));
+      [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === label).click();
+    };
+    press('расход', 'Удалить');
+    press('доход', 'Изменить');
+  })()`)
+  await waitFor(`document.querySelector('.form')`, 'форма итога')
+}
+
 /** Раскрывает все блоки: внутри раскрытого бывают свои, поэтому в несколько проходов. */
 async function unfoldAll() {
   for (let pass = 0; pass < 10; pass++) {
@@ -616,7 +694,9 @@ async function visit(screen, view) {
     await unfoldAll()
   }
   await measure(screen, view)
-  for (const width of SHOT_WIDTHS[view]) await shoot(screen, view, width)
+  const common = SHOT_WIDTHS[view]
+  const widths = screen.widths ? [...screen.widths, ...common.filter((each) => each >= DESKTOP_FROM)] : common
+  for (const width of widths) await shoot(screen, view, width)
   console.log(`  снято: ${screen.name} · ${VIEW_NAMES[view]}`)
 }
 

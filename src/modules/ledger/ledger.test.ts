@@ -9,6 +9,7 @@ import {
   canPause,
   categoryProblem,
   categoryToWrite,
+  choicesWith,
   cleanName,
   createAccount,
   createCategory,
@@ -117,6 +118,23 @@ describe('порядок и архив', () => {
 
   it('двигать некуда — писать нечего', () => {
     expect(moved(list, 'a', -1)).toEqual([])
+  })
+
+  const WORDS = { deleted: 'удалён', missing: 'счёт не найден' }
+  const names = (ownId: string | undefined) => choicesWith(active(list), list, ownId, WORDS).map((each) => each.name)
+
+  it('в форме новой записи архивного нет', () => {
+    expect(names(undefined)).toEqual(['Первый', 'Второй'])
+  })
+
+  it('в форме правки к действующим добавлено стоящее в записи — с пометкой', () => {
+    expect(names('c')).toEqual(['Первый', 'Второй', 'Архивный · в архиве'])
+    expect(names('d')).toEqual(['Первый', 'Второй', 'Удалённый · удалён'])
+    expect(names('нет такого')).toEqual(['Первый', 'Второй', 'счёт не найден'])
+  })
+
+  it('действующее второй раз не добавляется', () => {
+    expect(names('b')).toEqual(['Первый', 'Второй'])
   })
 })
 

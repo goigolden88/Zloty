@@ -3,8 +3,10 @@ import type { Account, Currency, Entry } from '../../app/model.ts'
 import { monthPeriod } from '../../shared/core/dates.ts'
 import {
   draftOf,
+  draftOfFields,
   editEntry,
   entriesOfMonth,
+  fieldsOf,
   lastDayOn,
   makeEntry,
   monthRecorded,
@@ -285,6 +287,80 @@ describe('правка записи (Р-12, п. 4)', () => {
 
   it('черновик из записи возвращает сумму в обычных единицах', () => {
     expect(draftOf(loaded, 2).amount).toBe('349.9')
+  })
+
+  it('крошечная сумма — обычным числом, а не «9.9e-7», и сохраняется той же', () => {
+    const coin: Currency = { ...RUB, id: 'cur-2', code: 'BTC', name: 'Биткойн', decimals: 8 }
+    const wallet: Account = { ...CASH, id: 'acc-9', name: 'Кошелёк', currency: 'BTC' }
+    const tiny: Entry = { ...loaded, id: 'e-9', accountId: wallet.id, money: { amount: 99, currency: 'BTC' } }
+    const was = draftOf(tiny, coin.decimals)
+    expect(was.amount).toBe('0.00000099')
+    const all: EntryData = { ...data([tiny]), accounts: [wallet], currencies: [coin] }
+    expect(made(editEntry(tiny, was, all)).money).toEqual({ amount: 99, currency: 'BTC' })
+  })
+})
+
+describe('открыть и сохранить без правок — та же запись', () => {
+  const PERIOD = { from: '2026-08-01', to: '2026-08-31' }
+  const OFFER = { accountId: CASH.id, date: '2026-09-25', from: '2026-09-01', to: '2026-09-30' }
+  const common = { updatedAt: AT, money: { amount: 34990, currency: 'RUB' }, accountId: 'acc-old' }
+
+  const expense: Entry = {
+    ...common,
+    id: 'k-1',
+    kind: 'expense',
+    date: '2026-09-14',
+    time: '12:05',
+    categoryId: 'cat-old',
+    special: true,
+    for: '2026-08',
+    note: 'на двоих',
+    ext: 'acc-old:A-77',
+    bankText: 'МАГАЗИН У ДОМА 349.90',
+    recurringId: 'rec-1',
+    refs: ['spend-1'],
+  }
+  const income: Entry = { ...common, id: 'k-2', kind: 'income', date: '2026-09-15', categoryId: 'cat-pay', ext: 'acc-old:A-78' }
+  const transfer: Entry = { ...common, id: 'k-3', kind: 'transfer', accountId: CASH.id, toAccountId: 'acc-old', date: '2026-09-16', time: '09:00' }
+  const totalExpense: Entry = { ...common, id: 'k-4', kind: 'expense', period: PERIOD, special: true }
+  const totalIncome: Entry = { ...common, id: 'k-5', kind: 'income', period: PERIOD, categoryId: 'cat-pay' }
+  const list = [expense, income, transfer, totalExpense, totalIncome]
+
+  // Счёт и расходная категория — архивные: у старых записей так и бывает.
+  const all: EntryData = {
+    accounts: [BANK, CASH, { ...BANK, id: 'acc-old', name: 'Старая карта', archived: true }],
+    currencies: [RUB],
+    categories: [...CATEGORIES, { id: 'cat-old', side: 'expense' }],
+    entries: list,
+  }
+
+  const cases: [string, Entry][] = [
+    ['расход', expense],
+    ['доход', income],
+    ['перевод', transfer],
+    ['итог расхода', totalExpense],
+    ['итог дохода', totalIncome],
+  ]
+
+  it.each(cases)('%s: черновик записи', (_name, entry) => {
+    const next = made(editEntry(entry, draftOf(entry, 2), all))
+    expect({ ...next, updatedAt: AT }).toEqual(entry)
+  })
+
+  it.each(cases)('%s: через поля формы', (_name, entry) => {
+    const next = made(editEntry(entry, draftOfFields(fieldsOf(draftOf(entry, 2), OFFER)), all))
+    expect({ ...next, updatedAt: AT }).toEqual(entry)
+  })
+
+  it('новая запись начинается с расхода на предложенном счёте, а не с итога', () => {
+    const start = fieldsOf(null, OFFER)
+    expect(start).toMatchObject({ kind: 'expense', total: false, accountId: CASH.id, date: '2026-09-25', from: '2026-09-01' })
+  })
+
+  it('«особая» — только у расхода: у итога дохода отметка в запись не идёт', () => {
+    const fields = { ...fieldsOf(draftOf(totalIncome, 2), OFFER), special: true }
+    expect('special' in draftOfFields(fields)).toBe(false)
+    expect(draftOfFields({ ...fields, kind: 'expense' }).special).toBe(true)
   })
 })
 

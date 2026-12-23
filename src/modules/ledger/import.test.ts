@@ -248,6 +248,15 @@ describe('склейки встречных сторон нет (Р-19, отме
     const plan = importEntries([out, backDay], base(), context())
     expect(plan.issues.some((each) => each.reason.includes('склеено'))).toBe(false)
   })
+
+  it('и промпт её не обещает: записать перевод один раз — дело беседы', () => {
+    const notes = ledgerPromptNotes(base(), new Map())
+    expect(notes).toContain(
+      'перевод между моими счетами, видный в двух выписках, запиши один раз, с обоими счетами; ' +
+        'порознь он приедет дважды, и сверка второго счёта не сойдётся',
+    )
+    expect(notes).not.toContain('склеится')
+  })
 })
 
 describe('итог импортом не ложится на операции (Р-02, Р-14)', () => {

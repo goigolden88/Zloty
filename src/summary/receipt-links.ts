@@ -33,6 +33,7 @@
 import { formatDate, plural } from '../shared/core/dates.ts'
 import type { Account, Category, Currency, Entry, Receipt, ReceiptLine } from '../app/model.ts'
 import { makeEntry, type EntryData, type EntryDraft } from '../modules/ledger/entries.ts'
+import { majorText } from '../modules/money/money.ts'
 
 /** На сколько дней дата операции может отстоять от даты чека: банк проводит покупку не сразу. */
 export const RECEIPT_DAYS = 2
@@ -105,13 +106,6 @@ export function receiptTitle(receipt: Pick<Receipt, 'shop' | 'date'>): string {
 }
 
 // ─── Операция из чека ──────────────────────────────────────────────────────
-
-/** Минимальные единицы строкой обычных — без двоичной дроби: 26890 при двух знаках → «268.90». */
-function majorText(amount: number, decimals: number): string {
-  if (decimals === 0) return String(amount)
-  const digits = String(amount).padStart(decimals + 1, '0')
-  return `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`
-}
 
 /**
  * Операция по чеку: расход, сумма, дата и время чека, его категория учёта,

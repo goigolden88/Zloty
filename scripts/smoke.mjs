@@ -1775,6 +1775,85 @@ async function scenario(profile) {
   await sleep(400)
   check('слитая запись не вернулась', (await run(`${mergeRows}.length`)) === 1, 'строки с 120,50')
 
+  // ── Правка не портит запись: итог дохода остаётся доходом, архивный счёт
+  //    назван. Июнь пуст — итог там никому не мешает и в конце удаляется.
+  for (let back = 0; back < 3; back++) {
+    await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+    await sleep(300)
+  }
+  const pick = (label, value) => `
+    const select = startsWith('label.field', ${JSON.stringify(label)}).querySelector('select');
+    set(select, ${JSON.stringify(value)});
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  `
+  const picked = (label) =>
+    run(`[...document.querySelectorAll('label.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector('select')?.selectedOptions[0]?.textContent.trim() ?? ''`)
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(400)
+  await act(pick('Что вносим', 'period'))
+  await sleep(300)
+  const newTotal = await picked('Вид итога')
+  check('новый итог за период по умолчанию — расход', newTotal === 'Расход', newTotal)
+  await act(pick('Вид итога', 'income'))
+  await sleep(300)
+  check('у итога дохода нет отметки «особая»', !has(await screen(), 'Итог особых трат'), '')
+  await act(`
+    set(document.querySelector('input[placeholder="1234,56"]'), '77000');
+    byText('button', 'Записать').click();
+  `)
+  await sleep(800)
+  await act(`unfoldAll(document);`)
+  await sleep(300)
+  const totalRow = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.replace(/\\s/g, '').includes('77000,00'))`
+  const totalText = async () => String(await run(`${totalRow}?.textContent ?? ''`))
+  const pressTotal = (label) =>
+    act(`[...${totalRow}.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}).click();`)
+  check('итог дохода записан и назван доходом', (await totalText()).includes('доход'), await totalText())
+  await pressTotal('Изменить')
+  await sleep(500)
+  const openedTotal = await picked('Вид итога')
+  check('«Изменить» у итога дохода открывает доход', openedTotal === 'Доход', openedTotal)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(800)
+  check('сохранён без правок — по-прежнему доход', (await totalText()).includes('доход') && !(await totalText()).includes('расход'), await totalText())
+  await pressTotal('Удалить')
+  await sleep(300)
+  check('удаление итога — со второго нажатия', (await totalText()).includes('Удалить насовсем') && (await totalText()).includes('Оставить'), await totalText())
+  await pressTotal('Оставить')
+  await sleep(300)
+  check('«Оставить» итог не трогает', (await totalText()).includes('Изменить'), await totalText())
+  await pressTotal('Удалить')
+  await sleep(300)
+  await pressTotal('Удалить насовсем')
+  await sleep(800)
+  check('итог удалён прямо из списка', (await totalText()) === '', await totalText())
+
+  await go('/books')
+  await act(`[...startsWith('li.line', 'Синий банк').querySelectorAll('button')].find((el) => el.textContent.trim() === 'В архив').click();`)
+  await sleep(600)
+  await go('/entries')
+  await act(`
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('120,50'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click();
+  `)
+  await sleep(500)
+  const closedAccount = await picked('Счёт')
+  check('операция по архивному счёту открывается со своим счётом, он помечен', closedAccount.startsWith('Синий банк · в архиве'), closedAccount)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(700)
+  const keptAccount = String(await run(`${mergeRows}[0]?.textContent ?? ''`))
+  check('и сохраняется с тем же счётом', keptAccount.includes('Синий банк'), keptAccount)
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(400)
+  check('в форме новой записи архивного счёта нет', !(await run(`document.querySelector('.form').textContent.includes('в архиве')`)), '')
+  await act(`byText('button', 'Отмена').click();`)
+  await go('/books')
+  await act(`unfoldAll(document);`)
+  await sleep(300)
+  await act(`[...startsWith('li.line', 'Синий банк').querySelectorAll('button')].find((el) => el.textContent.trim() === 'Вернуть').click();`)
+  await sleep(600)
+  await go('/entries')
+
   // ── Долги: люди, разовый долг с возвратом, комната с событием и тратой.
   // Экранов долгов тестами не покрыть — их проверяет только этот прогон.
   await go('/debts')
