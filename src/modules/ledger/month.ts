@@ -62,6 +62,36 @@ export const SAVINGS_TIMES_LIMIT = 2
 /** Позиция, которая в итог не вошла: нет курса на дату (Р-04). */
 export type Missing = { currency: string; date: string; count: number }
 
+/** Сколько дат спрашивать у источника курсов за один раз (Р-73): каждая — отдельный запрос. */
+export const RATE_DATES_MAX = 31
+
+/** Чего спросить у источника курсов, чтобы вошло не вошедшее в итог. */
+export type RatesToAsk = {
+  /** Даты без повторов, по порядку; не больше `RATE_DATES_MAX`, последние. */
+  dates: string[]
+  /** Сколько более ранних дат осталось на следующий раз. */
+  left: number
+  /** Каких валют не хватило. */
+  codes: string[]
+}
+
+/**
+ * Курсы, которых не хватило итогам (Р-73): дата траты и её валюта. Базовой
+ * среди них не бывает — курс ей не нужен. Дата — та, на которую ищут курс:
+ * завтрашний к трате не применяется (Р-40).
+ */
+export function ratesToAsk(missing: readonly Missing[], base: string): RatesToAsk {
+  const real = missing.filter((each) => each.date !== '' && each.currency !== base)
+  const dates = [...new Set(real.map((each) => each.date))].sort()
+  const taken = dates.slice(-RATE_DATES_MAX)
+  const asked = new Set(taken)
+  return {
+    dates: taken,
+    left: dates.length - taken.length,
+    codes: [...new Set(real.filter((each) => asked.has(each.date)).map((each) => each.currency))].sort(),
+  }
+}
+
 /** Итог вместе с основанием: по скольким записям и чего не хватило. */
 export type Sum = {
   /** В базовой валюте. */

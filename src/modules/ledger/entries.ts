@@ -197,6 +197,30 @@ export function fieldsOf(
   }
 }
 
+/**
+ * Счёт, который предлагает форма новой записи (Р-73): тот, на который
+ * последний раз внесли руками. В поездке это местные наличные, а не первый
+ * счёт списка.
+ *
+ * Последняя — по `id`: ULID растёт со временем внесения, а дата говорит
+ * о покупке. Не рука — выписка (`ext`), регулярная, операция из чека
+ * (`byReceipt`: про чеки учёт не знает) и удалённая. Нет такой или её счёт
+ * не предлагается (архив) — первый из предложенных.
+ */
+export function offeredAccountId(
+  offered: readonly Account[],
+  entries: readonly Entry[],
+  byReceipt: (entry: Entry) => boolean,
+): string {
+  let last: Entry | null = null
+  for (const entry of entries) {
+    if (entry.deleted || entry.ext || entry.recurringId || byReceipt(entry)) continue
+    if (last === null || entry.id > last.id) last = entry
+  }
+  const account = offered.find((each) => each.id === last?.accountId) ?? offered[0]
+  return account?.id ?? ''
+}
+
 /** Поля формы — в черновик. Чего у вида не бывает, в черновик не идёт: «особая» — только у расхода. */
 export function draftOfFields(fields: EntryFields): EntryDraft {
   const { kind } = fields

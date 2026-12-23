@@ -78,12 +78,17 @@ const SCREENS = [
   { name: 'settings', path: '/settings', title: 'Настройки' },
   { name: 'help', path: '/help', title: 'Справка' },
   { name: 'ai', path: '/ai', title: 'Спросить ИИ' },
+  // «Выписок не будет» (Р-73): форма счёта с пометкой и предложение чекам, которые уже ждали.
+  { name: 'nostatements', path: '/books', title: 'Счета и категории', prepare: openNoStatements, crop: `document.querySelector('.form')`, widths: [320, 390] },
+  { name: 'waitingoffer', path: '/books', title: 'Счета и категории', prepare: openWaitingOffer, crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
   // Чек, за который платил друг (Р-71): форма с «Кто платил» и чек у траты в комнате. Меняют
   // демо-записи — `writes`: снимаются последними, чтобы остальные экраны остались прежними.
   { name: 'friendform', path: '/entries', title: 'Операции', prepare: openFriendForm, crop: `document.querySelector('.split-form')`, writes: true },
   { name: 'friendcheck', path: '/entries', title: 'Операции', prepare: openFriendCheck, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.startsWith('ИП Лютикова'))`, writes: true },
   // Итоги за период: в форме — итог дохода с архивного счёта, в списке у второго — первое нажатие «Удалить».
   { name: 'entriestotal', path: '/entries', title: 'Операции', prepare: openTotal, writes: true, widths: [320, 390] },
+  // Траты в валюте без курса (Р-73): «Подтянуть курсы» под «В итог не вошло». Снимок — блок «Из чего это вышло».
+  { name: 'tripmonth', path: '/', title: 'Месяц', prepare: openTrip, crop: `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Из чего это вышло')`, writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -92,11 +97,11 @@ const SCREENS = [
  * Исправленное отсюда убирают: сценарий назовёт лишние строки сам.
  *
  * Все — подписи сумм слева от столбиков: графику ядра (`BarChart`) под них
- * отведено меньше места, чем занимает сумма с копейками. `month`, `basket`
- * и `friendform` — один и тот же «Месяц» с тем же графиком.
+ * отведено меньше места, чем занимает сумма с копейками. `month`, `basket`,
+ * `friendform` и `tripmonth` — один и тот же «Месяц» с тем же графиком.
  */
 const KNOWN = [
-  ...['month', 'basket', 'friendform'].flatMap((screen) => [
+  ...['month', 'basket', 'friendform', 'tripmonth'].flatMap((screen) => [
     { screen, widths: [320, 360, 390], what: 'за краем окна', text: '50 000,00 ₽' },
     { screen, widths: [320, 360, 390], what: 'за краем окна', text: '100 000,00 ₽' },
     { screen, widths: [320, 360, 390], what: 'за краем окна', text: '150 000,00 ₽' },
@@ -456,6 +461,114 @@ async function openFriendCheck() {
   await waitFor(`[...document.querySelectorAll('.split-share p')].some((el) => el.textContent.startsWith('Чек скопирован'))`, 'чек скопирован')
 }
 
+/** Переход внутри приложения, без перезагрузки. */
+async function moveTo(path, title) {
+  await run(`location.hash = ${JSON.stringify(path)}`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === ${JSON.stringify(title)}`, `«${title}»`)
+  await settle()
+}
+
+/** Ввод в поле с такой подсказкой. */
+function type(placeholder, value) {
+  return run(`(() => {
+    const field = [...document.querySelectorAll('input')].find((el) => el.placeholder === ${JSON.stringify(placeholder)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+}
+
+/** Выбор в списке с такой подписью — по началу строки списка. */
+async function pick(label, option) {
+  await run(`(() => {
+    const field = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}));
+    const select = field.querySelector('select');
+    const chosen = [...select.options].find((el) => el.textContent.trim().startsWith(${JSON.stringify(option)}));
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, chosen.value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  await settle()
+}
+
+/** «Изменить» у счёта и флажок «Выписок не будет» — в нужное положение; `save` — записать. */
+async function setNoStatements(name, on, save) {
+  await run(`(() => {
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.querySelector('b')?.textContent === ${JSON.stringify(name)});
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click();
+  })()`)
+  await settle()
+  await run(`(() => {
+    const box = [...document.querySelectorAll('label.check')].find((el) => el.textContent.trim() === 'Выписок не будет').querySelector('input');
+    if (box.checked !== ${on}) box.click();
+  })()`)
+  await settle()
+  if (save) {
+    await pressText('Сохранить')
+    await settle()
+  }
+}
+
+/** Форма счёта с пометкой «Выписок не будет» (Р-73). Не записывается. */
+function openNoStatements() {
+  return setNoStatements('Наличные', true, false)
+}
+
+/**
+ * Предложение ждавшим чекам (Р-73): операция «Васильков» удаляется — чек снова
+ * ждёт, — а пометка счёта снимается и ставится обратно.
+ */
+let waitingMade = false
+async function openWaitingOffer() {
+  if (!waitingMade) {
+    await moveTo('/entries', 'Операции')
+    await openDropEntry()
+    await pressText('Удалить насовсем')
+    await waitFor(`![...document.querySelectorAll('li.line')].some((el) => el.textContent.includes('чек · Васильки'))`, 'операция удалена')
+    waitingMade = true
+    await moveTo('/books', 'Счета и категории')
+  }
+  await setNoStatements('Наличные', false, true)
+  await setNoStatements('Наличные', true, true)
+  await waitFor(`[...document.querySelectorAll('.form p')].some((el) => el.textContent.includes('создать сразу?'))`, 'предложение')
+}
+
+/** Трата в валюте без курса (Р-73): валюта, счёт и две траты вносятся руками, на «Месяце» — «Подтянуть курсы». */
+let tripMade = false
+async function openTrip() {
+  if (!tripMade) {
+    await moveTo('/books', 'Счета и категории')
+    await unfoldAll()
+    await type('RUB', 'ILS')
+    await type('Рубль', 'Шекель')
+    await pressText('Добавить валюту')
+    await settle()
+    await pressText('Завести счёт')
+    await settle()
+    await type('Банк или «Наличные»', 'Наличные ₪')
+    await pick('Валюта', 'ILS')
+    await pressText('Завести')
+    await settle()
+    await moveTo('/entries', 'Операции')
+    for (const [day, amount] of [['2026-09-22', '25'], ['2026-09-23', '40']]) {
+      await pressText('Внести')
+      await settle()
+      await pick('Счёт', 'Наличные ₪')
+      await pick('Категория', 'Продукты')
+      await type('1234,56', amount)
+      await run(`(() => {
+        const field = document.querySelector('.form input[type="date"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(day)});
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`)
+      await pressText('Записать')
+      await waitFor(`!document.querySelector('.form')`, 'трата записана')
+      await settle()
+    }
+    tripMade = true
+    await moveTo('/', 'Месяц')
+  }
+  await waitFor(`[...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Подтянуть курсы')`, '«Подтянуть курсы»')
+}
+
 /**
  * Итоги за период: в демо их нет, как и импорта, — два вносятся формой на
  * свой счёт, и счёт убирается в архив. Открыта правка итога дохода.
@@ -463,29 +576,6 @@ async function openFriendCheck() {
 let totalsMade = false
 async function openTotal() {
   if (!totalsMade) {
-    const moveTo = async (path, title) => {
-      await run(`location.hash = ${JSON.stringify(path)}`)
-      await waitFor(`document.querySelector('#root h1')?.textContent.trim() === ${JSON.stringify(title)}`, `«${title}»`)
-      await settle()
-    }
-    const type = (placeholder, value) =>
-      run(`(() => {
-        const field = [...document.querySelectorAll('input')].find((el) => el.placeholder === ${JSON.stringify(placeholder)});
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-      })()`)
-    /** Выбор в списке с такой подписью — по началу строки списка. */
-    const pick = async (label, option) => {
-      await run(`(() => {
-        const field = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}));
-        const select = field.querySelector('select');
-        const chosen = [...select.options].find((el) => el.textContent.trim().startsWith(${JSON.stringify(option)}));
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, chosen.value);
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      })()`)
-      await settle()
-    }
-
     await moveTo('/books', 'Счета и категории')
     await pressText('Завести счёт')
     await settle()

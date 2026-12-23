@@ -10,6 +10,7 @@ import {
   entriesOfMonth,
   fieldsOf,
   makeEntry,
+  offeredAccountId,
   type EntryData,
 } from '../modules/ledger/entries.ts'
 import {
@@ -25,7 +26,7 @@ import { useDebts } from '../modules/debts/useDebts.ts'
 import { linkChoices, linkedByOthers, linkNote } from '../summary/links.ts'
 import { entryLinks, ownShares, type Shares } from '../summary/shares.ts'
 import { amountWarning, carriedText, entrySnippet, mergeCandidates, mergeEntries } from '../summary/entry-merge.ts'
-import { receiptHeadline, receiptOf, releaseNote, releaseReceipts } from '../summary/receipt-links.ts'
+import { madeByReceipt, receiptHeadline, receiptOf,releaseNote, releaseReceipts } from '../summary/receipt-links.ts'
 import { paidByOthers } from '../summary/receipt-split.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { specialNote } from '../modules/ledger/feed.ts'
@@ -857,7 +858,7 @@ function EntryForm({
     ? draftOf(record, findCurrency(ledger.currencies, record.money.currency)?.decimals ?? 2)
     : null
   const start = fieldsOf(was, {
-    accountId: offered[0]?.id ?? '',
+    accountId: offeredAccountId(offered, entries, madeByReceipt),
     date: monthOf(today()) === month ? today() : `${month}-01`,
     ...monthPeriod(month),
   })

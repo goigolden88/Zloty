@@ -95,6 +95,37 @@ describe('чек и счёт одним файлом (Р-63)', () => {
     expect(forms).toContain('чек')
     expect(forms).toContain('товарная категория')
   })
+
+  it('файл поездки: валюта, счета без выписок и чеки — чеки сразу операции (Р-73)', () => {
+    const receipt = (account: string, shop: string, total: number) => ({
+      shop,
+      date: '2026-09-22',
+      account,
+      total,
+      category: 'Еда',
+      lines: [{ text: 'ХУМУС', sum: total }],
+    })
+    const trip = (noStatements: boolean) =>
+      JSON.stringify({
+        format: 'zloty-import',
+        version: 1,
+        currencies: [{ code: 'ILS', name: 'Шекель', decimals: 2 }],
+        accounts: ['Наличные ₪', 'Карта ₪'].map((name) => ({ name, currency: 'ILS', noStatements })),
+        categories: [{ name: 'Еда', side: 'expense' }],
+        receipts: [receipt('Наличные ₪', 'Лавка', 40), receipt('Карта ₪', 'Кафе', 75.5)],
+      })
+    const plan = planImport(trip(true), empty(), ctx)
+    expect(plan.issues).toEqual([])
+    expect(plan.writes.accounts?.map((each) => each.cash)).toEqual([true, true])
+    expect(plan.writes.entries?.map((each) => [each.accountId, each.money])).toEqual([
+      [plan.writes.accounts?.[0]?.id, { amount: 4000, currency: 'ILS' }],
+      [plan.writes.accounts?.[1]?.id, { amount: 7550, currency: 'ILS' }],
+    ])
+    expect(plan.writes.receipts?.map((each) => each.entryId)).toEqual(plan.writes.entries?.map((each) => each.id))
+
+    // Без признака — как было: чеки ждут выписку.
+    expect(planImport(trip(false), empty(), ctx).writes.entries ?? []).toEqual([])
+  })
 })
 
 describe('привязка чеков к операциям (Р-63, п. 6)', () => {

@@ -13,6 +13,8 @@ import {
   OVER_USUAL_MIN,
   perMonth,
   provisional,
+  RATE_DATES_MAX,
+  ratesToAsk,
   savingsRate,
   SAVINGS_TIMES_LIMIT,
   toDate,
@@ -43,6 +45,41 @@ function entry(fields: Partial<Entry> & { kind: Entry['kind']; amount: number })
 function data(entries: Entry[], rates: Rate[] = []): MonthData {
   return { entries, currencies: [RUB, USD], rates, base: 'RUB' }
 }
+
+describe('каких курсов спросить (Р-73)', () => {
+  const lacks = (currency: string, date: string) => ({ currency, date, count: 1 })
+  /** `n` дней подряд с первого августа. */
+  const daysFrom = (n: number) =>
+    Array.from({ length: n }, (_, at) => new Date(Date.UTC(2026, 7, 1 + at)).toISOString().slice(0, 10))
+
+  it('даты и валюты — без повторов и по порядку', () => {
+    const list = [lacks('ILS', '2026-09-22'), lacks('USD', '2026-09-10'), lacks('ILS', '2026-09-22'), lacks('ILS', '2026-09-10')]
+    expect(ratesToAsk(list, 'RUB')).toEqual({ dates: ['2026-09-10', '2026-09-22'], left: 0, codes: ['ILS', 'USD'] })
+  })
+
+  it('базовая валюта и запись без даты не попадают', () => {
+    expect(ratesToAsk([lacks('RUB', '2026-09-22'), lacks('ILS', '')], 'RUB')).toEqual({ dates: [], left: 0, codes: [] })
+  })
+
+  it('ровно предел — все; больше — последние, остаток назван', () => {
+    expect(RATE_DATES_MAX).toBe(31)
+    const full = daysFrom(31)
+    expect(ratesToAsk(full.map((date) => lacks('ILS', date)), 'RUB')).toEqual({ dates: full, left: 0, codes: ['ILS'] })
+
+    const more = daysFrom(33)
+    const asked = ratesToAsk([lacks('USD', more[0] ?? ''), ...more.map((date) => lacks('ILS', date))], 'RUB')
+    expect(asked.dates).toEqual(more.slice(2))
+    expect(asked.left).toBe(2)
+    // Валюта, которой не хватило только в отложенных днях, ждёт вместе с ними.
+    expect(asked.codes).toEqual(['ILS'])
+  })
+
+  it('берутся прямо из отчёта: трата в чужой валюте без курса', () => {
+    const spend = entry({ kind: 'expense', amount: 2500, date: '2026-09-22' })
+    const report = monthReport(data([{ ...spend, money: { amount: 2500, currency: 'USD' } }]), '2026-09')
+    expect(ratesToAsk(report.expense.missing, 'RUB')).toEqual({ dates: ['2026-09-22'], left: 0, codes: ['USD'] })
+  })
+})
 
 describe('отчёт месяца', () => {
   const list = [

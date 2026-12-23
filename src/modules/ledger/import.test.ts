@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Account, Category, Currency, Entry } from '../../app/model.ts'
 import type { ImportContext } from '../../shared/core/importing.ts'
 import {
+  accountsImportSpec,
   applyChecks,
   checksImportSpec,
   entriesImportSpec,
@@ -103,6 +104,37 @@ describe('счёт истории (Р-12, п. 6)', () => {
   it('обычный счёт пометки не получает', () => {
     const plan = importAccounts([{ name: 'Зелёный банк', currency: 'RUB' }], base(), context())
     expect('ledgerOnly' in (plan.writes.accounts?.[0] ?? {})).toBe(false)
+  })
+})
+
+describe('«Выписок не будет» из файла (Р-73)', () => {
+  const card = { name: 'Карта в поездке', currency: 'RUB', noStatements: true }
+
+  it('новый счёт заводится с пометкой, без признака — без неё', () => {
+    const plan = importAccounts([card, { name: 'Зелёный банк', currency: 'RUB' }], base(), context())
+    expect(plan.writes.accounts?.map((each) => each.cash)).toEqual([true, undefined])
+    expect('cash' in (plan.writes.accounts?.[1] ?? {})).toBe(false)
+  })
+
+  it('признак — только true: слово вместо него пометкой не становится', () => {
+    const plan = importAccounts([{ ...card, noStatements: 'да' }], base(), context())
+    expect('cash' in (plan.writes.accounts?.[0] ?? {})).toBe(false)
+  })
+
+  it('у счёта истории признак не берётся', () => {
+    const plan = importAccounts([{ ...card, ledgerOnly: true }], base(), context())
+    expect(plan.writes.accounts?.[0]?.ledgerOnly).toBe(true)
+    expect('cash' in (plan.writes.accounts?.[0] ?? {})).toBe(false)
+  })
+
+  it('заведённый счёт файл не меняет', () => {
+    const plan = importAccounts([{ ...card, name: 'Синий банк' }], base(), context())
+    expect(plan.writes.accounts).toEqual([])
+    expect(plan.skipped).toBe(1)
+  })
+
+  it('поле есть в тексте для ИИ', () => {
+    expect(accountsImportSpec.fields.some((each) => each.startsWith('"noStatements"') && each.includes('Не уверен — не пиши'))).toBe(true)
   })
 })
 

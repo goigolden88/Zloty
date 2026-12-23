@@ -14,10 +14,11 @@
  * — **один кандидат** — чек привязывается; **несколько** — не привязывается,
  *   выбирает человек «Привязать к…» (Р-19: про деньги приложение
  *   не угадывает);
- * — **ни одного** — у счёта с галочкой «Наличные» операция создаётся сразу,
- *   `makeEntry` учёта и по его правилам; у любого другого счёта чек ждёт
- *   выписку. Признак — только `cash`, `loadedThrough` не читается: новая
- *   карта без выписок иначе задвоилась бы первой выпиской.
+ * — **ни одного** — у счёта с пометкой «Выписок не будет» (Р-73) операция
+ *   создаётся сразу, `makeEntry` учёта и по его правилам; у любого другого
+ *   счёта чек ждёт выписку. Признак — только `cash`, `loadedThrough`
+ *   не читается: новая карта без выписок иначе задвоилась бы первой выпиской.
+ *   Пометку включили, а чеки уже ждут, — `waitingToWrite`, по кнопке.
  *
  * **Чек, за который платил другой** (Р-71), операции не ждёт и не ищет: своей
  * операции по нему не будет, а чужая покупка на ту же сумму ему не пара. Кто
@@ -107,6 +108,17 @@ export function receiptTitle(receipt: Pick<Receipt, 'shop' | 'date'>): string {
 
 // ─── Операция из чека ──────────────────────────────────────────────────────
 
+/** Чем кончается заметка операции, которую создал чек. */
+const BY_RECEIPT = ' · по чеку'
+
+/**
+ * Создал ли операцию чек, а не рука (Р-73). По заметке, а не по `entryId`
+ * чеков: к внесённой руками чек привязывается тоже, и руки это не отменяет.
+ */
+export function madeByReceipt(entry: Entry): boolean {
+  return entry.note?.endsWith(BY_RECEIPT) === true
+}
+
 /**
  * Операция по чеку: расход, сумма, дата и время чека, его категория учёта,
  * заметка — магазин и «по чеку». Собирается `makeEntry` учёта и по его
@@ -132,7 +144,7 @@ export function entryFromReceipt(
     accountId: account.id,
     amount: majorText(receipt.total.amount, currency.decimals),
     date: receipt.date,
-    note: `${receipt.shop} · по чеку`,
+    note: `${receipt.shop}${BY_RECEIPT}`,
   }
   if (receipt.time) draft.time = receipt.time
   if (receipt.categoryId) draft.categoryId = receipt.categoryId
@@ -323,6 +335,55 @@ export function createToWrite(
   const made= entryFromReceipt(fresh, data, id, now)
   if ('problem' in made) return { problem: made.problem }
   return { receipt: { ...fresh, entryId: made.entry.id, updatedAt: now }, entry: made.entry }
+}
+
+/** Пачка ждущих чеков счёта: что записать и кто пропущен — с причиной. */
+export type WaitingToWrite = {
+  receipts: Receipt[]
+  entries: Entry[]
+  skipped: { title: string; reason: string }[]
+}
+
+/**
+ * Что записать по «Создать N операций» — чекам, ждавшим до пометки
+ * «Выписок не будет» (Р-73). `ids` — чеки, которые человеку предложены;
+ * сами чеки и операции — свежим чтением базы, операции с надгробиями (Р-60).
+ *
+ * Правила те же, что у загрузки: подходящая операция уже есть — чек её
+ * не дублирует и не привязывается сам, её выбирает человек на «Месяце».
+ * Такой чек и тот, по которому операцию не собрать, пропущены и названы.
+ * Созданная операция занята своим чеком: два одинаковых чека — две операции.
+ */
+export function waitingToWrite(
+  ids: readonly string[],
+  receipts: readonly Receipt[],
+  data: EntryData,
+  others: ReadonlySet<string>,
+  newId: () => string,
+  now: string,
+): WaitingToWrite {
+  const out: WaitingToWrite = { receipts: [], entries: [], skipped: [] }
+  const taken = takenEntries(withoutGoneEntries(receipts, data.entries))
+
+  for (const id of ids) {
+    const fresh = receipts.find((each) => each.id === id)
+    // Чек удалили, пока предложение висело: называть нечего и нечем.
+    if (!fresh || fresh.deleted) continue
+    const skip = (reason: string) => out.skipped.push({ title: receiptTitle(fresh), reason })
+
+    const waits = !withoutGoneEntry(fresh, data.entries).entryId && !others.has(id)
+    if (waits && receiptCandidates(fresh, data.entries, taken).length > 0) {
+      skip('в «Операциях» уже есть подходящая — привяжите чек на «Месяце»')
+      continue
+    }
+    const made = createToWrite(fresh, { ...data, entries: [...data.entries, ...out.entries] }, newId(), others, now)
+    if ('problem' in made) skip(made.problem)
+    else if (made.entry) {
+      out.entries.push(made.entry)
+      out.receipts.push(made.receipt)
+    }
+  }
+  return out
 }
 
 /** Что записать по «Отвязать»: чек снова без операции, операция не трогается. */

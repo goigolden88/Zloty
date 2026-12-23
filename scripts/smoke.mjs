@@ -140,6 +140,7 @@ const waiting = new Map()
  * Подменённый ответ публичного источника курсов (Р-38): прогон не ходит во
  * внешнюю сеть, но путь «ответ → сводка → запись» проверяет целиком.
  * Перехват включается шагом сценария, `Fetch.enable` — только на его адреса.
+ * Строка — один ответ на всё; функция — ответ по адресу, где стоит дата.
  */
 let ratesReply = null
 
@@ -171,7 +172,7 @@ function connect(url) {
             { name: 'Content-Type', value: 'application/json' },
             { name: 'Access-Control-Allow-Origin', value: '*' },
           ],
-          body: Buffer.from(ratesReply).toString('base64'),
+          body: Buffer.from(typeof ratesReply === 'function' ? ratesReply(request.url) : ratesReply).toString('base64'),
         })
       } else {
         void send('Fetch.continueRequest', { requestId })
@@ -1308,7 +1309,7 @@ async function scenario(profile) {
   const cashForm = await run(`
     (() => {
       const form = document.querySelector('.form');
-      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Наличные');
+      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Выписок не будет');
       return {
         name: form?.querySelector('input')?.value ?? null,
         pause: [...document.querySelectorAll('label')].some((el) => el.textContent.includes('Банк недоступен')),
@@ -1321,11 +1322,11 @@ async function scenario(profile) {
     cashForm?.name === 'Наличные' && cashForm.pause === false,
     JSON.stringify(cashForm),
   )
-  // Галочка «Наличные» (Р-63): ставит человек, форма её помнит, список называет.
-  check('в форме счёта есть флажок «Наличные», пока не отмечен', cashForm?.cash === false, JSON.stringify(cashForm))
+  // «Выписок не будет» (Р-73): форма пометку помнит, список называет.
+  check('в форме счёта есть флажок «Выписок не будет», пока не отмечен', cashForm?.cash === false, JSON.stringify(cashForm))
   await act(`
     const form = document.querySelector('.form');
-    [...form.querySelectorAll('label')].find((el) => el.textContent.trim() === 'Наличные').querySelector('input').click();
+    [...form.querySelectorAll('label')].find((el) => el.textContent.trim() === 'Выписок не будет').querySelector('input').click();
   `)
   await sleep(300)
   await act(`
@@ -1334,7 +1335,13 @@ async function scenario(profile) {
   `)
   await sleep(700)
   const cashBooks = await screen()
-  check('в списке счетов — « · наличные»', has(cashBooks, '· наличные'), line(cashBooks, '· наличные'))
+  check('в списке счетов — « · без выписок»', has(cashBooks, '· без выписок'), line(cashBooks, '· без выписок'))
+  // Чек без категории уже ждёт на этом счёте: операцию по нему не собрать — назван с причиной.
+  check(
+    'чек, по которому операцию не создать, назван после сохранения пометки',
+    has(cashBooks, 'ждёт операции 1 чек — создать сразу нельзя') && has(cashBooks, 'не выбрана категория'),
+    line(cashBooks, 'ждёт операции'),
+  )
   await act(`
     const row = byText('b', 'Наличные')?.closest('li');
     if (row) [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click();
@@ -1343,11 +1350,11 @@ async function scenario(profile) {
   const cashAgain = await run(`
     (() => {
       const form = document.querySelector('.form');
-      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Наличные');
+      const cash = [...(form?.querySelectorAll('label') ?? [])].find((el) => el.textContent.trim() === 'Выписок не будет');
       return cash ? cash.querySelector('input').checked : null;
     })()
   `)
-  check('после повторного открытия флажок «Наличные» отмечен', cashAgain === true, JSON.stringify(cashAgain))
+  check('после повторного открытия флажок «Выписок не будет» отмечен', cashAgain === true, JSON.stringify(cashAgain))
   await act(`byText('button', 'Отмена').click();`)
   await sleep(300)
 
@@ -2861,6 +2868,8 @@ async function scenario(profile) {
 
   await splitScenario()
 
+  await tripScenario()
+
   await demoScenario()
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
@@ -2883,11 +2892,11 @@ async function scenario(profile) {
 }
 
 /**
- * Чек находит свою операцию (Р-63, п. 6–7). После галочки «Наличные» и после
+ * Чек находит свою операцию (Р-63, п. 6–7). После пометки «Выписок не будет» и после
  * счётчика чеков в «О приложении»: чеки здесь добавляются, а операция
  * за наличные меняет суммы месяца — числа сценария выше уже проверены.
  *
- * Чек первой части сценария — без категории, на «Наличные» до галочки —
+ * Чек первой части сценария — без категории, на «Наличные» до пометки —
  * ждёт в «Чеках без операции»; на нём проверяется «Удалить чек». Дальше:
  * чек за наличные — сразу операция, «Чек» раскрывает строки; чек по карте —
  * «Чеки без операции 1»; выписка через день — «Изменится: 1 чек», блок
@@ -3817,6 +3826,178 @@ async function demoScenario() {
     `${asked}; базы: ${bases}`,
   )
   await send('Network.disable')
+}
+
+/**
+ * Поездка (Р-73) — на своей базе: в демо импорта нет (Я-44 «FamilyCore»).
+ * Валюта, счета без выписок и два чека одним файлом — две операции, ждать
+ * нечему; наличные руками за прошлый день — форма помнит счёт; курсов нет —
+ * «Подтянуть курсы» на «Месяце» спрашивает ровно дни трат, и траты входят
+ * в итог. Потом карта, про которую не сказали: чек ждёт, пометка ставится
+ * руками, операция — кнопкой. Один чек уже ждал до поездки (`splitScenario`)
+ * — число ждущих считается от него.
+ */
+async function tripScenario() {
+  const flat = (text) => text.replace(/ /g, ' ')
+  const receipt = (account, date, shop, total) => ({
+    shop, date, time: '12:00', account, total, category: 'Транспорт', lines: [{ text: 'ХУМУС', sum: total, goods: 'Прочее' }],
+  })
+  const importFile = async (sections) => {
+    const file = JSON.stringify({ format: 'zloty-import', version: 1, ...sections })
+    await go('/import')
+    await act(`set(document.querySelector('.import__text'), ${JSON.stringify(file)});`)
+    await sleep(300)
+    await act(`byText('button', 'Разобрать').click();`)
+    await sleep(700)
+    const plan = await screen()
+    await act(`startsWith('button', 'Загрузить ').click();`)
+    await sleep(900)
+    return plan
+  }
+  const month = async () => {
+    await go('/')
+    await sleep(500)
+    return flat(await screen())
+  }
+  /** Основание расхода: по скольким операциям он посчитан. */
+  const counted = (text) => Number(/расход — по (\d+)/.exec(text)?.[1] ?? NaN)
+
+  /** Сколько чеков ждёт операцию; блока нет — ноль. */
+  const waitingIn = (text) => Number(/Чеки без операции\s*·?\s*(\d+)/i.exec(text)?.[1] ?? 0)
+
+  const start = await month()
+  const before = counted(start)
+  const waited = waitingIn(start)
+  const plan = await importFile({
+    currencies: [{ code: 'ILS', name: 'Шекель', decimals: 2 }],
+    accounts: [
+      { name: 'Наличные ₪', currency: 'ILS', noStatements: true },
+      { name: 'Карта ₪', currency: 'ILS', noStatements: true },
+    ],
+    receipts: [
+      receipt('Наличные ₪', '2026-09-23', 'Лавка «Поездка»', 40),
+      receipt('Карта ₪', '2026-09-23', 'Кафе «Поездка»', 75.5),
+    ],
+  })
+  check('файл поездки: валюта, счета, чеки — и две операции сразу (Р-73)', /Добавится:[^\n]*2 чека, 2 записи/.test(plan), line(plan, 'Добавится:'))
+
+  await go('/entries')
+  const created = await screen()
+  check('обе операции — в «Операциях»', has(created, 'Лавка «Поездка» · по чеку') && has(created, 'Кафе «Поездка» · по чеку'), line(created, 'Поездка'))
+  const quiet = await month()
+  check(
+    'в «Чеках без операции» чеков поездки нет',
+    waitingIn(quiet) === waited && !has(quiet, 'Лавка «Поездка»') && !has(quiet, 'Кафе «Поездка»'),
+    `ждали до файла ${waited}, после ${waitingIn(quiet)}`,
+  )
+
+  // Мелочь руками: операции из чеков счёт формы не меняют, своя — меняет.
+  const accountOf = `(() => {
+    const field = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith('Счёт'));
+    const select = field?.querySelector('select');
+    return select ? select.options[select.selectedIndex].textContent.trim() : '';
+  })()`
+  await go('/entries')
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(400)
+  const first = await run(accountOf)
+  check('операции из чеков счёт формы не меняют', first !== '' && !first.includes('₪'), first)
+  await act(`
+    const pick = (label, start) => {
+      const select = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith(label)).querySelector('select');
+      set(select, [...select.options].find((el) => el.textContent.trim().startsWith(start)).value);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    pick('Счёт', 'Наличные ₪');
+    pick('Категория', 'Транспорт');
+    set(document.querySelector('.form input[placeholder="1234,56"]'), '25');
+    set(document.querySelector('.form input[type="date"]'), '2026-09-22');
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Записать').click();`)
+  await sleep(900)
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(400)
+  const again = await run(accountOf)
+  check('форма открылась снова на том же счёте', again === 'Наличные ₪ · ILS', again)
+
+  const lacking = await month()
+  check(
+    'траты в шекелях не вошли — названы дни, под ними «Подтянуть курсы», одна на экран',
+    has(lacking, 'нет курса') &&
+      has(lacking, 'ILS на 22.09.2026') &&
+      has(lacking, 'ILS на 23.09.2026') &&
+      counted(lacking) === before &&
+      (await run(`[...document.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Подтянуть курсы').length`)) === 1,
+    line(lacking, 'нет курса'),
+  )
+
+  /** Высота кнопок с такими подписями: касание — от 44 px. */
+  const tall = (labels) =>
+    run(`${JSON.stringify(labels)}.every((label) => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === label)?.getBoundingClientRect().height >= 44)`)
+  check('«Подтянуть курсы» — под палец', (await tall(['Подтянуть курсы'])) === true)
+
+  // Источник молчит: те же слова, что на «Капитале», и ссылка туда.
+  await offline(true)
+  await act(`byText('button', 'Подтянуть курсы').click();`)
+  await waitFor(`document.body.innerText.includes('Добавлять нечего')`, 30_000)
+  const silent = await screen()
+  await offline(false)
+  check(
+    'сети нет — «источник не ответил», «внесите руками» ведёт на «Капитал»',
+    has(silent, '2026-09-22: источник не ответил') && (await run(`[...document.querySelectorAll('a[href$="#/capital"]')].some((el) => el.textContent.trim() === 'внесите руками')`)),
+    line(silent, 'не ответил'),
+  )
+
+  // Источник ответил: числа выдуманы, дата — из адреса, 1 ₪ = 25 ₽.
+  const askedDates = []
+  ratesReply = (url) => {
+    const date = /currency-api@([^/]+)\//.exec(url)?.[1] ?? ''
+    askedDates.push(date)
+    return JSON.stringify({ date, rub: { ils: 0.04, usd: 0.0125 } })
+  }
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*currency-api*' }] })
+  await act(`byText('button', 'Подтянуть курсы').click();`)
+  await waitFor(`document.body.innerText.includes('Добавится: 2')`, 15_000)
+  const fetched = flat(await screen())
+  await send('Fetch.disable')
+  ratesReply = null
+  check('спрошены ровно дни трат, без повторов и без сегодня', askedDates.join(' ') === '2026-09-22 2026-09-23', askedDates.join(' '))
+  check('до записи — ответ источника и сводка, трат в итоге ещё нет', has(fetched, '22.09.2026: 25 RUB за ILS') && has(fetched, 'Добавится: 2 курса') && counted(fetched) === before, line(fetched, 'Добавится'))
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  const done = flat(await screen())
+  check(
+    'после записи строки «нет курса» нет, три траты вошли в расход',
+    !has(done, 'нет курса') && counted(done) === before + 3 && has(done, 'Записано курсов: 2 — на 22.09.2026, 23.09.2026'),
+    `${line(done, 'Записано курсов')}; было ${before}, стало ${counted(done)}`,
+  )
+
+  // Про карту не сказали, что выписок не будет: чек ждёт, пока пометку не поставят.
+  await importFile({
+    accounts: [{ name: 'Вторая карта ₪', currency: 'ILS' }],
+    receipts: [receipt('Вторая карта ₪', '2026-09-24', 'Рынок «Поездка»', 30)],
+  })
+  check('без пометки чек ждёт', waitingIn(await month()) === waited + 1)
+  await go('/books')
+  await act(`if (!byText('b', 'Вторая карта ₪')) startsWith('.fold__btn', 'Счета').click();`)
+  await sleep(400)
+  await act(`[...byText('b', 'Вторая карта ₪').closest('li').querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click();`)
+  await sleep(400)
+  await act(`byText('label', 'Выписок не будет').querySelector('input').click();`)
+  await sleep(300)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(900)
+  const offer = flat(await screen())
+  check('пометку поставили — «ждёт операции 1 чек — создать сразу?»', has(offer, 'По этому счёту ждёт операции 1 чек — создать сразу?') && has(offer, 'Не сейчас'), line(offer, 'ждёт операции'))
+  check('кнопки предложения — под палец', (await tall(['Создать 1 операцию', 'Не сейчас'])) === true)
+  // Два тапа подряд — раньше перерисовки: вторая операция не заводится.
+  await act(`const button = byText('button', 'Создать 1 операцию'); button.click(); button.click();`)
+  await sleep(1200)
+  const made = flat(await screen())
+  check('операция создана одна и названа', has(made, 'Создано операций: 1'), line(made, 'Создано операций'))
+  const after = await month()
+  check('чек больше не ждёт, расход вырос на одну операцию', waitingIn(after) === waited && counted(after) === before + 4, `${counted(after)}`)
 }
 
 // ─── Прогон ────────────────────────────────────────────────────────────────
