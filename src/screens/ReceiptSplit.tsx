@@ -122,14 +122,15 @@ export function ReceiptSplit({
   }
 
   const code = split.room.currency
-  // Операция есть — доля в расходе считается по ней, кто бы ни стоял плательщиком (Р-69).
+  // Операция есть — доля в расходе считается по ней, кто бы ни стоял плательщиком (Р-69);
+  // нет и платил другой — доля входит в расход сама, в день траты (Р-74).
   const noEntry = split.paidByOther && !receipt.entryId
   return (
     <div className="split">
       <p>
         {split.mine === null
           ? `Разделён: ${show(split.spend.amount, code)}, своя доля не посчитана — нет пометки «это я»`
-          : `Моя доля ${show(split.mine, code)} из ${show(split.spend.amount, code)}${noEntry ? ' — в расход месяца не входит' : ''}`}
+          : `Моя доля ${show(split.mine, code)} из ${show(split.spend.amount, code)}${noEntry && split.mine > 0 ? ' — входит в расход месяца' : ''}`}
         {' · '}комната <Link to={`/debts/${split.room.id}`}>«{split.room.name}»</Link>
       </p>
       {noEntry && (
@@ -344,8 +345,8 @@ function SplitForm({
             <p className="basis">У чека есть операция — значит, платили вы. Платил другой — сначала отвяжите операцию.</p>
           ) : byOther ? (
             <p className="basis">
-              Операции по этому чеку не будет, и ваша доля в расход месяца не входит. Чек останется у траты
-              в комнате — кнопкой «Чек».
+              Операции по этому чеку не будет, а ваша доля войдёт в расход месяца сама — в день траты. Чек останется
+              у траты в комнате — кнопкой «Чек».
             </p>
           ) : (
             was?.paidByOther && (

@@ -14,7 +14,8 @@
  *   округление одно — в конце; копейки остатка — плательщику (Р-32), если он
  *   сам что-то взял (Р-71).
  * — **Кто платил — плательщик траты** (Р-71), второго признака у чека нет.
- *   Платил другой — операции по чеку не будет: он её не ждёт и не ищет.
+ *   Платил другой — операции по чеку не будет: он её не ждёт и не ищет,
+ *   а своя доля идёт в расход сама (`friend-shares.ts`, Р-74).
  * — **Есть ли у чека операция** — по чеку, прошедшему `withoutGoneEntry`
  *   (`receipt-links.ts`): удалённая — всё равно что никакой. Функции ниже
  *   получают такой чек готовым, запись (`splitToWrite`) проверяет сама.
@@ -318,9 +319,7 @@ function ownPart(receipt: Receipt, personIds: readonly string[], selfId: string,
  * долгов не знает и получает их готовыми. Пометки «это я» нет — чья доля своя,
  * неизвестно: чеки считаются целиком, как и расход (Р-31).
  *
- * Чек, за который платил другой, — пустой список (Р-71): «Корзина» объясняет
- * расход, а в расход он не входит. Есть у такого чека операция — плательщика
- * поменяли мимо приложения, — и доля в расходе есть, значит, и здесь.
+ * Кто платил, не важно: чек друга — той же долей, она в расходе (Р-74).
  */
 export function ownLines(receipts: readonly Receipt[], debts: SplitDebts): OwnLines {
   const out = new Map<string, readonly NetLine[]>()
@@ -330,10 +329,6 @@ export function ownLines(receipts: readonly Receipt[], debts: SplitDebts): OwnLi
   for (const receipt of live(receipts)) {
     const split = spends.has(receipt.id) ? splitOf(receipt, debts) : null
     if (!split) continue
-    if (split.paidByOther && !receipt.entryId) {
-      out.set(receipt.id, [])
-      continue
-    }
     const personIds = split.spend.split.map((part) => part.personId)
     out.set(receipt.id, ownPart(receipt, personIds, me.id, split.mine ?? 0))
   }

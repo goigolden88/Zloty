@@ -3560,8 +3560,9 @@ async function splitScenario() {
 
 /**
  * Чек, за который платил друг (Р-71). «Кто платил — Боря»: чека нет в «Чеках
- * без операции», расход месяца прежний; открывается он из комнаты, оттуда же
- * копируется текст друзьям. Плательщик обратно «я» — чек снова ждёт операцию.
+ * без операции», расход месяца вырос на мою долю (Р-74); открывается он из
+ * комнаты, оттуда же копируется текст друзьям. Плательщик обратно «я» — чек
+ * снова ждёт операцию, а расход прежний.
  * Замер формы и открытого чека — на 320 и 360 px.
  */
 async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCard, cardText, sideways }) {
@@ -3629,8 +3630,8 @@ async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCar
   await sleep(300)
   const form = await cardText(BAR)
   check(
-    '«Кто платил — Боря»: сказано, что операции не будет и доля в расход месяца не входит (Р-71)',
-    form.includes('Операции по этому чеку не будет, и ваша доля в расход месяца не входит'),
+    '«Кто платил — Боря»: сказано, что операции не будет, а доля войдёт в расход сама (Р-71, Р-74)',
+    form.includes('Операции по этому чеку не будет, а ваша доля войдёт в расход месяца сама — в день траты'),
     form.slice(0, 200),
   )
   const formBad = await fits('.split-form')
@@ -3640,7 +3641,9 @@ async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCar
   await month()
   const gone = flat(await screen())
   check('платил друг — чека нет в «Чеках без операции»', (await cardText(BAR)) === '' && /Чеки без операции/i.test(gone), line(gone, 'Чеки без операции').slice(0, 80))
-  check('расход месяца от чека друга не изменился', (await expense()) === before, `${before / 100} и ${(await expense()) / 100}`)
+  const withFriend = await expense()
+  check('платил друг — расход месяца вырос ровно на мою долю, 200,00 ₽ (Р-74)', withFriend - before === 20000, `${before / 100} → ${withFriend / 100}`)
+  check('в основании расхода трата друга названа отдельно от операций', /расход — по \d+ операци[а-я]+ и \d+ трат[а-я]+, за котор[а-я]+ платил другой/.test(gone), line(gone, 'платил другой').slice(0, 160))
 
   // Комната — та, куда легла трата: её адрес — по записям.
   const roomId = await run(`(async () => {
@@ -3661,8 +3664,8 @@ async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCar
   await sleep(500)
   const opened = await rowText()
   check(
-    'в комнате у траты — «Чек»: строки, «в расход месяца не входит», правка и снятие деления',
-    ['Стейк', 'Начос', 'Моя доля 200,00 ₽ из 900,00 ₽ — в расход месяца не входит', 'Изменить деление', 'Снять деление', 'Скопировать друзьям'].every((each) => opened.includes(each)) &&
+    'в комнате у траты — «Чек»: строки, «входит в расход месяца», правка и снятие деления',
+    ['Стейк', 'Начос', 'Моя доля 200,00 ₽ из 900,00 ₽ — входит в расход месяца', 'Изменить деление', 'Снять деление', 'Скопировать друзьям'].every((each) => opened.includes(each)) &&
       !opened.includes('Отвязать'),
     opened.slice(0, 300),
   )
@@ -3698,6 +3701,7 @@ async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCar
   await month()
   const back = await cardText(BAR)
   check('и чек снова ждёт операцию: «Моя доля», «Создать операцию сейчас»', back.includes('Моя доля 200,00 ₽ из 900,00 ₽ · комната') && back.includes('Создать операцию сейчас'), back.slice(0, 200))
+  check('плательщик снова «я» — доля из расхода ушла: ждёт операцию', (await expense()) === before, `${before / 100} и ${(await expense()) / 100}`)
 }
 
 /**

@@ -55,7 +55,8 @@ const BASKET = `[...document.querySelectorAll('.fold__btn')].find((el) => el.tex
  * снимка вместо общих телефонных.
  */
 const SCREENS = [
-  { name: 'month', path: '/', title: 'Месяц' },
+  // В сентябре демо — трата, за которую платил другой (Р-74): видна в основании расхода.
+  { name: 'month', path: '/', title: 'Месяц', widths: [320, 360, 390] },
   // «Корзина» прошлого месяца: среди чеков — разделённый (Р-70). Снимок — только блок, замер — весь экран.
   { name: 'basket', path: '/', title: 'Месяц', prepare: openBasket, crop: BASKET },
   { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt, widths: [320, 360, 390] },
@@ -86,8 +87,8 @@ const SCREENS = [
   { name: 'waitingoffer', path: '/books', title: 'Счета и категории', prepare: openWaitingOffer, crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
   // Чек, за который платил друг (Р-71): форма с «Кто платил» и чек у траты в комнате. Меняют
   // демо-записи — `writes`: снимаются последними, чтобы остальные экраны остались прежними.
-  { name: 'friendform', path: '/entries', title: 'Операции', prepare: openFriendForm, crop: `document.querySelector('.split-form')`, writes: true },
-  { name: 'friendcheck', path: '/entries', title: 'Операции', prepare: openFriendCheck, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.startsWith('ИП Лютикова'))`, writes: true },
+  { name: 'friendform', path: '/entries', title: 'Операции', prepare: openFriendForm, crop: `document.querySelector('.split-form')`, writes: true, widths: [320, 390] },
+  { name: 'friendcheck', path: '/entries', title: 'Операции', prepare: openFriendCheck, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.startsWith('ИП Лютикова'))`, writes: true, widths: [320, 390] },
   // Итоги за период: в форме — итог дохода с архивного счёта, в списке у второго — первое нажатие «Удалить».
   { name: 'entriestotal', path: '/entries', title: 'Операции', prepare: openTotal, writes: true, widths: [320, 390] },
   // Траты в валюте без курса (Р-73): «Подтянуть курсы» под «В итог не вошло». Снимок — блок «Из чего это вышло».

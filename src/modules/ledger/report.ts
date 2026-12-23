@@ -25,6 +25,7 @@ import { formatDate, formatMonth, plural } from '../../shared/core/dates.ts'
 import { findCurrency, formatMoney } from '../money/money.ts'
 import type { Recorded } from './entries.ts'
 import {
+  basisWords,
   provisional,
   type CategoryGrowth,
   type Growth,
@@ -193,7 +194,7 @@ function totals(input: ReportInput, show: Show): string[] {
       : `- Доход: ${show(report.income.amount)} по ${report.income.entries} ${ops(report.income.entries)}`,
   )
   out.push(
-    `- Расход: ${show(report.expense.amount)} по ${report.expense.entries} ${ops(report.expense.entries)}` +
+    `- Расход: ${show(report.expense.amount)} по ${basisWords(report.expense)}` +
       ` — обычный ${show(report.usualExpense.amount)}, особый ${show(report.specialExpense.amount)}`,
   )
 
@@ -226,6 +227,14 @@ function totals(input: ReportInput, show: Show): string[] {
     out.push(
       `- За компанию в расход не вошло: ${show(debts.cut.amount)} по ${debts.cut.entries}` +
         ` ${ops(debts.cut.entries)} — это чужие доли, их вернут`,
+    )
+  }
+  // И обратное: расход больше списаний по банку (Р-74).
+  const friends = report.expense.friends
+  if (friends) {
+    out.push(
+      `- За вас платили другие: ${show(friends.amount)} по ${friends.count}` +
+        ` ${plural(friends.count, ['трате', 'тратам', 'тратам'])} — в расходе, долг за них в «Долгах»`,
     )
   }
   if (debts) {
