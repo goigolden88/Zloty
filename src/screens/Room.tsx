@@ -46,9 +46,10 @@ import { findCurrency, formatMoney, parseAmount, toMajor } from '../modules/mone
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { friendSum } from '../summary/friend-shares.ts'
 import { withoutGoneEntry } from '../summary/receipt-links.ts'
 import { paidByOthers, payerProblem } from '../summary/receipt-split.ts'
-import { receiptEntries, roomLinks } from '../summary/room-links.ts'
+import { isHeld, receiptEntries, roomLinks } from '../summary/room-links.ts'
 import { CopyText } from './CopyText.tsx'
 import { roomById } from './Debts.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
@@ -142,7 +143,7 @@ export function Room() {
         }
       />
 
-      {room.closed && <RemoveRoom room={room} data={debts.data} />}
+      {room.closed && <RemoveRoom room={room} data={debts.data} money={money} />}
     </section>
   )
 }
@@ -153,11 +154,12 @@ export function Room() {
  * Удалить можно только закрытую комнату и только без связей с учётом (Р-57):
  * иначе тихо поменялись бы итоги прошлых месяцев — доля операции стала бы
  * «связь никуда не ведёт». Связь считается любая — и ручная, и от разделённого
- * чека (Р-69). Операции читаются лишь здесь, у закрытой комнаты, при
- * удалении траты или события (`SureDelete`) и у открытого чека
- * (`SpendReceipt`): остальному экрану они не нужны.
+ * чека (Р-69). Держит комнату и своя доля в трате, за которую платил другой:
+ * она в расходе без операции (Р-75). Операции читаются лишь здесь,
+ * у закрытой комнаты, при удалении траты или события (`SureDelete`) и
+ * у открытого чека (`SpendReceipt`): остальному экрану они не нужны.
  */
-function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
+function RemoveRoom({ room, data, money }: { room: RoomRecord; data: DebtsData; money: (amount: number) => string }) {
   const entries = useEntries()
   const receipts = useReceipts()
   const navigate = useNavigate()
@@ -167,7 +169,6 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
     entries.status === 'ready' && receipts.status === 'ready'
       ? roomLinks(room.id, entries.all, data, receipts.all)
       : null
-  const links = held?.all ?? null
   const removal = roomRemoval(room, data)
   const events = removal.events.length
   const spends = removal.spends.length
@@ -191,21 +192,30 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
 
       {!asked && (
         <div className="row">
-          <button type="button" className="btn" disabled={links === null} onClick={() => setAsked(true)}>
+          <button type="button" className="btn" disabled={held === null} onClick={() => setAsked(true)}>
             Удалить комнату
           </button>
         </div>
       )}
 
-      {asked && held !== null && held.all > 0 && (
+      {asked && held !== null && isHeld(held) && (
         <>
-          <p className="error">
-            Связана с {held.all} {plural(held.all, ['операцией', 'операциями', 'операциями'])} учёта — удалить нельзя:
-            их доля перестанет считаться.{held.byReceipt < held.all && ' Сначала снимите связь в операциях.'}
-          </p>
+          {held.all > 0 && (
+            <p className="error">
+              Связана с {held.all} {plural(held.all, ['операцией', 'операциями', 'операциями'])} учёта — удалить нельзя:
+              их доля перестанет считаться.{held.byReceipt < held.all && ' Сначала снимите связь в операциях.'}
+            </p>
+          )}
           {held.byReceipt > 0 && (
             <p className="error">
               По разделённым чекам — {held.byReceipt}: откройте комнату снова и нажмите у чека «Снять деление».
+            </p>
+          )}
+          {held.friends && (
+            <p className="error">
+              Ваша доля в {held.friends.count} {plural(held.friends.count, ['трате', 'тратах', 'тратах'])} этой комнаты —
+              в расходе месяцев, на {money(held.friends.amount)}. Удалите комнату — расход прошлых месяцев уменьшится,
+              поэтому удалить нельзя.
             </p>
           )}
           <div className="row">
@@ -216,7 +226,7 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
         </>
       )}
 
-      {asked && links === 0 && (
+      {asked && held !== null && !isHeld(held) && (
         <>
           <p className="error">
             Удалить комнату «{room.name}», {events} {plural(events, ['событие', 'события', 'событий'])}, {spends}{' '}
@@ -316,18 +326,21 @@ function WhoOwes({
 /**
  * Второе нажатие удаления траты или события. Среди удаляемых трат есть трата
  * разделённого чека (Р-69) — сказано до записи, что расход месяца вырастет:
- * её операция снова войдёт в него целиком. Операции и чеки читаются, только
- * когда это окошко открыто; пока не прочитаны, удалить нельзя — предупреждение
- * не должно опоздать.
+ * её операция снова войдёт в него целиком. Есть трата, за которую платил
+ * другой, — сказано, сколько из расхода уйдёт (Р-75). Операции и чеки
+ * читаются, только когда это окошко открыто; пока не прочитаны, удалить
+ * нельзя — предупреждение не должно опоздать.
  */
 function SureDelete({
   spendIds,
   data,
+  money,
   onDelete,
   onCancel,
 }: {
   spendIds: readonly string[]
   data: DebtsData
+  money: (amount: number) => string
   onDelete: () => void
   onCancel: () => void
 }) {
@@ -335,9 +348,11 @@ function SureDelete({
   const receipts = useReceipts()
   const loading = entries.status === 'loading' || receipts.status === 'loading'
   const back = loading ? 0 : receiptEntries(spendIds, entries.all, data, receipts.all)
+  const own = loading ? null : friendSum(spendIds, entries.all, data, receipts.all)
 
   return (
     <>
+      {own && <p className="error">Ваша доля, {money(own.amount)}, уйдёт из расхода.</p>}
       {back > 0 && (
         <p className="error">
           {spendIds.length === 1 ? 'Это трата разделённого чека' : 'Среди трат есть траты разделённых чеков'}:{' '}
@@ -493,6 +508,7 @@ function EventCard({
           <SureDelete
             spendIds={spends.map((each) => each.id)}
             data={data}
+            money={money}
             onDelete={() => void db.put('roomEvents', removed(event))}
             onCancel={() => setSure(false)}
           />
@@ -641,6 +657,7 @@ function SpendLine({
           <SureDelete
             spendIds={[spend.id]}
             data={data}
+            money={money}
             onDelete={() => void db.put('roomSpends', removed(spend))}
             onCancel={() => setSure(false)}
           />

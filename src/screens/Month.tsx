@@ -2,21 +2,35 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CHANGES } from '../changes.ts'
 import { db } from '../app/core.ts'
-import type { Account, Category, Currency, Entry, GoodsCategory, Money, Receipt, SpecialPeriod } from '../app/model.ts'
+import type {
+  Account,
+  Category,
+  Currency,
+  Entry,
+  GoodsCategory,
+  Money,
+  Person,
+  Receipt,
+  SpecialPeriod,
+} from '../app/model.ts'
 import { SYNCED_STORES } from '../app/model.ts'
 import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
 import { monthRecorded, pausedIn, type Recorded } from '../modules/ledger/entries.ts'
 import { needed, rareIds, type Need } from '../modules/ledger/need.ts'
 import { dueThisMonth } from '../modules/ledger/recurring.ts'
 import { monthReportText } from '../modules/ledger/report.ts'
+import { nameOf } from '../modules/debts/records.ts'
 import { type DebtsData } from '../modules/debts/summary.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
 import { debtsForReport } from '../summary/debts-report.ts'
+import { entrySnippet } from '../summary/entry-merge.ts'
+import { hintsOfMonth, hintToWrite, transferHints, type TransferHint } from '../summary/friend-shares.ts'
 import { monthData } from '../summary/month-data.ts'
 import {
   createToWrite,
   entryChoices,
   linkToWrite,
+  OPERATION_FORMS,
   RECEIPT_DAYS,
   unlinkedReceipts,
   withoutGoneEntries,
@@ -346,6 +360,11 @@ function Report({
           {report.transfers > 0 &&
             `; переводов между своими счетами — ${report.transfers}, они не расход и не доход`}
         </p>
+        <TransferHints
+          list={hintsOfMonth(transferHints(data.entries, debts, receipts), month)}
+          people={debts.people}
+          show={own}
+        />
         <MissingNote list={[...report.income.missing, ...report.expense.missing]} />
         {/* Кнопка одна на экран: курсов не хватает и обычному месяцу с
             необходимым доходом ниже — они спрашиваются вместе. */}
@@ -698,6 +717,98 @@ function SpecialLine({
         </li>
       )}
     </>
+  )
+}
+
+/**
+ * Операции, похожие на перевод другу (Р-75): своя доля в тратах друга уже
+ * расход, и несвязанный перевод ему — тот же расход второй раз. Связывает
+ * человек, кнопкой; подошло несколько — выбирает в «Операциях» (Р-19).
+ */
+function TransferHints({
+  list,
+  people,
+  show,
+}: {
+  list: readonly TransferHint[]
+  people: readonly Person[]
+  show: (money: Money) => string
+}) {
+  if (list.length === 0) return null
+
+  return (
+    <ul className="plain">
+      {list.map((each) => (
+        <TransferHintLine key={each.transfer.id} hint={each} people={people} show={show} />
+      ))}
+    </ul>
+  )
+}
+
+function TransferHintLine({
+  hint,
+  people,
+  show,
+}: {
+  hint: TransferHint
+  people: readonly Person[]
+  show: (money: Money) => string
+}) {
+  const [message, setMessage] = useState('')
+  const { busy, once } = useOnce()
+  const { transfer, room, entries, transfers, only } = hint
+  const snippet = only ? entrySnippet(only) : ''
+
+  // Операция, долги и чеки — из базы, а не с экрана (Р-60): связать её могли
+  // и в «Операциях», и на другом устройстве.
+  async function link(entry: Entry) {
+    await once(async () => {
+      const [all, debts, roomTransfers, receipts] = await Promise.all([
+        db.getAll('entries'),
+        freshDebts(),
+        db.getAll('roomTransfers'),
+        db.getAll('receipts'),
+      ])
+      const fresh = { entries: all, debts: { ...debts, roomTransfers }, receipts }
+      const made = hintToWrite(entry.id, transfer.id, fresh, nowIso())
+      if ('problem' in made) return setMessage(`не связано: ${made.problem}`)
+      setMessage('')
+      await db.put('entries', made.entry)
+    }).catch((failure: unknown) => setMessage(notSaved(failure)))
+  }
+
+  return (
+    <li className="line">
+      <div className="line__main">
+        {only && (
+          <>
+            <b>Операция {formatDate(only.date ?? '')}</b>
+            {snippet && <span className="muted"> · {snippet}</span>}
+          </>
+        )}
+        {/* Имена — стрелкой, как в «Связать»: склонять их нечем. */}
+        <div className="basis">
+          Похоже на перевод {nameOf(people, transfer.fromId)} → {nameOf(people, transfer.toId)},{' '}
+          {show({ amount: transfer.amount, currency: room.currency })} за {formatDate(transfer.date)}, комната «
+          {room.name}»: пока операция не связана, расход посчитан дважды
+          {!only && (
+            <>
+              . Подходят{' '}
+              {entries.length > 1
+                ? `${entries.length} ${plural(entries.length, OPERATION_FORMS)}`
+                : `${transfers} ${plural(transfers, ['перевод', 'перевода', 'переводов'])}`}{' '}
+              — свяжите в <Link to="/entries">«Операциях»</Link>
+            </>
+          )}
+        </div>
+        {message && <p className="error">{message}</p>}
+      </div>
+      {only && (
+        <button type="button" className="btn" disabled={busy} onClick={() => void link(only)}>
+          Связать
+        </button>
+      )}
+    </li>
   )
 }
 

@@ -14,8 +14,9 @@ import { removed, setClosed } from '../modules/debts/records.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
 import { monthReport, monthSpecials, overUsual } from '../modules/ledger/month.ts'
 import { monthBasket } from '../modules/receipts/basket.ts'
-import { friendShares } from './friend-shares.ts'
+import { friendShares, friendSum, hintsOfMonth, hintToWrite, transferHints } from './friend-shares.ts'
 import { monthData } from './month-data.ts'
+import { RECEIPT_DAYS } from './receipt-links.ts'
 import { ownLines } from './receipt-split.ts'
 
 /** Люди, комнаты и суммы выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
@@ -168,6 +169,138 @@ describe('платил другой — своя доля в расходе в �
   it('в операции месяца доли не попадают: это расчёт, а не запись', () => {
     const entries = [sent()]
     expect(data(entries).entries).toBe(entries)
+  })
+})
+
+describe('операция, похожая на перевод другу (Р-75)', () => {
+  /** Подсказки одной строкой: перевод ← операции, и есть ли кнопка. */
+  const pairs = (entries: Entry[], base = debts(), receipts: Receipt[] = []) =>
+    transferHints(entries, base, receipts).map((each) => ({
+      transfer: each.transfer.id,
+      entries: each.entries.map((entry) => entry.id),
+      only: each.only?.id ?? null,
+    }))
+  const one = [{ transfer: transfer.id, entries: ['e-sent'], only: 'e-sent' }]
+
+  it('та же сумма, валюта и день с допуском — пара найдена', () => {
+    expect(pairs([sent()])).toEqual(one)
+    // Перевод 05.10, допуск — RECEIPT_DAYS в обе стороны.
+    expect(RECEIPT_DAYS).toBe(2)
+    expect(pairs([sent({ date: '2026-10-07' })])).toEqual(one)
+    expect(pairs([sent({ date: '2026-10-03' })])).toEqual(one)
+  })
+
+  it('закрытая комната — тоже: рассчитались, а операция не связана', () => {
+    expect(pairs([sent()], debts({ rooms: [setClosed(room, true)] }))).toEqual(one)
+  })
+
+  it('другая сумма, валюта, день дальше допуска, не расход, итог периода, удалённая — не найдена', () => {
+    const { date: _date, ...period } = sent({ period: { from: '2026-10-01', to: '2026-10-31' } })
+    for (const entry of [
+      sent({ money: { amount: 100001, currency: 'RUB' } }),
+      sent({ money: { amount: 100000, currency: 'USD' } }),
+      sent({ date: '2026-10-08' }),
+      sent({ date: '2026-10-09' }),
+      sent({ date: '2026-10-02' }),
+      sent({ kind: 'income' }),
+      sent({ kind: 'transfer' }),
+      sent({ deleted: true }),
+      period,
+    ]) {
+      expect(pairs([entry])).toEqual([])
+    }
+  })
+
+  it('перевод мне, чужой, удалённый или в удалённой комнате — не найдена', () => {
+    for (const over of [{ fromId: BORYA, toId: ANYA }, { fromId: VERA }, { deleted: true as const }]) {
+      expect(pairs([sent()], debts({ roomTransfers: [{ ...transfer, ...over }] }))).toEqual([])
+    }
+    expect(pairs([sent()], debts({ rooms: [removed(room)] }))).toEqual([])
+  })
+
+  it('связано уже одно из двух — не найдена', () => {
+    expect(pairs([sent({ refs: ['loan-1'] })])).toEqual([])
+    expect(pairs([sent(), sent({ id: 'e-other', date: '2026-11-20', refs: [transfer.id] })])).toEqual([])
+    // Связь удалённой операции перевод не занимает.
+    expect(pairs([sent(), sent({ id: 'e-other', refs: [transfer.id], deleted: true })])).toEqual(one)
+  })
+
+  it('операция с чеком — покупка, а не перевод', () => {
+    const receipt: Receipt = {
+      id: 'r-1',
+      updatedAt: AT,
+      date: '2026-10-05',
+      shop: 'Лавка «Ромашка»',
+      accountId: 'acc',
+      total: { amount: 100000, currency: 'RUB' },
+      lines: [{ text: 'МЯЧИ', qty: 1, unit: 'pcs', sum: 100000 }],
+      entryId: 'e-sent',
+      ext: 'x2',
+    }
+    expect(pairs([sent()], debts(), [receipt])).toEqual([])
+    expect(pairs([sent()], debts(), [removed(receipt)])).toEqual(one)
+  })
+
+  it('в комнате нет доли, посчитанной расходом, или пометки «это я» — показывать нечего', () => {
+    expect(pairs([sent()], debts({ roomSpends: [{ ...dinner, payerId: ANYA }] }))).toEqual([])
+    expect(pairs([sent()], debts({ people: people.map(({ self: _self, ...rest }) => rest) }))).toEqual([])
+    // Доля есть, но в другой комнате: этот перевод её не возвращает.
+    const other: Room = { ...room, id: 'room-2', name: 'Зима' }
+    expect(pairs([sent()], debts({ rooms: [room, other], roomTransfers: [{ ...transfer, roomId: other.id }] }))).toEqual([])
+  })
+
+  it('две подходящие операции — строка есть, кнопки нет', () => {
+    const [hint] = transferHints([sent(), sent({ id: 'e-two', date: '2026-10-06' })], debts(), [])
+    expect(hint?.entries).toHaveLength(2)
+    expect(hint?.only).toBeNull()
+  })
+
+  it('два перевода на одну операцию — кнопки нет ни у одного; связали один — второй ждёт свою', () => {
+    const second: RoomTransfer = { ...transfer, id: 'tr-2', toId: VERA }
+    const base = debts({ roomTransfers: [transfer, second] })
+    expect(transferHints([sent()], base, []).map((each) => [each.transfers, each.only])).toEqual([[2, null], [2, null]])
+    const linked = [sent({ refs: [transfer.id] }), sent({ id: 'e-two' })]
+    expect(pairs(linked, base)).toEqual([{ transfer: 'tr-2', entries: ['e-two'], only: 'e-two' }])
+  })
+
+  it('показана в месяце операции, а не перевода', () => {
+    const base = debts({ roomTransfers: [{ ...transfer, date: '2026-09-30' }] })
+    const hints = transferHints([sent({ date: '2026-10-01' })], base, [])
+    expect(hintsOfMonth(hints, '2026-10')).toHaveLength(1)
+    expect(hintsOfMonth(hints, '2026-09')).toEqual([])
+  })
+
+  it('«Связать» — операция получает связь, расход меньше на перевод, строки нет', () => {
+    const made = hintToWrite('e-sent', transfer.id, { entries: [sent({ note: 'Боре' })], debts: debts(), receipts: [] }, 'сейчас')
+    expect(made).toEqual({ entry: sent({ note: 'Боре', refs: [transfer.id], updatedAt: 'сейчас' }) })
+    if (!('entry' in made)) return
+    expect(both([sent()])).toEqual([1000, 1000])
+    expect(both([made.entry])).toEqual([1000, 0])
+    expect(pairs([made.entry])).toEqual([])
+  })
+
+  it('пока строка висела, записи изменились — не пишется, и сказано почему', () => {
+    const write = (entries: Entry[], base = debts()) =>
+      hintToWrite('e-sent', transfer.id, { entries, debts: base, receipts: [] }, 'сейчас')
+    expect(write([])).toEqual({ problem: 'операции больше нет' })
+    expect(write([sent({ deleted: true })])).toEqual({ problem: 'операции больше нет' })
+    expect(write([sent({ refs: ['loan-1'] })])).toEqual({ problem: 'операция уже связана' })
+    const changed = { problem: 'записи изменились — проверьте связь в «Операциях»' }
+    expect(write([sent()], debts({ roomTransfers: [] }))).toEqual(changed)
+    expect(write([sent(), sent({ id: 'e-other', refs: [transfer.id] })])).toEqual(changed)
+    expect(write([sent({ money: { amount: 5, currency: 'RUB' } })])).toEqual(changed)
+  })
+})
+
+describe('что уйдёт из расхода вместе с тратой друга (Р-75)', () => {
+  it('сумма своих долей названных трат; своей или уже связанной траты в ней нет', () => {
+    const second: RoomSpend = { ...dinner, id: 'spend-2', amount: 60000 }
+    const mine: RoomSpend = { ...dinner, id: 'spend-3', payerId: ANYA }
+    const base = debts({ roomSpends: [dinner, second, mine] })
+    expect(friendSum([dinner.id, second.id, mine.id], [], base, [])).toEqual({ count: 2, amount: 120000 })
+    expect(friendSum([dinner.id], [], base, [])).toEqual({ count: 1, amount: 100000 })
+    expect(friendSum([mine.id], [], base, [])).toBeNull()
+    expect(friendSum([dinner.id], [sent({ refs: [dinner.id] })], base, [])).toBeNull()
   })
 })
 

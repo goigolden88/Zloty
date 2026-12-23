@@ -9,10 +9,14 @@
  * Считаются связи, которые сейчас дают долю: живая операция, живая трата
  * под живым событием комнаты или живой перевод комнаты. Связь, которая уже
  * ведёт в никуда, удаление комнаты не меняет — её не в счёт.
+ *
+ * Держит комнату и своя доля в трате, за которую платил другой (Р-75):
+ * операции за ней нет, но расход прошлых месяцев без комнаты уменьшился бы.
  */
 
 import type { Entry, Receipt } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
+import { friendSum, type FriendSum } from './friend-shares.ts'
 import { entryLinks } from './shares.ts'
 
 const live = <T extends { deleted?: boolean }>(list: readonly T[]): T[] => list.filter((each) => !each.deleted)
@@ -22,9 +26,16 @@ export type RoomLinks = {
   all: number
   /** Из них — через разделённый чек: такая связь снимается на чеке. */
   byReceipt: number
+  /** Свои доли в тратах комнаты, посчитанные расходом (Р-74). Поля нет — таких нет. */
+  friends?: FriendSum
 }
 
-/** Операции, которые держат комнату. */
+/** Держит ли что-нибудь комнату: операции или свои доли в расходе. */
+export function isHeld(links: RoomLinks): boolean {
+  return links.all > 0 || links.friends !== undefined
+}
+
+/** Операции и доли, которые держат комнату. */
 export function roomLinks(
   roomId: string,
   entries: readonly Entry[],
@@ -36,10 +47,11 @@ export function roomLinks(
       .filter((each) => each.roomId === roomId)
       .map((each) => each.id),
   )
+  const spends = live(debts.roomSpends)
+    .filter((each) => events.has(each.eventId))
+    .map((each) => each.id)
   const targets = new Set([
-    ...live(debts.roomSpends)
-      .filter((each) => events.has(each.eventId))
-      .map((each) => each.id),
+    ...spends,
     ...live(debts.roomTransfers)
       .filter((each) => each.roomId === roomId)
       .map((each) => each.id),
@@ -48,7 +60,10 @@ export function roomLinks(
   const held = live(entries)
     .map(entryLinks(debts, receipts))
     .filter((link) => link.refs.some((ref) => targets.has(ref)))
-  return { all: held.length, byReceipt: held.filter((link) => link.byReceipt).length }
+  const links: RoomLinks = { all: held.length, byReceipt: held.filter((link) => link.byReceipt).length }
+  const friends = friendSum(spends, entries, debts, receipts)
+  if (friends) links.friends = friends
+  return links
 }
 
 /**

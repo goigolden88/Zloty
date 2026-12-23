@@ -72,7 +72,7 @@ const SCREENS = [
   { name: 'dropspend', path: '/entries', title: 'Операции', prepare: openDropSpend },
   { name: 'debts', path: '/debts', title: 'Долги' },
   // Адрес и название комнаты — со ссылки на «Долгах»: id у демо каждый раз свой.
-  { name: 'room', from: '/debts', link: 'a[href*="#/debts/"]' },
+  { name: 'room', from: '/debts', link: 'a[href*="#/debts/"]', widths: [320, 360, 390] },
   // «Вернули» у разового долга: поле суммы в ряду с кнопками. Не записывается.
   { name: 'loanpay', path: '/debts', title: 'Долги', prepare: openLoanPay, crop: `document.querySelector('.line > .row input').closest('li.line')`, widths: [320, 390] },
   { name: 'capital', path: '/capital', title: 'Капитал' },
@@ -93,6 +93,10 @@ const SCREENS = [
   { name: 'entriestotal', path: '/entries', title: 'Операции', prepare: openTotal, writes: true, widths: [320, 390] },
   // Траты в валюте без курса (Р-73): «Подтянуть курсы» под «В итог не вошло». Снимок — блок «Из чего это вышло».
   { name: 'tripmonth', path: '/', title: 'Месяц', prepare: openTrip, crop: `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Из чего это вышло')`, writes: true, widths: [320, 390] },
+  // Перевод другу (Р-75): операция, похожая на него, на «Месяце»; удаление траты друга и закрытой комнаты с такой тратой.
+  { name: 'monthlink', path: '/', title: 'Месяц', prepare: openTransferHint, crop: `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Из чего это вышло')`, writes: true, widths: [320, 390] },
+  { name: 'roomdropspend', path: '/debts', title: 'Долги', prepare: openDropFriendSpend, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith('Аренда беседки'))`, writes: true, widths: [320, 390] },
+  { name: 'roomclosed', path: '/debts', title: 'Долги', prepare: openKeptRoom, crop: `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Удаление').closest('section')`, writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -583,6 +587,72 @@ async function openTrip() {
     await moveTo('/', 'Месяц')
   }
   await waitFor(`[...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Подтянуть курсы')`, '«Подтянуть курсы»')
+}
+
+/** Комната «Дача» демо со ссылки на «Долгах»: беседку в ней оплатила Аня. Закрытая — в свёрнутом блоке. */
+async function openDacha() {
+  await unfoldAll()
+  await run(`[...document.querySelectorAll('a[href*="#/debts/"]')].find((el) => el.textContent.trim() === 'Дача').click()`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === 'Дача'`, 'комната «Дача»')
+  await settle()
+  await unfoldAll()
+}
+
+/** Операция, похожая на перевод другу (Р-75): перевод Ане отмечен в комнате, такой же расход внесён руками. */
+let transferMade = false
+async function openTransferHint() {
+  if (!transferMade) {
+    await moveTo('/debts', 'Долги')
+    await openDacha()
+    await pressText('Записать перевод')
+    await settle()
+    await pick('Кто перевёл', 'Я')
+    await pick('Кому', 'Аня')
+    await run(`(() => {
+      const field = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith('Сколько')).querySelector('input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '1000');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await pressText('Записать')
+    await waitFor(`!document.querySelector('.form')`, 'перевод записан')
+    await moveTo('/entries', 'Операции')
+    await pressText('Внести')
+    await settle()
+    await pick('Счёт', 'Северный банк')
+    await pick('Категория', 'Продукты')
+    await type('1234,56', '1000')
+    await pressText('Записать')
+    await waitFor(`!document.querySelector('.form')`, 'расход записан')
+    transferMade = true
+    await moveTo('/', 'Месяц')
+  }
+  await waitFor(`[...document.querySelectorAll('li.line')].some((el) => el.textContent.includes('Похоже на перевод'))`, 'похожая операция')
+}
+
+/** Первое нажатие «Удалить» у траты, за которую платила Аня: сколько уйдёт из расхода. Не удаляется. */
+async function openDropFriendSpend() {
+  await openDacha()
+  await run(`(() => {
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith('Аренда беседки'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
+  })()`)
+  await waitFor(`[...document.querySelectorAll('li.line .error')].some((el) => el.textContent.includes('уйдёт из расхода'))`, 'строка о доле')
+}
+
+/** «Дача» закрыта, «Удалить комнату» — отказ: своя доля в ней посчитана расходом. */
+let dachaClosed = false
+async function openKeptRoom() {
+  if (!dachaClosed) {
+    await run(`(() => {
+      const row = [...document.querySelectorAll('li.line')].find((el) => [...el.querySelectorAll('a')].some((link) => link.textContent.trim() === 'Дача'));
+      [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Закрыть').click();
+    })()`)
+    await settle()
+    dachaClosed = true
+  }
+  await openDacha()
+  await pressText('Удалить комнату')
+  await waitFor(`[...document.querySelectorAll('.error')].some((el) => el.textContent.includes('поэтому удалить нельзя'))`, 'отказ')
 }
 
 /**
