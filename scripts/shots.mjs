@@ -47,6 +47,11 @@ const VIEW_NAMES = { open: 'как открылся', unfolded: 'всё раск
 /** Блок «Корзина» на странице — выражением. */
 const BASKET = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Корзина')?.closest('section')`
 
+/** Блок «Месяца» с таким заголовком — выражением. */
+function blockOf(title) {
+  return `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === '${title}')`
+}
+
 /**
  * Экраны: имя (оно же начало имени файла), адрес и заголовок, по которому
  * видно, что открылся он, а не «Месяц» вместо незнакомого адреса.
@@ -57,6 +62,9 @@ const BASKET = `[...document.querySelectorAll('.fold__btn')].find((el) => el.tex
 const SCREENS = [
   // В сентябре демо — трата, за которую платил другой (Р-74): видна в основании расхода.
   { name: 'month', path: '/', title: 'Месяц', widths: [320, 360, 390] },
+  // Обычно к этому дню — по датам прошлых месяцев (Р-76): сравнение с основанием и отклонения по категориям.
+  { name: 'monthusual', path: '/', title: 'Месяц', crop: blockOf('Обычный месяц'), widths: [320, 360, 390] },
+  { name: 'monthover', path: '/', title: 'Месяц', crop: blockOf('Вышло за обычное'), widths: [320, 360, 390] },
   // «Корзина» прошлого месяца: среди чеков — разделённый (Р-70). Снимок — только блок, замер — весь экран.
   { name: 'basket', path: '/', title: 'Месяц', prepare: openBasket, crop: BASKET },
   { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt, widths: [320, 360, 390] },

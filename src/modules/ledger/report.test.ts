@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Currency, Entry } from '../../app/model.ts'
-import { monthReport, observations, overUsual, usualMonth, type MonthData } from './month.ts'
+import { againstUsual, monthReport, observations, overUsual, usualMonth, type MonthData } from './month.ts'
 import { monthReportText, REPORT_PROMPT, type ReportInput } from './report.ts'
 
 /** Суммы, счета и категории выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
@@ -41,6 +41,18 @@ function input(entries: Entry[], over: Partial<ReportInput> = {}): ReportInput {
     names: new Map([['food', 'Еда']]),
     ...over,
   }
+}
+
+/** Числа пятнадцатого сентября — так, как их готовит экран. */
+function shown(entries: Entry[]) {
+  const data: MonthData = { entries, currencies: [RUB], rates: [], base: 'RUB' }
+  const report = monthReport(data, '2026-09', '2026-09-15', '2026-09-15')
+  const seen = observations(data, '2026-09', { running: report.running })
+  return { report, usual: usualMonth(seen.list), over: overUsual(data, '2026-09', { today: '2026-09-15' }) }
+}
+
+function running(entries: Entry[]): string {
+  return flat(monthReportText(input(entries, shown(entries))))
 }
 
 /** Деньги форматируются с неразрывными пробелами — сравниваем без них. */
@@ -106,17 +118,26 @@ describe('отчёт месяца (Р-29)', () => {
   })
 
   it('у месяца, который ещё идёт, сравнение урезано до записанного срока', () => {
-    const past = [
-      entry({ kind: 'expense', amount: 3000000, date: '2026-07-10', categoryId: 'food' }),
-      entry({ kind: 'expense', amount: 3000000, date: '2026-08-10', categoryId: 'food' }),
-      entry({ kind: 'expense', amount: 1000000, date: '2026-09-10', categoryId: 'food' }),
-    ]
-    const data: MonthData = { entries: past, currencies: [RUB], rates: [], base: 'RUB' }
-    const text = flat(
-      monthReportText(input(past, { report: monthReport(data, '2026-09', '2026-09-15', '2026-09-15') })),
+    const past = ['06', '07', '08'].flatMap((month) => [
+      entry({ kind: 'expense', amount: 1000000, date: `2026-${month}-10`, categoryId: 'food' }),
+      entry({ kind: 'expense', amount: 2000000, date: `2026-${month}-20`, categoryId: 'tech' }),
+    ])
+    const text = running([...past, entry({ kind: 'expense', amount: 1200000, date: '2026-09-10', categoryId: 'food' })])
+    expect(text).toContain(
+      'За 15 дней месяца — 12 000,00 ₽, а обычно за такой же срок — 10 000,00 ₽: больше на 2 000,00 ₽' +
+        ' (обычное — по датам прошлых месяцев).',
     )
-    expect(text).toContain('За 15 дней месяца')
-    expect(text).toContain('а обычно за такой же срок — 15 000,00 ₽')
+    expect(text).toContain('- Еда: +2 000,00 ₽ — обычно 10 000,00 ₽ за такой же срок, встречалась в 3 из 3 месяцев')
+  })
+
+  // Своя формула отчёта делила обычный месяц по дням и расходилась с экраном.
+  it('отчёт и экран берут одно число, а нет отклонения — «ровно как обычно» (Р-76)', () => {
+    const rent = ['07', '08', '09'].map((month) => entry({ kind: 'expense', amount: 3500000, date: `2026-${month}-02` }))
+    const { report, usual } = shown(rent)
+    expect(usual && againstUsual(report, usual)?.usual).toBe(3500000)
+    expect(running(rent)).toContain('а обычно за такой же срок — 35 000,00 ₽: ровно как обычно (')
+    // Записанный целиком месяц — тем же словом.
+    expect(flat(monthReportText(input(rent)))).toContain('В этом месяце — 35 000,00 ₽, то есть ровно как обычно.')
   })
 
   it('кратность склоняется вместе с числом', () => {

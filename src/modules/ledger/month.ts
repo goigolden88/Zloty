@@ -382,17 +382,20 @@ function daysOf(month: string, through: string, total: number): number {
 }
 
 /**
- * Часть суммы, приходящаяся на прошедшие дни месяца (Р-22).
+ * Часть суммы, приходящаяся на прошедшие дни месяца (Р-22), — только для
+ * итогов периодов: дат у них нет, и по дням их больше не разложить. Месяцы
+ * урезаются по датам своих трат (Р-76, `spanEnd`).
  *
- * Так обычный месяц урезается до того же срока, что уже прожит: сравниваются
- * две известные величины, а не известная с выдуманной. Прогноза здесь нет
- * и быть не должно — квартплата первого числа задрала бы темп, тридцатого
- * занизила бы, а период прежней таблицы потому и делится по дням, что он
- * закончен (Р-12, п. 6).
+ * Сравниваются две известные величины, а не известная с выдуманной.
+ * Прогноза здесь нет и быть не должно — квартплата первого числа задрала бы
+ * темп, тридцатого занизила бы, а период прежней таблицы потому и делится
+ * по дням, что он закончен (Р-12, п. 6).
+ *
+ * Не округляется: округление одно, у среднего (`usualMonth`).
  */
 export function toDate(amount: number, running: Running | null): number {
   if (!running || running.total <= 0) return amount
-  return Math.round((amount * running.passed) / running.total)
+  return (amount * running.passed) / running.total
 }
 
 /**
@@ -615,11 +618,19 @@ export type Observation = {
   end: string
   /** Расход, приведённый к месяцу, в базовой валюте. */
   monthly: number
+  /**
+   * Расход к записанному дню нынешнего месяца (Р-76): у месяца — траты с датой
+   * не позже того же числа, у итога периода дат нет — доля по дням, с дробной
+   * частью. Срок полный — равно `monthly`.
+   */
+  span: number
 }
 
 /** Обычный месяц: средний расход без особых — и по чему он посчитан (Р-07). */
 export type Usual = {
   monthly: number
+  /** Обычное к этому дню — среднее `span` наблюдений (Р-76). Срок полный — равно `monthly`. */
+  span: number
   months: number
   periods: number
   /** Позиции, не вошедшие в расчёт: нет курса. */
@@ -633,13 +644,17 @@ export type Usual = {
  * не вносил», а не «я тогда не тратил», и в среднем занизил бы обычный месяц.
  * Месяц, где есть только доли в чужих тратах, — тоже (Р-74): к своим тратам они
  * прибавляются, но сами месяца не заводят.
+ *
+ * `running` — насколько записан сам `month`: по нему считается `span`. На то,
+ * какие месяцы и траты войдут, он не влияет. Не передали — срок полный.
  */
 export function observations(
   data: MonthData,
   month: string,
-  options: { count?: number; without?: ReadonlySet<string> } = {},
+  options: { count?: number; without?: ReadonlySet<string>; running?: Running | null } = {},
 ): { list: Observation[]; missing: Missing[]; excluded: number; periodsUncleaned: number } {
   const count = options.count ?? USUAL_MONTHS
+  const running = options.running ?? null
   // Платежи по неежемесячным шаблонам выносятся из обычного месяца: они
   // вернутся долей в необходимом доходе, и считать их дважды нельзя (Р-27).
   const without = options.without ?? new Set<string>()
@@ -660,10 +675,17 @@ export function observations(
     excluded += all.length - expenses.length
     if (expenses.length === 0) continue
     const friends = friendsOf(data, cursor).filter((each) => !special(each, data))
-    const sum = sumOf([...expenses, ...friends], data)
+    const flows = [...expenses, ...friends]
+    const sum = sumOf(flows, data)
     missing.push(...sum.missing)
     if (sum.entries > 0) {
-      found.push({ kind: 'month', label: cursor, end: lastDayOf(cursor), monthly: sum.amount })
+      found.push({
+        kind: 'month',
+        label: cursor,
+        end: lastDayOf(cursor),
+        monthly: sum.amount,
+        span: sumOf(within(flows, spanEnd(cursor, running)), data).amount,
+      })
     }
   }
 
@@ -695,11 +717,13 @@ export function observations(
     const sum = sumOf(totals, data)
     missing.push(...sum.missing)
     if (sum.entries === 0) continue
+    const monthly = perMonth(sum.amount, period)
     found.push({
       kind: 'period',
       label: `${period.from} — ${period.to}`,
       end: period.to,
-      monthly: perMonth(sum.amount, period),
+      monthly,
+      span: toDate(monthly, running),
     })
   }
 
@@ -722,13 +746,70 @@ export function perMonth(amount: number, period: { from: string; to: string }): 
 /** Средний расход по наблюдениям. Наблюдений нет — null: считать не по чему. */
 export function usualMonth(list: readonly Observation[], missing: readonly Missing[] = []): Usual | null {
   if (list.length === 0) return null
-  const total = list.reduce((all, each) => all + each.monthly, 0)
+  // Округление одно, в конце: сумма по наблюдениям, потом деление.
+  const mean = (of: (each: Observation) => number) =>
+    Math.round(list.reduce((all, each) => all + of(each), 0) / list.length)
   return {
-    monthly: Math.round(total / list.length),
+    monthly: mean((each) => each.monthly),
+    span: mean((each) => each.span),
     months: list.filter((each) => each.kind === 'month').length,
     periods: list.filter((each) => each.kind === 'period').length,
     missing: [...missing],
   }
+}
+
+/** Этот месяц против обычного: оба числа — за один и тот же срок. */
+export type AgainstUsual = {
+  now: number
+  usual: number
+  /** Насколько больше обычного. Отрицательное — меньше, ноль — ровно как обычно. */
+  delta: number
+}
+
+/**
+ * Главное сравнение месяца (Р-07): экран и отчёт для беседы берут его
+ * отсюда, поэтому число у них одно (Р-76).
+ *
+ * `usual` считается по наблюдениям с тем же `running`, что и отчёт месяца.
+ * Сравнивать нечего — записанных дней нет или за них нет ни одной
+ * операции — null.
+ */
+export function againstUsual(report: MonthReport, usual: Usual): AgainstUsual | null {
+  const { running, spanExpense } = report
+  if (spanExpense.entries === 0 || running?.passed === 0) return null
+  const against = running === null ? usual.monthly : usual.span
+  return { now: spanExpense.amount, usual: against, delta: spanExpense.amount - against }
+}
+
+/**
+ * «больше на 200 ₽», а отклонения нет — «ровно как обычно». Обычное рядом
+ * не названо — сравнение называет его само: `than` — «обычного».
+ */
+export function deltaWords(delta: number, show: (amount: number) => string, than = ''): string {
+  if (delta === 0) return 'ровно как обычно'
+  return `${delta > 0 ? 'больше' : 'меньше'}${than && ` ${than}`} на ${show(Math.abs(delta))}`
+}
+
+/**
+ * Как посчитано обычное к этому дню (Р-76): месяцы — по датам, итоги
+ * периодов — долей по дням, и сколько таких, сказано числом.
+ */
+export function spanBasis(usual: Usual): string {
+  const parts: string[] = []
+  if (usual.months > 0) parts.push('по датам прошлых месяцев')
+  if (usual.periods > 0) {
+    parts.push(`по дням — у ${usual.periods} ${plural(usual.periods, ['периода', 'периодов', 'периодов'])}`)
+  }
+  return parts.join(' и ')
+}
+
+/**
+ * Срок в строке категории. Обычное к этому дню — ноль: в прошлые месяцы
+ * трата приходила позже, и сказано про день, а не про срок (Р-76).
+ */
+export function spanWords(usual: number, running: Running | null): string {
+  if (running === null) return ''
+  return usual === 0 ? ' к этому дню' : ' за такой же срок'
 }
 
 // ─── Рост обычного месяца ──────────────────────────────────────────────────
@@ -903,7 +984,7 @@ export type OverUsual = {
   categoryId: string | null
   /** Расход этого месяца в базовой валюте. */
   now: number
-  /** Обычный расход по этой категории. */
+  /** Обычный расход по этой категории, у неполного месяца — к этому же дню. */
   usual: number
   /** Насколько больше обычного. Отрицательное — меньше обычного. */
   delta: number
@@ -924,7 +1005,7 @@ export type Fresh = {
 export type OverUsualReport = {
   /** Прошлых месяцев, по которым считается обычное. */
   months: number
-  /** Месяц ещё идёт: обычное урезано до прошедших дней (Р-22). */
+  /** Месяц ещё идёт: обычное — к этому же дню прошлых месяцев (Р-76). */
   running: Running | null
   /** Отклонения по категориям, которые повторяются. */
   over: OverUsual[]
@@ -956,9 +1037,9 @@ export function overUsual(
   const count = options.count ?? USUAL_MONTHS
   const shown = options.shown ?? OVER_USUAL_SHOWN
   const least = options.least ?? OVER_USUAL_MIN
-  // Месяц ещё идёт — обычное урезается до прожитого срока (Р-22). Иначе
-  // двадцатого числа каждая категория оказывается «ниже обычного», и список
-  // отклонений говорит только о том, что месяц не кончился.
+  // Месяц ещё идёт — обычное берётся к этому же дню прошлых месяцев
+  // (Р-22, Р-76). Иначе двадцатого числа каждая категория оказывается «ниже
+  // обычного», и список отклонений говорит только о том, что месяц не кончился.
   const running =
     options.today === undefined ? null : monthShare(month, options.today, options.through)
 
@@ -979,17 +1060,21 @@ export function overUsual(
 
   // Этот месяц берётся за тот же срок, что и урезанное обычное: иначе
   // сравниваются разные промежутки и каждая категория «выше обычного».
-  const now = byCategory(within(flowsOf(data, month),spanEnd(month, running)), data)
+  const now = byCategory(within(flowsOf(data, month), spanEnd(month, running)), data)
 
   // Не только сумма за прошлые месяцы, но и в скольких месяцах категория
   // вообще встречалась: разовый платёж, размазанный по шести месяцам, даёт
-  // верную арифметику без смысла (Р-21, п. 5).
+  // верную арифметику без смысла (Р-21, п. 5). Встречалась — по целым
+  // месяцам, а сумма — по датам не позже записанного дня (Р-76).
   const before = new Map<string, number>()
   const seen = new Map<string, number>()
   for (const each of past) {
-    for (const [categoryId, amount] of byCategory(flowsOf(data, each), data)) {
-      before.set(categoryId, (before.get(categoryId) ?? 0) + amount)
+    const flows = flowsOf(data, each)
+    for (const [categoryId, amount] of byCategory(flows, data)) {
       if (amount !== 0) seen.set(categoryId, (seen.get(categoryId) ?? 0) + 1)
+    }
+    for (const [categoryId, amount] of byCategory(within(flows, spanEnd(each, running)), data)) {
+      before.set(categoryId, (before.get(categoryId) ?? 0) + amount)
     }
   }
 
@@ -997,7 +1082,7 @@ export function overUsual(
   const fresh: Fresh[] = []
   let rare = 0
 
-  for (const categoryId of new Set([...now.keys(), ...before.keys()])) {
+  for (const categoryId of new Set([...now.keys(), ...seen.keys()])) {
     const thisMonth = now.get(categoryId) ?? 0
     const months = seen.get(categoryId) ?? 0
     const id = categoryId === NO_CATEGORY ? null : categoryId
@@ -1016,7 +1101,7 @@ export function overUsual(
       continue
     }
 
-    const usual = toDate(Math.round((before.get(categoryId) ?? 0) / past.length), running)
+    const usual = Math.round((before.get(categoryId) ?? 0) / past.length)
     if (thisMonth === usual) continue
     over.push({ categoryId: id, now: thisMonth, usual, delta: thisMonth - usual, months: past.length, seen: months })
   }
@@ -1079,9 +1164,14 @@ export function monthlyExpenses(data: MonthData, month: string, count: number): 
  * месяц с обычным, урезанным до части месяца, нельзя — стороны меряют разные
  * сроки. Именно так и вышло в первой версии Р-24: «за 1 день месяца —
  * 44 090 ₽» при расходе за весь месяц.
+ *
+ * Им же отрезаются прошлые месяцы, по которым считается обычное к этому дню
+ * (Р-76): `month` — прошлый, `running` — нынешнего. Месяц короче записанного
+ * срока входит весь: дат позже его конца нет. Записан и последний день
+ * нынешнего — null: февраль кончился 28-го, и январь берётся с 31-м.
  */
 export function spanEnd(month: string, running: Running | null): string | null {
-  if (running === null) return null
+  if (running === null || running.passed >= running.total) return null
   return `${month}-${String(running.passed).padStart(2, '0')}`
 }
 

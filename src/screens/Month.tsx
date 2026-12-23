@@ -44,7 +44,9 @@ import { useRates } from '../modules/ledger/useRates.ts'
 import { useSpecials } from '../modules/ledger/useSpecials.ts'
 import { specialProblem, specialTitle, specialToWrite } from '../modules/ledger/specials.ts'
 import {
+  againstUsual,
   basisWords,
+  deltaWords,
   isEmptySum,
   monthlyExpenses,
   monthReport,
@@ -60,7 +62,8 @@ import {
   RATE_DATES_MAX,
   ratesToAsk,
   savingsRate,
-  toDate,
+  spanBasis,
+  spanWords,
   usualMonth,
   USUAL_MONTHS,
   type Missing,
@@ -74,6 +77,7 @@ import {
   type Running,
   type SavingsRate,
   type Sum,
+  type Usual,
 } from '../modules/ledger/month.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { RATE_SOURCE } from '../modules/money/currency-api.ts'
@@ -267,7 +271,7 @@ function Report({
   // вернутся долей в необходимом доходе (Р-27).
   const needData = { ...data, recurring: waiting.recurring, categories: waiting.categories }
   const rare = rareIds(needData, month)
-  const seen = observations(data, month, { without: rare })
+  const seen = observations(data, month, { without: rare, running: report.running })
   const usual = usualMonth(seen.list, seen.missing)
   const need = needed(usual, needData, month, goal, seen.periodsUncleaned)
   // Рост смотрит дальше обычного месяца: ему нужны обе половины окна (Р-28).
@@ -404,7 +408,7 @@ function Report({
             <p className="big">{show(usual.monthly)}</p>
             <p className="basis">{usualBasis(usual.months, usual.periods)}</p>
             <MissingNote list={usual.missing} />
-            {report.spanExpense.entries > 0 && <ThisMonth report={report} usual={usual.monthly} show={show} />}
+            <ThisMonth report={report} usual={usual} show={show} />
           </>
         )}
       </div>
@@ -608,7 +612,8 @@ function WaitingIncome({
 
 /**
  * Этот месяц против обычного (Р-07), а у месяца, который ещё идёт, —
- * против той его части, что уже прожита (Р-22).
+ * против того, что в прошлые месяцы бывало потрачено к этому же дню
+ * (Р-22, Р-76).
  *
  * Сравнивать неполный месяц с полным нельзя: двадцатого числа любой месяц
  * «меньше обычного», и строка говорит не о тратах, а о календаре.
@@ -619,32 +624,28 @@ function ThisMonth({
   show,
 }: {
   report: MonthReport
-  usual: number
+  usual: Usual
   show: (amount: number) => string
 }) {
   const running = report.running
-  // За записанный срок, а не за весь месяц: он и сравнивается с урезанным
-  // обычным (Р-24). Месяц записан целиком — это одно и то же число.
-  const now = report.spanExpense.amount
-  const against = toDate(usual, running)
-  const word = now > against ? 'больше' : 'меньше'
-  const delta = show(Math.abs(now - against))
+  const against = againstUsual(report, usual)
+  if (against === null) return null
 
   if (running === null) {
     return (
       <p className="basis">
-        этот месяц — {show(now)}, то есть {word} обычного на {delta}
+        этот месяц — {show(against.now)}, то есть {deltaWords(against.delta, show, 'обычного')}
       </p>
     )
   }
-  if (running.passed === 0) return null
 
   // «За прошедшие 22 дня» было бы неправдой там, где записей всего за 18
   // (Р-24): считается записанный срок, им и называется.
   return (
     <p className="basis">
-      за {running.passed} {plural(running.passed, ['день', 'дня', 'дней'])} месяца — {show(now)},
-      а обычно за такой же срок — {show(against)}: {word} на {delta}
+      за {running.passed} {plural(running.passed, ['день', 'дня', 'дней'])} месяца — {show(against.now)},
+      а обычно за такой же срок — {show(against.usual)}: {deltaWords(against.delta, show)}; обычное —{' '}
+      {spanBasis(usual)}
     </p>
   )
 }
@@ -1451,7 +1452,7 @@ function OverUsualBlock({
                 {nameOf(row.categoryId)}
                 <div className="basis">
                   обычно {show(row.usual)}
-                  {report.running !== null && ' за такой же срок'} — по {row.months}{' '}
+                  {spanWords(row.usual, report.running)} — по {row.months}{' '}
                   {plural(row.months, ['месяцу', 'месяцам', 'месяцам'])}, встречалась в {row.seen} из{' '}
                   {row.months}
                 </div>

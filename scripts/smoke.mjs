@@ -1103,7 +1103,9 @@ async function scenario(profile) {
   //    смотрят на двенадцать месяцев назад и увидели бы весну.
   //    Суммы и категории выдуманы (CLAUDE.md, «Личные данные»).
   //    «Еда» — в каждом из трёх месяцев, «Техника» — в одном: она обычной
-  //    не станет ни при каком числе наблюдений.
+  //    не станет ни при каком числе наблюдений. «Еда» — восьмого числа,
+  //    то есть внутри записанных десяти дней: к десятому она потрачена вся,
+  //    а «Техника» двадцатого — ещё нет (Р-76).
   const PAST = JSON.stringify({
     format: 'zloty-import',
     version: 1,
@@ -1122,9 +1124,9 @@ async function scenario(profile) {
       { kind: 'expense', account: 'Зелёный банк', amount: 300, date: '2026-09-10', category: 'Еда' },
       { kind: 'expense', account: 'Зелёный банк', amount: 200, date: '2026-09-08', category: 'Ветеринар' },
       { kind: 'expense', account: 'Тетрадь', amount: 1000, periodFrom: '2026-08-05', periodTo: '2026-09-03' },
-      { kind: 'expense', account: 'Синий банк', amount: 1000, date: '2026-03-12', category: 'Еда' },
-      { kind: 'expense', account: 'Синий банк', amount: 1000, date: '2026-04-12', category: 'Еда' },
-      { kind: 'expense', account: 'Синий банк', amount: 1000, date: '2026-05-12', category: 'Еда' },
+      { kind: 'expense', account: 'Синий банк', amount: 1000, date: '2026-03-08', category: 'Еда' },
+      { kind: 'expense', account: 'Синий банк', amount: 1000, date: '2026-04-08', category: 'Еда' },
+      { kind: 'expense', account: 'Синий банк', amount: 1000, date: '2026-05-08', category: 'Еда' },
       { kind: 'expense', account: 'Синий банк', amount: 20000, date: '2026-03-20', category: 'Техника' },
       { kind: 'income', account: 'Синий банк', amount: 50, date: '2026-05-14', category: 'Кэшбэк' },
     ],
@@ -1268,10 +1270,16 @@ async function scenario(profile) {
         toDay.part < toDay.whole),
     `целиком ${toDay?.whole}, к этому дню ${toDay?.part}`,
   )
+  // Доля месяца дала бы здесь 333,33 — треть тысячи (Р-76).
   check(
-    'и отклонение по категории считается от урезанного обычного',
-    firstOfMonth || /обычно .+ за такой же срок — по \d+ месяц/.test(usual),
+    'и отклонение по категории считается от обычного к этому дню — по датам, а не долей месяца',
+    firstOfMonth || /обычно 1\s000,00\s₽ за такой же срок — по 3 месяц/.test(usual),
     line(usual, 'встречалась в'),
+  )
+  check(
+    'основание говорит, что месяцы взяты по датам, а периоды — по дням',
+    firstOfMonth || /обычное — по датам прошлых месяцев и по дням — у \d+ период/.test(usual),
+    line(usual, 'обычно за такой же срок'),
   )
 
   // ── Счёт на паузе (Р-62): банк «Зелёного» недоступен — срок месяца он
