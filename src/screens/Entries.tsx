@@ -2,14 +2,15 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
 import type { Category, Entry, GoodsCategory, Receipt, SpecialPeriod } from '../app/model.ts'
-import { active, activeCategories } from '../modules/ledger/ledger.ts'
+import { active, activeCategories, choicesWith } from '../modules/ledger/ledger.ts'
 import {
   draftOf,
+  draftOfFields,
   editEntry,
   entriesOfMonth,
+  fieldsOf,
   makeEntry,
   type EntryData,
-  type EntryDraft,
 } from '../modules/ledger/entries.ts'
 import {
   dueThisMonth,
@@ -56,7 +57,7 @@ export function Entries() {
   const receipts = useReceipts()
   const [month, setMonth] = useState(() => monthOf(today()))
   const [adding, setAdding] = useState(false)
-  const [editing, setEditing] = useState<Entry | null>(null)
+  const [opened, setEditing] = useState<Entry | null>(null)
   const [query, setQuery] = useState('')
   const searching = query.trim().length > 0
 
@@ -64,6 +65,8 @@ export function Entries() {
   const failed = ledger.status === 'failed' || entries.status === 'failed'
   const accounts = active(ledger.data.accounts)
   const shown = entriesOfMonth(entries.all, month)
+  // Запись удалили, пока её форма открыта: «Сохранить» вернуло бы удалённое.
+  const editing = entries.all.some((each) => each.id === opened?.id && each.deleted) ? null : opened
   // По всем операциям, а не по месяцу: доля траты делится между всеми, кто её оплатил (Р-72).
   const { amounts } = ownShares(entries.all, debts.data, receipts.all)
 
@@ -152,7 +155,7 @@ export function Entries() {
             <>
               <RecurringBlock ledger={ledger.data} entries={entries.all} month={month} />
 
-              <Periods list={shown.periods} ledger={ledger.data} />
+              <Periods list={shown.periods} ledger={ledger.data} onEdit={setEditing} />
 
               <h2>Операции месяца</h2>
               {shown.operations.length === 0 ? (
@@ -756,7 +759,7 @@ function EntryLine({
  * по месяцам итог не дробится (Р-12, п. 6) — он называет период, за который
  * записан, а сопоставимость даст расход в день на экране «Месяц».
  */
-function Periods({ list, ledger }: { list: Entry[]; ledger: LedgerData }) {
+function Periods({ list, ledger, onEdit }: { list: Entry[]; ledger: LedgerData; onEdit: (entry: Entry) => void }) {
   if (list.length === 0) return null
 
   return (
@@ -769,26 +772,66 @@ function Periods({ list, ledger }: { list: Entry[]; ledger: LedgerData }) {
       </p>
       <ul className="plain">
         {list.map((entry) => (
-          <li key={entry.id} className="line">
-            <div className="line__main">
-              <b>{money(ledger, entry)}</b>{' '}
-              <span className="muted">
-                · за {formatDate(entry.period?.from ?? '')} — {formatDate(entry.period?.to ?? '')} ·{' '}
-                {accountName(ledger, entry.accountId)}
-              </span>
-              {!entry.categoryId && <div className="muted">по категориям не разложено</div>}
-            </div>
-          </li>
+          <PeriodLine key={entry.id} entry={entry} ledger={ledger} onEdit={onEdit} />
         ))}
       </ul>
     </Fold>
   )
 }
 
+/** Итог периода с правкой и удалением — как у операции. Чеков у итогов не бывает. */
+function PeriodLine({ entry, ledger, onEdit }: { entry: Entry; ledger: LedgerData; onEdit: (entry: Entry) => void }) {
+  const [asking, setAsking] = useState(false)
+  const [error, setError] = useState('')
+  const { busy, once } = useOnce()
+
+  async function remove() {
+    await once(async () => {
+      setError('')
+      await db.remove('entries', entry.id)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+
+  return (
+    <li className="line">
+      <div className="line__main">
+        <b>{money(ledger, entry)}</b>{' '}
+        <span className="muted">
+          · {kindWord(entry)} · за {formatDate(entry.period?.from ?? '')} — {formatDate(entry.period?.to ?? '')} ·{' '}
+          {accountName(ledger, entry.accountId)}
+        </span>
+        {!entry.categoryId && <div className="muted">по категориям не разложено</div>}
+        {error && <p className="error">{error}</p>}
+      </div>
+
+      {asking ? (
+        <div className="row row--wrap">
+          <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>
+            Удалить насовсем
+          </button>
+          <button type="button" className="btn" onClick={() => setAsking(false)}>
+            Оставить
+          </button>
+        </div>
+      ) : (
+        <div className="row row--wrap">
+          <button type="button" onClick={() => onEdit(entry)}>
+            Изменить
+          </button>
+          <button type="button" onClick={() => setAsking(true)}>
+            Удалить
+          </button>
+        </div>
+      )}
+    </li>
+  )
+}
+
 // ─── Форма ─────────────────────────────────────────────────────────────────
 
-/** Что вносят руками. Итог периода — отдельный вид: у него период вместо даты. */
-type FormKind = 'expense' | 'income' | 'transfer' | 'period'
+/** Чего нет в списках новой записи, но стоит в правимой. */
+const ACCOUNT_WORDS = { deleted: 'удалён', missing: 'счёт не найден' }
+const CATEGORY_WORDS = { deleted: 'удалена', missing: 'категория не найдена' }
 
 function EntryForm({
   ledger,
@@ -804,7 +847,7 @@ function EntryForm({
   record: Entry | null
   onDone: () => void
 }) {
-  const accounts = active(ledger.accounts)
+  const offered = active(ledger.accounts)
 
   // Поправить загруженную операцию — единственный способ починить
   // раскладку, которую беседа сделала не так: удалить и внести заново
@@ -813,23 +856,50 @@ function EntryForm({
   const was = record
     ? draftOf(record, findCurrency(ledger.currencies, record.money.currency)?.decimals ?? 2)
     : null
+  const start = fieldsOf(was, {
+    accountId: offered[0]?.id ?? '',
+    date: monthOf(today()) === month ? today() : `${month}-01`,
+    ...monthPeriod(month),
+  })
 
-  const [kind, setKind] = useState<FormKind>(was ? (was.period ? 'period' : was.kind) : 'expense')
-  const [accountId, setAccountId] = useState(was?.accountId ?? accounts[0]?.id ?? '')
-  const [toAccountId, setToAccountId] = useState(was?.toAccountId ?? '')
-  const [amount, setAmount] = useState(was?.amount ?? '')
-  const [date, setDate] = useState(was?.date ?? (monthOf(today()) === month ? today() : `${month}-01`))
-  const [from, setFrom] = useState(was?.period?.from ?? monthPeriod(month).from)
-  const [to, setTo] = useState(was?.period?.to ?? monthPeriod(month).to)
-  const [categoryId, setCategoryId] = useState(was?.categoryId ?? '')
-  const [special, setSpecial] = useState(was?.special === true)
-  const [forMonth, setForMonth] = useState(was?.for ?? '')
-  const [note, setNote] = useState(was?.note ?? '')
+  const [kind, setKind] = useState(start.kind)
+  // Итог — не вид, а «период вместо даты»: расход он или доход, говорит `kind`.
+  const [total, setTotal] = useState(start.total)
+  const [accountId, setAccountId] = useState(start.accountId)
+  const [toAccountId, setToAccountId] = useState(start.toAccountId)
+  const [amount, setAmount] = useState(start.amount)
+  const [date, setDate] = useState(start.date)
+  const [from, setFrom] = useState(start.from)
+  const [to, setTo] = useState(start.to)
+  const [categoryId, setCategoryId] = useState(start.categoryId)
+  const [special, setSpecial] = useState(start.special)
+  const [forMonth, setForMonth] = useState(start.forMonth)
+  const [note, setNote] = useState(start.note)
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
+  const accounts = choicesWith(offered, ledger.accounts, record?.accountId, ACCOUNT_WORDS)
+  const toAccounts = choicesWith(offered, ledger.accounts, record?.toAccountId, ACCOUNT_WORDS)
   const side: Category['side'] = kind === 'income' ? 'income' : 'expense'
-  const categories = kind === 'transfer' ? [] : activeCategories(ledger.categories, side)
+  const categories = choicesWith(
+    activeCategories(ledger.categories, side),
+    ledger.categories,
+    // Своя категория — только у своего вида: расходной у дохода не бывает.
+    record?.kind === kind ? record.categoryId : undefined,
+    CATEGORY_WORDS,
+  )
+
+  function chooseKind(value: Entry['kind']) {
+    setKind(value)
+    setCategoryId('')
+  }
+
+  /** «Что вносим». Итог правимой записи остаётся её вида, итог новой — расход. */
+  function chooseWhat(value: Entry['kind'] | 'period') {
+    setTotal(value === 'period')
+    if (value !== 'period') return chooseKind(value)
+    chooseKind(record && (record.period || record.kind !== 'transfer') ? record.kind : 'expense')
+  }
 
   const data: EntryData = {
     accounts: ledger.accounts,
@@ -839,18 +909,22 @@ function EntryForm({
   }
 
   async function save() {
-    const draft: EntryDraft = {
-      kind: kind === 'period' ? 'expense' : kind,
+    const draft = draftOfFields({
+      kind,
+      total,
       accountId,
+      toAccountId,
       amount,
-    }
-    if (kind === 'period') draft.period = { from, to }
-    else draft.date = date
-    if (categoryId && kind !== 'transfer') draft.categoryId = categoryId
-    if (toAccountId && kind === 'transfer') draft.toAccountId = toAccountId
-    if (special && (kind === 'expense' || kind === 'period')) draft.special = true
-    if (forMonth) draft.for = forMonth
-    if (note.trim()) draft.note = note
+      date,
+      // Операция стала итогом — время операции итогу не принадлежит.
+      time: total === start.total ? start.time : '',
+      from,
+      to,
+      categoryId,
+      special,
+      forMonth,
+      note,
+    })
 
     const result = record ? editEntry(record, draft, data) : makeEntry(draft, data)
     if ('problem' in result) return setError(result.problem)
@@ -868,11 +942,8 @@ function EntryForm({
       <label className="field">
         Что вносим
         <select
-          value={kind}
-          onChange={(event) => {
-            setKind(event.target.value as FormKind)
-            setCategoryId('')
-          }}
+          value={total ? 'period' : kind}
+          onChange={(event) => chooseWhat(event.target.value as Entry['kind'] | 'period')}
         >
           <option value="expense">Расход</option>
           <option value="income">Доход</option>
@@ -881,12 +952,27 @@ function EntryForm({
         </select>
       </label>
 
+      {total && (
+        <label className="field">
+          Вид итога
+          <select value={kind} onChange={(event) => chooseKind(event.target.value as Entry['kind'])}>
+            <option value="expense">Расход</option>
+            <option value="income">Доход</option>
+            {/* Руками такой не вносится, но импорт его принимает: правка вид не меняет. */}
+            {record?.period && record.kind === 'transfer' && (
+              <option value="transfer">Перевод между своими счетами</option>
+            )}
+          </select>
+        </label>
+      )}
+
       <label className="field">
         {kind === 'transfer' ? 'Откуда' : 'Счёт'}
         <select value={accountId} onChange={(event) => setAccountId(event.target.value)}>
           {accounts.map((each) => (
             <option key={each.id} value={each.id}>
-              {each.name} · {each.currency}
+              {each.name}
+              {each.record && ` · ${each.record.currency}`}
             </option>
           ))}
         </select>
@@ -897,7 +983,7 @@ function EntryForm({
           Куда — если известно
           <select value={toAccountId} onChange={(event) => setToAccountId(event.target.value)}>
             <option value="">— второй счёт не указан —</option>
-            {accounts
+            {toAccounts
               .filter((each) => each.id !== accountId)
               .map((each) => (
                 <option key={each.id} value={each.id}>
@@ -919,7 +1005,7 @@ function EntryForm({
         />
       </label>
 
-      {kind === 'period' ? (
+      {total ? (
         <div className="row row--wrap">
           <label className="field">
             Период с
@@ -939,9 +1025,9 @@ function EntryForm({
 
       {kind !== 'transfer' && (
         <label className="field">
-          Категория{kind === 'period' && ' — если она известна'}
+          Категория{total && ' — если она известна'}
           <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
-            <option value="">{kind === 'period' ? '— по категориям не разложено —' : '— не выбрана —'}</option>
+            <option value="">{total ?'— по категориям не разложено —' : '— не выбрана —'}</option>
             {categories.map((each) => (
               <option key={each.id} value={each.id}>
                 {each.name}
@@ -951,13 +1037,13 @@ function EntryForm({
         </label>
       )}
 
-      {(kind === 'expense' || kind === 'period') && (
+      {kind === 'expense' && (
         <>
           <label className="check">
             <input type="checkbox" checked={special} onChange={(event) => setSpecial(event.target.checked)} />
-            {kind === 'period' ? 'Итог особых трат за период' : 'Особая трата: в обычный месяц не идёт'}
+            {total ? 'Итог особых трат за период' : 'Особая трата: в обычный месяц не идёт'}
           </label>
-          {kind === 'period' && (
+          {total && (
             <p className="muted">
               Лист прежней таблицы делит период на обычные и особые траты. Внесите их двумя итогами:
               обычный — без пометки, особый — с ней. Иначе «обычный месяц» на истории окажется завышен
@@ -967,7 +1053,7 @@ function EntryForm({
         </>
       )}
 
-      {kind !== 'period' && (
+      {!total && (
         <label className="field">
           За какой месяц — если платёж не за этот
           <input

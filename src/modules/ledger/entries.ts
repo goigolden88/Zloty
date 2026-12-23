@@ -24,7 +24,7 @@
 import { formatDate, lastDayOf, nowIso } from '../../shared/core/dates.ts'
 import { ulid } from '../../shared/core/id.ts'
 import type { Account, Currency, Entry } from '../../app/model.ts'
-import { parseAmount } from '../money/money.ts'
+import { majorText, parseAmount } from '../money/money.ts'
 
 /** Что вводит человек. Сумма — строкой, как он её написал: «1 234,56». */
 export type EntryDraft = {
@@ -140,7 +140,7 @@ export function draftOf(entry: Entry, decimals: number): EntryDraft {
   const draft: EntryDraft = {
     kind: entry.kind,
     accountId: entry.accountId,
-    amount: String(entry.money.amount / 10 ** decimals),
+    amount: majorText(entry.money.amount, decimals),
   }
   if (entry.date) draft.date = entry.date
   if (entry.period) draft.period = entry.period
@@ -150,6 +150,65 @@ export function draftOf(entry: Entry, decimals: number): EntryDraft {
   if (entry.special) draft.special = true
   if (entry.for) draft.for = entry.for
   if (entry.note) draft.note = entry.note
+  return draft
+}
+
+/**
+ * Поля формы записи. Вид и «это итог» — разные вещи: итог бывает и расхода,
+ * и дохода, и открытый на правку итог дохода обязан им остаться.
+ */
+export type EntryFields = {
+  kind: Entry['kind']
+  /** Итог за период: в дело идут `from` и `to`, а не `date`. */
+  total: boolean
+  accountId: string
+  toAccountId: string
+  amount: string
+  date: string
+  /** Поля в форме у него нет: время операции из выписки правка сохраняет. */
+  time: string
+  from: string
+  to: string
+  categoryId: string
+  special: boolean
+  forMonth: string
+  note: string
+}
+
+/** С чего форма начинается: запись, которую правят, а чего в ней нет — из предложенного. */
+export function fieldsOf(
+  was: EntryDraft | null,
+  offer: Pick<EntryFields, 'accountId' | 'date' | 'from' | 'to'>,
+): EntryFields {
+  return {
+    kind: was?.kind ?? 'expense',
+    total: was?.period !== undefined,
+    accountId: was?.accountId ?? offer.accountId,
+    toAccountId: was?.toAccountId ?? '',
+    amount: was?.amount ?? '',
+    date: was?.date ?? offer.date,
+    time: was?.time ?? '',
+    from: was?.period?.from ?? offer.from,
+    to: was?.period?.to ?? offer.to,
+    categoryId: was?.categoryId ?? '',
+    special: was?.special === true,
+    forMonth: was?.for ?? '',
+    note: was?.note ?? '',
+  }
+}
+
+/** Поля формы — в черновик. Чего у вида не бывает, в черновик не идёт: «особая» — только у расхода. */
+export function draftOfFields(fields: EntryFields): EntryDraft {
+  const { kind } = fields
+  const draft: EntryDraft = { kind, accountId: fields.accountId, amount: fields.amount }
+  if (fields.total) draft.period = { from: fields.from, to: fields.to }
+  else draft.date = fields.date
+  if (fields.time) draft.time = fields.time
+  if (fields.categoryId && kind !== 'transfer') draft.categoryId = fields.categoryId
+  if (fields.toAccountId && kind === 'transfer') draft.toAccountId = fields.toAccountId
+  if (fields.special && kind === 'expense') draft.special = true
+  if (fields.forMonth) draft.for = fields.forMonth
+  if (fields.note.trim()) draft.note = fields.note
   return draft
 }
 

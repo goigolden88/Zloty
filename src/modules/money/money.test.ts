@@ -4,6 +4,7 @@ import {
   currencyProblem,
   findCurrency,
   formatMoney,
+  majorText,
   MAX_DECIMALS,
   parseAmount,
   parseShown,
@@ -72,6 +73,13 @@ describe('разбор суммы из обычных единиц', () => {
   it('обратно в обычные единицы', () => {
     expect(toMajor(123456, 2)).toBe(1234.56)
     expect(toMajor(1, 8)).toBe(1e-8)
+  })
+
+  it('текстом — без степени и без лишних нулей', () => {
+    expect(majorText(99, 8)).toBe('0.00000099')
+    expect(majorText(150000, 2)).toBe('1500')
+    expect(majorText(1250, 2)).toBe('12.5')
+    expect(majorText(1500, 0)).toBe('1500')
   })
 })
 

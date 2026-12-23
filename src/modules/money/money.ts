@@ -97,6 +97,21 @@ export function toMajor(amount: number, decimals: number): number {
   return amount / 10 ** decimals
 }
 
+/**
+ * Минимальные единицы текстом обычных — для поля ввода и разбора `parseAmount`:
+ * 26890 при двух знаках → «268.9», 99 при восьми → «0.00000099».
+ *
+ * Собирается из цифр, а не делением: `String(99 / 1e8)` даёт «9.9e-7»,
+ * и такую сумму разбор уже не принимает.
+ */
+export function majorText(amount: number, decimals: number): string {
+  if (decimals === 0) return String(amount)
+  const digits = String(amount).padStart(decimals + 1, '0')
+  const frac = digits.slice(-decimals).replace(/0+$/, '')
+  const whole = digits.slice(0, -decimals)
+  return frac ? `${whole}.${frac}` : whole
+}
+
 // ─── Показ ─────────────────────────────────────────────────────────────────
 
 /**
