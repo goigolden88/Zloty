@@ -23,6 +23,11 @@
  * операции по нему не будет, а чужая покупка на ту же сумму ему не пара. Кто
  * платил, знают долги — такие чеки приходят сюда готовым набором `id`
  * (`paidByOthers`, `receipt-split.ts`).
+ *
+ * **Операцию чека удалили** — чек снова «без операции» (Р-63) и ведёт себя
+ * как только что загруженный. Удаление снимает связь само (`releaseReceipts`),
+ * а чеки, потерянные раньше, находит `withoutGoneEntry`: им проходят чеки
+ * на входе, дальше правила одни. Запись чека при этом не переписывается.
  */
 
 import { formatDate, plural } from '../shared/core/dates.ts'
@@ -43,6 +48,28 @@ export function daysBetween(a: string, b: string): number {
   const one = Date.parse(`${a}T00:00:00Z`)
   const two = Date.parse(`${b}T00:00:00Z`)
   return Number.isNaN(one) || Number.isNaN(two) ? Number.POSITIVE_INFINITY : Math.abs(one - two) / DAY
+}
+
+/** Тот же чек без операции; сама запись в базе не трогается. */
+function unlinked(receipt: Receipt): Receipt {
+  const next: Receipt = { ...receipt }
+  delete next.entryId
+  return next
+}
+
+/**
+ * Чеки, какими их видят правила: операция чека есть в базе и удалена — чек
+ * без операции. Операции в базе нет вовсе — чек по-прежнему привязан: она
+ * могла не доехать синхронизацией. Потому `entries` — вместе с надгробиями.
+ */
+export function withoutGoneEntries(receipts: readonly Receipt[], entries: readonly Entry[]): Receipt[] {
+  const gone = new Set(entries.filter((each) => each.deleted).map((each) => each.id))
+  return receipts.map((each) => (each.entryId !== undefined && gone.has(each.entryId) ? unlinked(each) : each))
+}
+
+/** То же для одного чека. */
+export function withoutGoneEntry(receipt: Receipt, entries: readonly Entry[]): Receipt {
+  return entries.some((each) => each.deleted && each.id === receipt.entryId) ? unlinked(receipt) : receipt
 }
 
 /** Операции, уже занятые живыми чеками, — кроме этого чека. */
@@ -130,7 +157,9 @@ export type LinkInput = {
   receipts: readonly Receipt[]
   /** Чеки, за которые платил другой (Р-71): операции не ищут. */
   others: ReadonlySet<string>
-  /** Операции базы. */
+  /** Ключи `ext` чеков, названных файлом: чек базы среди них загружают повторно. */
+  repeated: ReadonlySet<string>
+  /** Операции базы — с надгробиями: по ним видно, чья операция удалена. */
   entries: readonly Entry[]
   /** Пришедшие этим файлом — уже после сверки выписки. */
   incoming: readonly Entry[]
@@ -156,12 +185,16 @@ export type LinkResult = {
  * Привязка при импорте (Р-63, п. 6).
  *
  * Чеки базы без операции ищут её только среди пришедших: прежние операции
- * они уже видели, когда загружались. Новые чеки — среди базы, пришедших
- * и созданных этим же файлом. Чек базы идёт первым — он ждёт дольше.
- * Повторная загрузка той же выписки ничего не приносит — и не меняет.
+ * они уже видели, когда загружались. Чек, который загружают повторно, ищет
+ * и среди прежних: пока он числился за удалённой операцией, выписка могла
+ * принести свою. Операцию за наличные повтор не создаёт — её удалил человек.
+ * Новые чеки — среди базы, пришедших и созданных этим же файлом. Чек базы
+ * идёт первым — он ждёт дольше. Повторная загрузка той же выписки ничего
+ * не приносит — и не меняет.
  */
 export function linkReceipts(input: LinkInput): LinkResult {
-  const taken = takenEntries(input.receipts)
+  const receipts = withoutGoneEntries(input.receipts, input.entries)
+  const taken = takenEntries(receipts)
   const incoming = live(input.incoming)
   const created: Entry[] = []
   const out: Receipt[] = []
@@ -174,9 +207,10 @@ export function linkReceipts(input: LinkInput): LinkResult {
       text: `подходят ${count} ${plural(count, OPERATION_FORMS)} — привяжите на чеке`,
     })
 
-  for (const receipt of live(input.receipts)) {
+  for (const receipt of live(receipts)) {
     if (receipt.entryId || input.others.has(receipt.id)) continue
-    const found = receiptCandidates(receipt, incoming, taken)
+    const pool = input.repeated.has(receipt.ext) ? [...input.entries, ...incoming] : incoming
+    const found = receiptCandidates(receipt, pool, taken)
     if (found.length > 1) many(receipt, found.length)
     const [one] = found
     if (found.length !== 1 || !one) continue
@@ -257,6 +291,7 @@ const PAID_BY_OTHER = 'за чек платил другой — операци�
 /**
  * Что записать по «Привязать»: по свежему чтению базы, а не по экрану —
  * второй тап приходит раньше перерисовки (Р-60). Уже привязан — ничего.
+ * `entries` — с надгробиями: чек удалённой операции не привязан.
  * `others` — чеки, за которые платил другой, тоже по свежим долгам.
  */
 export function linkToWrite(
@@ -268,9 +303,9 @@ export function linkToWrite(
   now: string,
 ): ToWrite {
   if (!fresh || fresh.deleted) return { problem: 'чека больше нет' }
-  if (fresh.entryId) return { problem: 'уже привязан' }
+  if (withoutGoneEntry(fresh, entries).entryId) return { problem: 'уже привязан' }
   if (others.has(fresh.id)) return { problem: PAID_BY_OTHER }
-  const entry = entries.find((each) => each.id === entryId && !each.deleted)
+  const entry =entries.find((each) => each.id === entryId && !each.deleted)
   if (!entry) return { problem: 'операции больше нет' }
   if (takenEntries(receipts, fresh.id).has(entryId)) return { problem: 'операция уже привязана к другому чеку' }
   return { receipt: { ...fresh, entryId, updatedAt: now } }
@@ -279,6 +314,7 @@ export function linkToWrite(
 /**
  * Что записать по «Создать операцию сейчас» — то же создание, что у наличных,
  * для любого счёта. Уже привязан — ничего: двойной тап даёт одну операцию.
+ * `data.entries` — с надгробиями, как у «Привязать».
  */
 export function createToWrite(
   fresh: Receipt | undefined,
@@ -288,9 +324,9 @@ export function createToWrite(
   now: string,
 ): ToWrite {
   if (!fresh || fresh.deleted) return { problem: 'чека больше нет' }
-  if (fresh.entryId) return { problem: 'уже привязан' }
+  if (withoutGoneEntry(fresh, data.entries).entryId) return { problem: 'уже привязан' }
   if (others.has(fresh.id)) return { problem: PAID_BY_OTHER }
-  const made = entryFromReceipt(fresh, data, id, now)
+  const made= entryFromReceipt(fresh, data, id, now)
   if ('problem' in made) return { problem: made.problem }
   return { receipt: { ...fresh, entryId: made.entry.id, updatedAt: now }, entry: made.entry }
 }
@@ -299,12 +335,30 @@ export function createToWrite(
 export function unlinkToWrite(fresh: Receipt | undefined, now: string): ToWrite {
   if (!fresh || fresh.deleted) return { problem: 'чека больше нет' }
   if (!fresh.entryId) return { problem: 'уже отвязан' }
-  const receipt: Receipt = { ...fresh, updatedAt: now }
-  delete receipt.entryId
-  return { receipt }
+  return { receipt: { ...unlinked(fresh), updatedAt: now } }
 }
 
-/** Живые чеки, которые ждут операцию, — для «Месяца»; свежие сверху. Оплаченные другим её не ждут (Р-71). */
+/**
+ * Что записать по «Удалить насовсем» до самой операции: её живые чеки — без
+ * неё. Сначала чеки, потом операция: оборвётся посередине — операция жива
+ * и без чека, а чек ждёт. Чеки — свежим чтением базы (Р-60).
+ */
+export function releaseReceipts(entryId: string, receipts: readonly Receipt[], now: string): Receipt[] {
+  return live(receipts)
+    .filter((each) => each.entryId === entryId)
+    .map((each) => ({ ...unlinked(each), updatedAt: now }))
+}
+
+/** Что будет с чеком, если удалить его операцию, — до нажатия. Платил другой — чек живёт у траты (Р-71). */
+export function releaseNote(receipt: Pick<Receipt, 'id' | 'shop' | 'date'>, others: ReadonlySet<string>): string {
+  const title = `Чек «${receiptTitle(receipt)}» останется`
+  return others.has(receipt.id) ? `${title} в комнате «Долгов»` : `${title} — он вернётся в «Чеки без операции»`
+}
+
+/**
+ * Живые чеки, которые ждут операцию, — для «Месяца»; свежие сверху. Оплаченные
+ * другим её не ждут (Р-71). Чеки — уже прошедшие `withoutGoneEntries`.
+ */
 export function unlinkedReceipts(receipts: readonly Receipt[], others: ReadonlySet<string>): Receipt[] {
   return live(receipts)
     .filter((each) => !each.entryId && !others.has(each.id))

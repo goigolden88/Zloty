@@ -11,8 +11,11 @@ import {
   RECEIPT_DAYS,
   receiptHeadline,
   receiptOf,
+  releaseNote,
+  releaseReceipts,
   unlinkedReceipts,
   unlinkToWrite,
+  withoutGoneEntries,
   type LinkInput,
 } from './receipt-links.ts'
 
@@ -66,6 +69,7 @@ function input(over: Partial<LinkInput> = {}): LinkInput {
     fresh: [],
     receipts: [],
     others: NOBODY,
+    repeated: new Set(),
     entries: [],
     incoming: [],
     accounts: [CASH, BANK],
@@ -294,6 +298,73 @@ describe('чек, за который платил другой (Р-71)', () => 
     expect(linkWith(receipt(), 'e1', [entry()], [], others, NOW)).toEqual({ problem })
     const data = { accounts: [CASH, BANK], currencies: [RUB], categories: [FOOD], entries: [] }
     expect(createWith(receipt(), data, 'id', others, NOW)).toEqual({ problem })
+  })
+})
+
+describe('операцию чека удалили — чек снова ждёт', () => {
+  const lost = receipt({ entryId: 'gone' })
+  const gone = entry({ id: 'gone', deleted: true })
+  const data = { accounts: [CASH, BANK], currencies: [RUB], categories: [FOOD], entries: [gone] }
+  const waiting = (entries: Entry[]) => unlinkedReceipts(withoutGoneEntries([lost], entries), NOBODY).map((each) => each.id)
+
+  it('есть в базе и удалена — в ждущих; жива или в базе нет вовсе — не в ждущих', () => {
+    expect(waiting([gone])).toEqual(['r1'])
+    expect(waiting([entry({ id: 'gone' })])).toEqual([])
+    // Не доехала синхронизацией: чек по-прежнему привязан.
+    expect(waiting([])).toEqual([])
+    expect(waiting([entry({ id: 'other', deleted: true })])).toEqual([])
+  })
+
+  it('сама запись чека не меняется', () => {
+    withoutGoneEntries([lost], [gone])
+    expect(lost.entryId).toBe('gone')
+  })
+
+  it('выписка с той же покупкой его привязывает; операции в базе нет — нет', () => {
+    const result = linkReceipts(input({ receipts: [lost], entries: [gone], incoming: [entry()] }))
+    expect(result.linked).toBe(1)
+    expect(result.receipts).toEqual([{ ...lost, entryId: 'e1', updatedAt: NOW }])
+    expect(linkReceipts(input({ receipts: [lost], incoming: [entry()] })).linked).toBe(0)
+  })
+
+  it('повторная загрузка чека ищет и среди прежних операций, но за наличные новую не создаёт', () => {
+    const repeated = new Set([lost.ext])
+    const found = linkReceipts(input({ receipts: [lost], repeated, entries: [gone, entry()] }))
+    expect(found.receipts.map((each) => each.entryId)).toEqual(['e1'])
+    expect(linkReceipts(input({ receipts: [lost], entries: [gone, entry()] })).linked).toBe(0)
+    const cash = linkReceipts(input({ receipts: [{ ...lost, accountId: 'cash' }], repeated, entries: [gone] }))
+    expect(cash.receipts).toEqual([])
+    expect(cash.entries).toEqual([])
+  })
+
+  it('«Привязать к…» и «Создать операцию сейчас» дают запись, а не «уже привязан»', () => {
+    const linked = linkToWrite(lost, 'e1', [gone, entry()], [lost], NOW)
+    expect('receipt' in linked && linked.receipt.entryId).toBe('e1')
+    const made = createToWrite(lost, data, 'made', NOW)
+    expect('receipt' in made && [made.receipt.entryId, made.entry?.id]).toEqual(['made', 'made'])
+    // Второй тап: операция уже есть и жива.
+    const again = 'receipt' in made ? made.receipt : undefined
+    expect(createToWrite(again, { ...data, entries: [gone, entry({ id: 'made' })] }, 'twice', NOW)).toEqual({ problem: 'уже привязан' })
+    // Операции в базе нет вовсе — чек занят.
+    expect(createToWrite(lost, { ...data, entries: [] }, 'id', NOW)).toEqual({ problem: 'уже привязан' })
+  })
+
+  it('«Удалить насовсем»: её живые чеки — без операции, чужие не трогаются, второй тап — ничего', () => {
+    const own = receipt({ entryId: 'e1' })
+    const { entryId: _entryId, ...bare } = own
+    const list = [own, receipt({ id: 'r2', ext: 'x2', entryId: 'e2' }), receipt({ id: 'r3', ext: 'x3', entryId: 'e1', deleted: true })]
+    const later = '2026-12-20T10:00:00.000Z'
+    const released = releaseReceipts('e1', list, later)
+    expect(released).toEqual([{ ...bare, updatedAt: later }])
+    expect('entryId' in (released[0] ?? {})).toBe(false)
+    expect(releaseReceipts('e1', released, later)).toEqual([])
+  })
+
+  it('до нажатия сказано, где чек останется', () => {
+    expect(releaseNote(receipt(), NOBODY)).toBe(
+      'Чек «Магазин у дома, 18.12.2026» останется — он вернётся в «Чеки без операции»',
+    )
+    expect(releaseNote(receipt(), new Set(['r1']))).toBe('Чек «Магазин у дома, 18.12.2026» останется в комнате «Долгов»')
   })
 })
 

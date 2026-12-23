@@ -220,6 +220,16 @@ function plainKey(accountId: string, date: string, time: string | undefined, tot
   return [accountId, date, time ?? '', String(total), text].join(':')
 }
 
+/**
+ * Ключи `ext` всех чеков файла, и уже загруженных тоже: повторно загруженный
+ * чек ищет операцию заново (`summary/receipt-links.ts`), а раздел его лишь
+ * считает в «Уже есть». Разбор тот же — на базе без чеков.
+ */
+export function receiptKeys(raw: unknown, data: ReceiptsImportData): Set<string> {
+  const plan = importReceipts(raw, { ...data, receipts: [] }, { newId: () => '', now: '' })
+  return new Set((plan.writes.receipts ?? []).map((each) => each.ext))
+}
+
 export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: ImportContext): Plan {
   const section = receiptsImportSpec.section
   const { records, issues } = recordsOf(section, raw)

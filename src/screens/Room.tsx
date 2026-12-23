@@ -46,6 +46,7 @@ import { findCurrency, formatMoney, parseAmount, toMajor } from '../modules/mone
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { withoutGoneEntry } from '../summary/receipt-links.ts'
 import { paidByOthers, payerProblem } from '../summary/receipt-split.ts'
 import { receiptEntries, roomLinks } from '../summary/room-links.ts'
 import { CopyText } from './CopyText.tsx'
@@ -152,8 +153,9 @@ export function Room() {
  * Удалить можно только закрытую комнату и только без связей с учётом (Р-57):
  * иначе тихо поменялись бы итоги прошлых месяцев — доля операции стала бы
  * «связь никуда не ведёт». Связь считается любая — и ручная, и от разделённого
- * чека (Р-69). Операции читаются лишь здесь, у закрытой комнаты, и при
- * удалении траты или события (`SureDelete`): остальному экрану они не нужны.
+ * чека (Р-69). Операции читаются лишь здесь, у закрытой комнаты, при
+ * удалении траты или события (`SureDelete`) и у открытого чека
+ * (`SpendReceipt`): остальному экрану они не нужны.
  */
 function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
   const entries = useEntries()
@@ -447,7 +449,11 @@ function EventCard({
     const me = selfOf(data.people)
     if (editing && me && draft.payerId !== editing.payerId) {
       // Трата чека с операцией: платил я, иначе операции бы не было (Р-71).
-      const problem = payerProblem(await db.get('receipts', editing.id), draft.payerId, me.id)
+      // Удалённая операция не в счёт — отвязывать её не нужно.
+      const fresh = await db.get('receipts', editing.id)
+      const entry = fresh?.entryId ? await db.get('entries', fresh.entryId) : undefined
+      const receipt = fresh && withoutGoneEntry(fresh, entry ? [entry] : [])
+      const problem = payerProblem(receipt, draft.payerId, me.id)
       if (problem) return problem
     }
     const record = editing ? updateSpend(editing, draft) : createSpend(event.id, draft)
@@ -564,6 +570,26 @@ function EventCard({
   )
 }
 
+/**
+ * Открытый чек траты. Операции читаются ради одного: удалённая — не повод
+ * говорить «у чека есть операция» и запрещать смену плательщика (Р-71).
+ */
+function SpendReceipt({ receipt, data, checks }: { receipt: Receipt; data: DebtsData; checks: Checks }) {
+  const entries = useEntries()
+  if (entries.status === 'loading') return <p className="muted">Читаю…</p>
+  if (entries.status === 'failed') return <p className="error">{entries.error}</p>
+
+  return (
+    <ReceiptLines
+      receipt={withoutGoneEntry(receipt, entries.all)}
+      entry={null}
+      debts={data}
+      goods={checks.goods}
+      currencies={checks.currencies}
+    />
+  )
+}
+
 function SpendLine({
   spend,
   event,
@@ -607,15 +633,7 @@ function SpendLine({
         <div className="muted">
           {[...shares].map(([personId, share]) => `${nameOf(people, personId)} ${money(share)}`).join(' · ')}
         </div>
-        {receipt && lines && (
-          <ReceiptLines
-            receipt={receipt}
-            entry={null}
-            debts={data}
-            goods={checks.goods}
-            currencies={checks.currencies}
-          />
-        )}
+        {receipt && lines && <SpendReceipt receipt={receipt} data={data} checks={checks} />}
       </div>
       <div className="row row--wrap">
         <strong>{money(spend.amount)}</strong>

@@ -24,7 +24,8 @@ import { useDebts } from '../modules/debts/useDebts.ts'
 import { linkChoices, linkNote } from '../summary/links.ts'
 import { entryLinks } from '../summary/shares.ts'
 import { amountWarning, carriedText, entrySnippet, mergeCandidates, mergeEntries } from '../summary/entry-merge.ts'
-import { receiptHeadline, receiptOf } from '../summary/receipt-links.ts'
+import { receiptHeadline, receiptOf, releaseNote, releaseReceipts } from '../summary/receipt-links.ts'
+import { paidByOthers } from '../summary/receipt-split.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { specialNote } from '../modules/ledger/feed.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
@@ -639,6 +640,19 @@ function EntryLine({
   const link = linkNote(entry, debts, ledger.currencies, receipts)
   // Трата периода называет его (Р-55): особая она не флагом, а датой.
   const special = specialNote(entry, specials)
+  const [error, setError] = useState('')
+  const { busy, once } = useOnce()
+
+  // Сначала чек без операции, потом сама операция: оборвётся посередине —
+  // операция жива, а чек ждёт. Чеки — из базы, а не с экрана (Р-60).
+  async function remove() {
+    await once(async () => {
+      setError('')
+      const released = releaseReceipts(entry.id, await db.getAll('receipts'), nowIso())
+      await db.putMany('receipts', released)
+      await db.remove('entries', entry.id)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
 
   return (
     <li className="line">
@@ -674,14 +688,16 @@ function EntryLine({
             onDone={() => setMerging(false)}
           />
         )}
+        {asking && receipt && <p className="basis">{releaseNote(receipt, paidByOthers(debts))}</p>}
+        {error && <p className="error">{error}</p>}
       </div>
 
       {asking ? (
-        <div className="row">
-          <button type="button" className="btn--danger" onClick={() => void db.remove('entries', entry.id)}>
+        <div className="row row--wrap">
+          <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>
             Удалить насовсем
           </button>
-          <button type="button" onClick={() => setAsking(false)}>
+          <button type="button" className="btn" onClick={() => setAsking(false)}>
             Оставить
           </button>
         </div>

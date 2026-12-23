@@ -58,11 +58,12 @@ import {
   TOTAL_FORMS,
   type LedgerImportData,
 } from './modules/ledger/import.ts'
-import { linkReceipts } from './summary/receipt-links.ts'
+import { linkReceipts, unlinkedReceipts, withoutGoneEntries } from './summary/receipt-links.ts'
 import { paidByOthers } from './summary/receipt-split.ts'
 import {
   importReceipts,
   RECEIPT_FORMS,
+  receiptKeys,
   receiptsImportSpec,
   receiptsSpecs,
   type ReceiptsImportData,
@@ -222,7 +223,9 @@ export function planImport(text: string, data: Data, ctx: ImportContext): Plan {
   const plan = withChecks(mergeResults(results), sections[checksImportSpec.section], forChecks)
   // Чеки — последними: им нужны операции, уже прошедшие сверку, а операция,
   // созданная чеком за наличные, в сверку выписки не идёт (Р-16, Р-63).
-  return withReceipts(withReplacedTotals(plan, data, ctx.now), current, data, ctx)
+  const named = sections[receiptsImportSpec.section]
+  const repeated = named === undefined ? new Set<string>() : receiptKeys(named, receiptsData(current))
+  return withReceipts(withReplacedTotals(plan, data, ctx.now), repeated, current, data, ctx)
 }
 
 /**
@@ -290,26 +293,35 @@ function withReplacedTotals(plan: Plan, data: Data, now: string): Plan {
  * Привязка чеков к операциям (Р-63, п. 6) — `summary/receipt-links.ts`.
  *
  * Новый чек ищет операцию в базе и в этом файле; чек базы без операции —
- * среди пришедших. Привязанный чек базы — «Изменится» (Я-07 ядра), операция
- * чека за наличные — «Добавится», несколько подходящих — заметка: выбирает
- * человек на чеке.
+ * среди пришедших, а названный этим же файлом (`repeated`) — и среди прежних.
+ * Операцию чека удалили — он тоже без операции. Привязанный чек базы —
+ * «Изменится» (Я-07 ядра), операция чека за наличные — «Добавится», несколько
+ * подходящих — заметка: выбирает человек на чеке.
  *
  * `current` — база вместе с разобранным файлом: справочники, заведённые им
  * же (счёт, категория), нужны созданию операции. Операции и чеки базы —
  * из `data`, пришедшие — из плана: он уже прошёл сверку и замену итогов.
  */
-function withReceipts(plan: Plan, current: Data, data: Data, ctx: ImportContext): Plan {
+function withReceipts(
+  plan: Plan,
+  repeated: ReadonlySet<string>,
+  current: Data,
+  data: Data,
+  ctx: ImportContext,
+): Plan {
   const fresh = plan.writes.receipts ?? []
   const incoming = (plan.writes.entries ?? []).filter((each) => !each.deleted)
   // Чек, за который платил другой, операции не ждёт (Р-71).
   const others = paidByOthers(data)
-  const waiting = data.receipts.some((each) => !each.deleted && !each.entryId && !others.has(each.id))
-  if (fresh.length === 0 && !(waiting && incoming.length > 0)) return plan
+  const waiting = unlinkedReceipts(withoutGoneEntries(data.receipts, data.entries), others)
+  const looking = incoming.length > 0 ? waiting : waiting.filter((each) => repeated.has(each.ext))
+  if (fresh.length === 0 && looking.length === 0) return plan
 
   const result = linkReceipts({
     fresh,
     receipts: data.receipts,
     others,
+    repeated,
     entries: data.entries,
     incoming,
     accounts: current.accounts,
