@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Entry, Receipt, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
-import { receiptEntries, roomLinks as linksOf } from './room-links.ts'
+import { isHeld, receiptEntries, roomLinks as linksOf } from './room-links.ts'
 
 /** Число ручных связей: чеков в этих проверках нет. */
 const roomLinks = (roomId: string, entries: Entry[], base: DebtsData) => linksOf(roomId, entries, base, []).all
@@ -95,6 +95,39 @@ describe('связи комнаты с учётом (Р-57)', () => {
 
   it('связь с уже удалённой тратой не в счёт: доля и так не считается', () => {
     expect(roomLinks('room-1', [entry(['spend-1'])], debts({ roomSpends: [{ ...spend, deleted: true }] }))).toBe(0)
+  })
+})
+
+describe('комнату держит своя доля, посчитанная расходом (Р-75)', () => {
+  const people = [
+    { id: ANYA, updatedAt: AT, name: 'Аня', self: true as const },
+    { id: BORYA, updatedAt: AT, name: 'Боря' },
+  ]
+  const byFriend: RoomSpend = { ...spend, payerId: BORYA }
+
+  it('платил друг — доля названа числом трат и суммой, и комната занята', () => {
+    const more: RoomSpend = { ...byFriend, id: 'spend-3', title: 'Вода', amount: 20000 }
+    const links = linksOf('room-1', [], debts({ people, roomSpends: [byFriend, more, otherSpend] }), [])
+    expect(links).toEqual({ all: 0, byReceipt: 0, friends: { count: 2, amount: 60000 } })
+    expect(isHeld(links)).toBe(true)
+  })
+
+  it('платил я, платил друг в другой комнате или трата удалена — комната свободна', () => {
+    for (const roomSpends of [
+      [spend, otherSpend],
+      [spend, { ...otherSpend, payerId: BORYA }],
+      [{ ...byFriend, deleted: true as const }],
+    ]) {
+      const links = linksOf('room-1', [], debts({ people, roomSpends }), [])
+      expect(links).toEqual({ all: 0, byReceipt: 0 })
+      expect(isHeld(links)).toBe(false)
+    }
+  })
+
+  it('на трату друга ссылается операция — держит она, доля второй раз не названа', () => {
+    const links = linksOf('room-1', [entry(['spend-1'])], debts({ people, roomSpends: [byFriend] }), [])
+    expect(links).toEqual({ all: 1, byReceipt: 0 })
+    expect(isHeld(links)).toBe(true)
   })
 })
 
