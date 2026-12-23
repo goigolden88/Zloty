@@ -2198,6 +2198,32 @@ async function scenario(profile) {
     line(linked, 'своя доля'),
   )
 
+  // Вторая операция той же траты (Р-72): пометка в списке и пояснение под ним.
+  // Связь не записывается: дальше прогон считает связи комнаты.
+  await act(`byText('button', 'Связать').click();`)
+  await sleep(600)
+  const takenLabel = await run(`(() => {
+    const pick = [...document.querySelectorAll('select')].find((each) =>
+      [...each.options].some((option) => option.textContent.includes('Мячи')));
+    return pick ? [...pick.options].find((option) => option.textContent.includes('Мячи')).textContent : 'списка нет';
+  })()`)
+  check('трата другой операции в «Связать» помечена', takenLabel.endsWith('уже связана'), takenLabel)
+  await act(`
+    const pick = [...document.querySelectorAll('select')].find((each) =>
+      [...each.options].some((option) => option.textContent.includes('Мячи')));
+    set(pick, [...pick.options].find((option) => option.textContent.includes('Мячи')).value);
+    pick.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await sleep(300)
+  const takenHint = await screen()
+  check(
+    'выбрать её можно, и сказано, что доля поделится',
+    has(takenHint, 'Эта трата уже связана с другой операцией'),
+    line(takenHint, 'уже связана'),
+  )
+  await act(`byText('button', 'Отмена').click();`)
+  await sleep(400)
+
   // ── Удаление закрытой комнаты (Р-57): у открытой кнопки нет, со связью
   //    с учётом — отказ с числом связей, без связей — подтверждение и
   //    возврат на «Долги».

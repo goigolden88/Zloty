@@ -66,7 +66,7 @@ export type Missing = { currency: string; date: string; count: number }
 export type Sum = {
   /** В базовой валюте. */
   amount: number
-  /** По скольким записям посчитано. */
+  /** По скольким записям посчитано. Операция с долей ноль сюда не входит (Р-72). */
   entries: number
   missing: Missing[]
 }
@@ -141,6 +141,16 @@ export function flowOf(entry: Entry, data: MonthData): Money {
   return data.shares?.get(entry.id) ?? entry.money
 }
 
+/**
+ * Идёт ли запись в поток (Р-72). Доля ноль — возврат, долг, перевод комнаты,
+ * чек, где моего нет, — не операция потока: в основание «по N операциям»
+ * она не входит и курса не требует. Перевод между своими счетами доли
+ * не имеет вовсе — он считается числом, а не суммой.
+ */
+function inFlow(entry: Entry, data: MonthData): boolean {
+  return entry.kind === 'transfer' || data.shares?.get(entry.id)?.amount !== 0
+}
+
 function sumOf(entries: readonly Entry[], data: MonthData): Sum {
   const missing = new Map<string, Missing>()
   let amount = 0
@@ -164,9 +174,13 @@ function sumOf(entries: readonly Entry[], data: MonthData): Sum {
 
 // ─── Отбор записей ─────────────────────────────────────────────────────────
 
-/** Операции месяца: по дате. Итоги периодов сюда не входят — они не дробятся. */
-function operationsOf(entries: readonly Entry[], month: string): Entry[] {
-  return entries.filter((each) => !each.deleted && each.date?.startsWith(`${month}-`))
+/**
+ * Операции потока за месяц: по дате. Итоги периодов сюда не входят — они
+ * не дробятся; операции с долей ноль — тоже (`inFlow`). Отбор один на все
+ * расчёты: иначе месяц из одних возвратов стал бы где-то месяцем с нулём.
+ */
+function operationsOf(data: MonthData, month: string): Entry[] {
+  return data.entries.filter((each) => !each.deleted && each.date?.startsWith(`${month}-`) && inFlow(each, data))
 }
 
 /** Итоги периодов, задевающие месяц. Числами месяца они не становятся. */
@@ -364,7 +378,7 @@ export function monthReport(
   today?: string,
   through?: string | null,
 ): MonthReport {
-  const operations = operationsOf(data.entries, month)
+  const operations = operationsOf(data,month)
 
   const income = sumOf(operations.filter((each) => each.kind === 'income'), data)
   const expenses = operations.filter((each) => each.kind === 'expense')
@@ -439,7 +453,7 @@ export function monthSpecials(data: MonthData, month: string): MonthSpecials {
   const last = lastDayOf(month)
   const touching = liveSpecials(data.specials ?? []).filter((each) => each.from <= last && first <= each.to)
 
-  const expenses = operationsOf(data.entries, month).filter((each) => each.kind === 'expense')
+  const expenses = operationsOf(data,month).filter((each) => each.kind === 'expense')
   const byPeriod = new Map<string, Entry[]>()
   const outside: Entry[] = []
 
@@ -539,7 +553,7 @@ export function observations(
     // наблюдение (Р-20). Считать оба значило бы усреднить неполный месяц
     // выписки вместе с целым периодом, который его же и накрывает.
     if (ownsMonth(totalsTouching(data.entries, cursor), cursor)) continue
-    const all = operationsOf(data.entries, cursor).filter((each) => each.kind === 'expense' && !special(each, data))
+    const all = operationsOf(data,cursor).filter((each) => each.kind === 'expense' && !special(each, data))
     const expenses = all.filter((each) => !(each.recurringId !== undefined && without.has(each.recurringId)))
     excluded += all.length - expenses.length
     if (expenses.length === 0) continue
@@ -554,25 +568,35 @@ export function observations(
   // таблицы. Берутся те, что начались раньше этого месяца и им не владеют
   // (Р-20). Прежнее «кончился раньше первого числа» отбрасывало период,
   // кончающийся ровно первым числом, — то есть самый свежий период истории.
-  const totals = data.entries.filter(
-    (each) =>
-      !each.deleted &&
-      each.kind === 'expense' &&
-      !special(each, data) &&
-      each.period &&
-      each.period.from < `${month}-01` &&
-      !ownsMonth([each], month),
+  //
+  // Итоги с одними и теми же датами — одно наблюдение с общей суммой: это
+  // один промежуток, записанный частями, а не два месяца подешевле.
+  const byDates = new Map<string, { period: { from: string; to: string }; totals: Entry[] }>()
+  for (const each of data.entries) {
+    const period = each.period
+    if (each.deleted || each.kind !== 'expense' || !period) continue
+    if (special(each, data) || !inFlow(each, data)) continue
+    if (period.from >= `${month}-01` || ownsMonth([each], month)) continue
+    const key = `${period.from}:${period.to}`
+    const was = byDates.get(key)
+    if (was) was.totals.push(each)
+    else byDates.set(key, { period: { from: period.from, to: period.to }, totals: [each] })
+  }
+
+  // Последние — по дате конца, а не по порядку записи: историю вносят
+  // и задним числом.
+  const spans = [...byDates.values()].sort(
+    (a, b) => a.period.to.localeCompare(b.period.to) || a.period.from.localeCompare(b.period.from),
   )
-  for (const total of totals.slice(-count)) {
-    const period = total.period
-    if (!period) continue
-    const result = toBase(total, data)
-    if ('missing' in result) continue
+  for (const { period, totals } of spans.slice(-count)) {
+    const sum = sumOf(totals, data)
+    missing.push(...sum.missing)
+    if (sum.entries === 0) continue
     found.push({
       kind: 'period',
       label: `${period.from} — ${period.to}`,
       end: period.to,
-      monthly: perMonth(result.amount, period),
+      monthly: perMonth(sum.amount, period),
     })
   }
 
@@ -723,7 +747,7 @@ export function growthByCategory(
   for (let step = 0; step < count; step++) {
     cursor = previousMonth(cursor)
     if (ownsMonth(totalsTouching(data.entries, cursor), cursor)) continue
-    if (operationsOf(data.entries, cursor).some((each) => each.kind === 'expense')) past.push(cursor)
+    if (operationsOf(data,cursor).some((each) => each.kind === 'expense')) past.push(cursor)
   }
 
   if (past.length < least) return { rows: [], months: past.length, dropped: 0 }
@@ -737,7 +761,7 @@ export function growthByCategory(
   const meanOf = (months: readonly string[]) => {
     const sums = new Map<string, number>()
     for (const each of months) {
-      for (const [categoryId, amount] of byCategory(operationsOf(data.entries, each), data, without)) {
+      for (const [categoryId, amount] of byCategory(operationsOf(data,each), data, without)) {
         sums.set(categoryId, (sums.get(categoryId) ?? 0) + amount)
       }
     }
@@ -842,7 +866,7 @@ export function overUsual(
     // Тем же правилом, что и наблюдения: месяц, которым владеет период,
     // своих чисел по категориям не имеет — период их не разложен (Р-20).
     if (ownsMonth(totalsTouching(data.entries, cursor), cursor)) continue
-    if (operationsOf(data.entries, cursor).some((each) => each.kind === 'expense')) past.push(cursor)
+    if (operationsOf(data,cursor).some((each) => each.kind === 'expense')) past.push(cursor)
   }
 
   const empty: OverUsualReport = { months: past.length, running, over: [], fresh: [], rare: 0 }
@@ -852,7 +876,7 @@ export function overUsual(
 
   // Этот месяц берётся за тот же срок, что и урезанное обычное: иначе
   // сравниваются разные промежутки и каждая категория «выше обычного».
-  const now = byCategory(within(operationsOf(data.entries, month), spanEnd(month, running)), data)
+  const now = byCategory(within(operationsOf(data,month), spanEnd(month, running)), data)
 
   // Не только сумма за прошлые месяцы, но и в скольких месяцах категория
   // вообще встречалась: разовый платёж, размазанный по шести месяцам, даёт
@@ -860,7 +884,7 @@ export function overUsual(
   const before = new Map<string, number>()
   const seen = new Map<string, number>()
   for (const each of past) {
-    for (const [categoryId, amount] of byCategory(operationsOf(data.entries, each), data)) {
+    for (const [categoryId, amount] of byCategory(operationsOf(data,each), data)) {
       before.set(categoryId, (before.get(categoryId) ?? 0) + amount)
       if (amount !== 0) seen.set(categoryId, (seen.get(categoryId) ?? 0) + 1)
     }
@@ -938,7 +962,7 @@ export function monthlyExpenses(data: MonthData, month: string, count: number): 
   const bars: { month: string; amount: number }[] = []
   let cursor = month
   for (let step = 0; step < count; step++) {
-    const expenses = operationsOf(data.entries, cursor).filter((each) => each.kind === 'expense')
+    const expenses = operationsOf(data,cursor).filter((each) => each.kind === 'expense')
     bars.unshift({ month: cursor, amount: sumOf(expenses, data).amount })
     cursor = previousMonth(cursor)
   }

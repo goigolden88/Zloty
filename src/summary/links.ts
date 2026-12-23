@@ -25,6 +25,8 @@ export type LinkChoice = {
   label: string
   /** Для сортировки по близости к дате операции. */
   date: string
+  /** Трата уже связана с другой операцией: выбрать можно, но доля поделится (Р-72). */
+  taken: boolean
 }
 
 const live = <T extends { deleted?: boolean }>(list: readonly T[]): T[] => list.filter((each) => !each.deleted)
@@ -36,15 +38,35 @@ const daysApart = (a: string, b: string): number => {
 }
 
 /**
+ * На что уже ссылаются другие живые операции — руками или разделённым чеком.
+ * Сама операция не в счёт: её связь — та, что сейчас и меняют.
+ */
+export function linkedByOthers(
+  entry: Entry,
+  entries: readonly Entry[],
+  debts: DebtsData,
+  receipts: readonly Receipt[],
+): Set<string> {
+  const linkOf = entryLinks(debts, receipts)
+  return new Set(
+    live(entries)
+      .filter((each) => each.id !== entry.id)
+      .flatMap((each) => linkOf(each).refs),
+  )
+}
+
+/**
  * Всё, с чем можно связать операцию, ближайшее по дате — первым.
  *
  * `near` — дата операции: чаще всего нужная трата случилась в тот же день,
- * и листать за ней весь год незачем.
+ * и листать за ней весь год незачем. `linked` — что уже занято другими
+ * (`linkedByOthers`): у траты об этом сказано в названии (Р-72).
  */
 export function linkChoices(
   debts: DebtsData,
   currencies: readonly Currency[],
   near?: string,
+  linked: ReadonlySet<string> = new Set(),
 ): LinkChoice[] {
   const show = (money: Money) => formatMoney(money, findCurrency(currencies, money.currency))
   const rooms = new Map(live(debts.rooms).map((each) => [each.id, each]))
@@ -54,13 +76,16 @@ export function linkChoices(
   for (const spend of live(debts.roomSpends)) {
     const room = rooms.get(events.get(spend.eventId)?.roomId ?? '')
     if (!room) continue
+    const taken = linked.has(spend.id)
     out.push({
       id: spend.id,
       group: 'Траты комнат',
       date: spend.date,
+      taken,
       label:
         `${formatDateLoose(spend.date)} · ${spend.title} · ${room.name} · ` +
-        show({ amount: spend.amount, currency: room.currency }),
+        show({ amount: spend.amount, currency: room.currency }) +
+        (taken ? ' · уже связана' : ''),
     })
   }
 
@@ -70,6 +95,7 @@ export function linkChoices(
       id: loan.id,
       group: 'Долги и возвраты',
       date: loan.date,
+      taken: false,
       // Двоеточием, а не «дал Боре»: имя склонять нечем, и «дал Боря»
       // читается как ошибка.
       label:
@@ -87,6 +113,7 @@ export function linkChoices(
       id: repayment.id,
       group: 'Долги и возвраты',
       date: repayment.date,
+      taken: false,
       label:
         `${formatDateLoose(repayment.date)} · ` +
         `${loan.direction === 'lent' ? 'вернули мне' : 'вернул я'}: ${who} · ${show(repayment.money)}`,
@@ -100,6 +127,7 @@ export function linkChoices(
       id: transfer.id,
       group: 'Долги и возвраты',
       date: transfer.date,
+      taken: false,
       label:
         `${formatDateLoose(transfer.date)} · ${nameOf(debts.people, transfer.fromId)} → ` +
         `${nameOf(debts.people, transfer.toId)} · ${room.name} · ` +
@@ -117,12 +145,16 @@ export function linkChoices(
  * `null` — операция ни с чем не связана. Связь, ведущая в никуда, тоже
  * называется: она означает, что в расход операция вошла целиком. Связь
  * от разделённого чека (Р-69) — та же строка и «по чеку».
+ *
+ * `amounts` — доли расчёта (`ownShares`): трату оплатили несколькими
+ * операциями — под каждой стоит её часть, та, что и вошла в расход (Р-72).
  */
 export function linkNote(
   entry: Entry,
   debts: DebtsData,
   currencies: readonly Currency[],
   receipts: readonly Receipt[],
+  amounts?: ReadonlyMap<string, Money>,
 ): string | null {
   const { refs, byReceipt } = entryLinks(debts, receipts)(entry)
   if (refs.length === 0) return null
@@ -180,5 +212,12 @@ export function linkNote(
   if (!known) return 'связь ведёт в никуда: записи больше нет, и в расход операция вошла целиком'
   if (!me) return `${parts.join(', ')} · доля не посчитана: нет пометки «это я»${source}`
   if (currency === '') return `${parts.join(', ')} · в расход и доход не входит`
+  const own = amounts?.get(entry.id)
+  if (own && own.amount !== share) {
+    return (
+      `своя доля ${show(own)} · ${parts.join(', ')}${source}` +
+      ` · это часть от ${show({ amount: share, currency })}: трата оплачена несколькими операциями`
+    )
+  }
   return `своя доля ${show({ amount: share, currency })} · ${parts.join(', ')}${source}`
 }

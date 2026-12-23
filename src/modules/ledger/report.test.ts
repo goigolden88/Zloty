@@ -6,6 +6,7 @@ import { monthReportText, REPORT_PROMPT, type ReportInput } from './report.ts'
 /** Суммы, счета и категории выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
 const RUB: Currency = { id: 'c1', updatedAt: AT, code: 'RUB', name: 'Рубль', decimals: 2, order: 0 }
+const USD: Currency = { id: 'c2', updatedAt: AT, code: 'USD', name: 'Доллар', decimals: 2, order: 1 }
 
 let seq = 0
 function entry(fields: Partial<Entry> & { kind: Entry['kind']; amount: number }): Entry {
@@ -28,6 +29,7 @@ function input(entries: Entry[], over: Partial<ReportInput> = {}): ReportInput {
     currencies: [RUB],
     report: monthReport(data, '2026-09'),
     usual: usualMonth(seen.list, seen.missing),
+    usualMissing: seen.missing,
     need: null,
     growth: null,
     categories: { rows: [], months: 0 },
@@ -226,16 +228,76 @@ describe('отчёт месяца (Р-29)', () => {
     )
     expect(text).toContain('- Связь: ждали 515,00 ₽, не внесено')
   })
+
+  // Регулярный доход 500 $ стоял как «ждали 500,00 ₽».
+  it('ожидаемое регулярной — в её валюте, а не в основной', () => {
+    const text = flat(
+      monthReportText(
+        input(list, {
+          currencies: [RUB, USD],
+          due: [
+            {
+              recurring: {
+                id: 'r2',
+                updatedAt: AT,
+                name: 'Стипендия',
+                categoryId: 'pay',
+                expected: { amount: 50000, currency: 'USD' },
+                every: { months: 1 },
+                from: '2026-01',
+                order: 0,
+              },
+              entries: [],
+              paid: 0,
+            },
+          ],
+        }),
+      ),
+    )
+    expect(text).toContain('- Стипендия: ждали 500,00 $, не внесено')
+  })
+
+  it('итог периода — в своей валюте; без курса назван и в обычном месяце', () => {
+    const dollars = { ...entry({ kind: 'expense', amount: 0, period: { from: '2026-08-10', to: '2026-09-05' } }), money: { amount: 70000, currency: 'USD' } }
+    const data: MonthData = { entries: [dollars], currencies: [RUB, USD], rates: [], base: 'RUB' }
+    const seen = observations(data, '2026-09')
+    const text = flat(
+      monthReportText(
+        input([], {
+          currencies: [RUB, USD],
+          report: monthReport(data, '2026-09'),
+          usual: usualMonth(seen.list, seen.missing),
+          usualMissing: seen.missing,
+        }),
+      ),
+    )
+    expect(text).toContain('- 700,00 $ за 10.08.2026 — 05.09.2026')
+    expect(text).toContain('- В обычный месяц не вошло 1: нет курса USD на 05.09.2026')
+  })
 })
 
 describe('долги в отчёте (Р-31)', () => {
   const spent = [entry({ kind: 'expense', amount: 300000, date: '2026-09-12', categoryId: 'food' })]
+  const none = { amount: 0, entries: 0, missing: [] }
+  const moved = { came: none, went: none }
+
+  it('возвраты и долги — своей строкой, нулевая сторона не пишется', () => {
+    const debts = { cut: { amount: 0, entries: 0 }, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0, noSelf: false }
+    const came = { amount: 100000, entries: 1, missing: [] }
+    const one = flat(monthReportText(input(spent, { debts: { ...debts, moved: { came, went: none } } })))
+    expect(one).toContain('- Возвраты и долги, не расход и не доход: пришло 1 000,00 ₽ по 1 операции\n')
+
+    const went = { amount: 500000, entries: 2, missing: [{ currency: 'USD', date: '2026-09-03', count: 1 }] }
+    const both = flat(monthReportText(input(spent, { debts: { ...debts, moved: { came, went } } })))
+    expect(both).toContain('пришло 1 000,00 ₽ по 1 операции, ушло 5 000,00 ₽ по 2 операциям\n')
+    expect(both).toContain('- В возвраты и долги не вошло 1: нет курса USD на 03.09.2026')
+  })
 
   it('чужая доля названа суммой и числом операций', () => {
     const text = flat(
       monthReportText(
         input(spent, {
-          debts: { cut: { amount: 200000, entries: 1 }, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0, noSelf: false },
+          debts: { cut: { amount: 200000, entries: 1 }, moved, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0, noSelf: false },
         }),
       ),
     )
@@ -246,7 +308,7 @@ describe('долги в отчёте (Р-31)', () => {
     const text = flat(
       monthReportText(
         input(spent, {
-          debts: { cut: { amount: 0, entries: 0 }, owedToMe: 700000, owedByMe: 100000, broken: 0, mixed: 0, noSelf: false },
+          debts: { cut: { amount: 0, entries: 0 }, moved, owedToMe: 700000, owedByMe: 100000, broken: 0, mixed: 0, noSelf: false },
         }),
       ),
     )
@@ -257,11 +319,12 @@ describe('долги в отчёте (Р-31)', () => {
     const text = flat(
       monthReportText(
         input(spent, {
-          debts: { cut: { amount: 0, entries: 0 }, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0, noSelf: false },
+          debts: { cut: { amount: 0, entries: 0 }, moved, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0, noSelf: false },
         }),
       ),
     )
     expect(text).not.toContain('За компанию')
+    expect(text).not.toContain('Возвраты и долги')
     expect(text).not.toContain('Долги на конец месяца')
   })
 
@@ -269,7 +332,7 @@ describe('долги в отчёте (Р-31)', () => {
     const text = flat(
       monthReportText(
         input(spent, {
-          debts: { cut: { amount: 0, entries: 0 }, owedToMe: 0, owedByMe: 0, broken: 2, mixed: 0, noSelf: false },
+          debts: { cut: { amount: 0, entries: 0 }, moved, owedToMe: 0, owedByMe: 0, broken: 2, mixed: 0, noSelf: false },
         }),
       ),
     )
@@ -281,7 +344,7 @@ describe('долги в отчёте (Р-31)', () => {
     const text = flat(
       monthReportText(
         input(spent, {
-          debts: { cut: { amount: 0, entries: 0 }, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0, noSelf: true },
+          debts: { cut: { amount: 0, entries: 0 }, moved, owedToMe: 0, owedByMe: 0, broken: 0, mixed: 0, noSelf: true },
         }),
       ),
     )
