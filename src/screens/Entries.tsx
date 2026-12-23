@@ -92,11 +92,11 @@ export function Entries() {
 
       {!searching && (
         <div className="row month-row">
-          <button type="button" onClick={() => setMonth(addMonths(month, -1))} aria-label="Прошлый месяц">
+          <button type="button" className="btn" onClick={() => setMonth(addMonths(month, -1))} aria-label="Прошлый месяц">
             ←
           </button>
           <b>{formatMonth(month)}</b>
-          <button type="button" onClick={() => setMonth(addMonths(month, 1))} aria-label="Следующий месяц">
+          <button type="button" className="btn" onClick={() => setMonth(addMonths(month, 1))} aria-label="Следующий месяц">
             →
           </button>
         </div>
@@ -130,7 +130,7 @@ export function Entries() {
             />
           ) : (
             <div className="row">
-              <button type="button" className="btn--primary" onClick={() => setAdding(true)}>
+              <button type="button" className="btn btn--primary" onClick={() => setAdding(true)}>
                 Внести
               </button>
             </div>
@@ -144,7 +144,7 @@ export function Entries() {
               aria-label="Найти по всей истории"
             />
             {searching && (
-              <button type="button" onClick={() => setQuery('')}>
+              <button type="button" className="btn" onClick={() => setQuery('')}>
                 Сбросить
               </button>
             )}
@@ -252,7 +252,7 @@ function Search({
                   </div>
                   {entry && (
                     <div className="row row--wrap">
-                      <button type="button" onClick={() => onEdit(entry)}>
+                      <button type="button" className="btn" onClick={() => onEdit(entry)}>
                         Изменить
                       </button>
                     </div>
@@ -350,7 +350,7 @@ function RecurringBlock({
               )}
             </div>
             {one.entries.length === 0 && (
-              <button type="button" disabled={busy} onClick={() => void enterOne(one)}>
+              <button type="button" className="btn" disabled={busy} onClick={() => void enterOne(one)}>
                 Внести
               </button>
             )}
@@ -360,7 +360,7 @@ function RecurringBlock({
 
       {left.length > 1 && (
         <div className="row">
-          <button type="button" className="btn--primary" disabled={busy} onClick={() => void all()}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void all()}>
             Внести все — {left.length}
           </button>
         </div>
@@ -575,14 +575,14 @@ function MergePicker({
           {candidates.map((each) => (
             <li key={each.id} className="line">
               <div className="line__main">{mergeLine(ledger, each)}</div>
-              <button type="button" onClick={() => setChosen(each)}>
+              <button type="button" className="btn" onClick={() => setChosen(each)}>
                 Выбрать
               </button>
             </li>
           ))}
         </ul>
         <div className="row">
-          <button type="button" onClick={onDone}>
+          <button type="button" className="btn" onClick={onDone}>
             Отмена
           </button>
         </div>
@@ -613,11 +613,11 @@ function MergePicker({
       )}
       {error && <p className="error">{error}</p>}
       <div className="form__actions">
-        <button type="button" onClick={onDone}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
         {!('problem' in plan) && (
-          <button type="button" className="btn--primary" disabled={busy} onClick={() => void merge(chosen)}>
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void merge(chosen)}>
             Слить
           </button>
         )}
@@ -730,23 +730,23 @@ function EntryLine({
         </div>
       ) : (
         <div className="row row--wrap">
-          <button type="button" onClick={() => onEdit(entry)}>
+          <button type="button" className="btn" onClick={() => onEdit(entry)}>
             Изменить
           </button>
           {receipt && (
-            <button type="button" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
+            <button type="button" className="btn" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
               Чек
             </button>
           )}
           {entry.kind !== 'transfer' && (
-            <button type="button" onClick={() => setLinking((was) => !was)}>
+            <button type="button" className="btn" onClick={() => setLinking((was) => !was)}>
               {link ? 'Связь' : 'Связать'}
             </button>
           )}
-          <button type="button" aria-expanded={merging} onClick={() => setMerging((was) => !was)}>
+          <button type="button" className="btn" aria-expanded={merging} onClick={() => setMerging((was) => !was)}>
             Слить с…
           </button>
-          <button type="button" onClick={() => setAsking(true)}>
+          <button type="button" className="btn" onClick={() => setAsking(true)}>
             Удалить
           </button>
         </div>
@@ -816,10 +816,10 @@ function PeriodLine({ entry, ledger, onEdit }: { entry: Entry; ledger: LedgerDat
         </div>
       ) : (
         <div className="row row--wrap">
-          <button type="button" onClick={() => onEdit(entry)}>
+          <button type="button" className="btn" onClick={() => onEdit(entry)}>
             Изменить
           </button>
-          <button type="button" onClick={() => setAsking(true)}>
+          <button type="button" className="btn" onClick={() => setAsking(true)}>
             Удалить
           </button>
         </div>
@@ -1086,10 +1086,10 @@ function EntryForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onDone}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
           {record ? 'Сохранить' : 'Записать'}
         </button>
       </div>

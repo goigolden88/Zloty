@@ -97,7 +97,7 @@ export function ReceiptLines({
       {error && <p className="error">{error}</p>}
       {entry && (
         <div className="row">
-          <button type="button" disabled={busy} onClick={() => void unlink()}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void unlink()}>
             Отвязать
           </button>
         </div>

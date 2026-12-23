@@ -191,7 +191,7 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
 
       {!asked && (
         <div className="row">
-          <button type="button" disabled={links === null} onClick={() => setAsked(true)}>
+          <button type="button" className="btn" disabled={links === null} onClick={() => setAsked(true)}>
             Удалить комнату
           </button>
         </div>
@@ -209,7 +209,7 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
             </p>
           )}
           <div className="row">
-            <button type="button" onClick={() => setAsked(false)}>
+            <button type="button" className="btn" onClick={() => setAsked(false)}>
               Понятно
             </button>
           </div>
@@ -224,10 +224,10 @@ function RemoveRoom({ room, data }: { room: RoomRecord; data: DebtsData }) {
             {plural(transfers, ['перевод', 'перевода', 'переводов'])}? Это не отменить.
           </p>
           <div className="form__actions">
-            <button type="button" onClick={() => setAsked(false)}>
+            <button type="button" className="btn" onClick={() => setAsked(false)}>
               Отмена
             </button>
-            <button type="button" className="btn--primary" onClick={() => void remove()}>
+            <button type="button" className="btn btn--primary" onClick={() => void remove()}>
               Да, удалить
             </button>
           </div>
@@ -284,7 +284,7 @@ function WhoOwes({
             </div>
             <div className="row row--wrap">
               <strong>{money(line.amount)}</strong>
-              <button type="button" disabled={busy} onClick={() => void mark(line)}>
+              <button type="button" className="btn" disabled={busy} onClick={() => void mark(line)}>
                 Перевели
               </button>
             </div>
@@ -347,10 +347,10 @@ function SureDelete({
           .
         </p>
       )}
-      <button type="button" className="btn--danger" disabled={loading} onClick={onDelete}>
+      <button type="button" className="btn btn--danger" disabled={loading} onClick={onDelete}>
         Точно удалить
       </button>
-      <button type="button" onClick={onCancel}>
+      <button type="button" className="btn" onClick={onCancel}>
         Отмена
       </button>
     </>
@@ -409,7 +409,7 @@ function Events({
         />
       ) : (
         <div className="row">
-          <button type="button" className="btn--primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn btn--primary" onClick={() => setAdding(true)}>
             Новое событие
           </button>
         </div>
@@ -499,10 +499,10 @@ function EventCard({
         </div>
       ) : (
         <div className="row row--wrap">
-          <button type="button" onClick={() => setRenaming(true)}>
+          <button type="button" className="btn" onClick={() => setRenaming(true)}>
             Изменить событие
           </button>
-          <button type="button" onClick={() => setSure(true)}>
+          <button type="button" className="btn" onClick={() => setSure(true)}>
             Удалить
           </button>
         </div>
@@ -561,7 +561,7 @@ function EventCard({
         />
       ) : (
         <div className="row">
-          <button type="button" className="btn--primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn" onClick={() => setAdding(true)}>
             Добавить трату
           </button>
         </div>
@@ -724,10 +724,10 @@ function EventForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
           {record ? 'Сохранить' : 'Завести'}
         </button>
       </div>
@@ -916,10 +916,10 @@ function SpendForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
           {record ? 'Сохранить' : 'Добавить'}
         </button>
       </div>
@@ -992,17 +992,17 @@ function Transfers({
                 <>
                   <button
                     type="button"
-                    className="btn--danger"
+                    className="btn btn--danger"
                     onClick={() => void db.put('roomTransfers', removed(transfer))}
                   >
                     Точно удалить
                   </button>
-                  <button type="button" onClick={() => setSure(null)}>
+                  <button type="button" className="btn" onClick={() => setSure(null)}>
                     Отмена
                   </button>
                 </>
               ) : (
-                <button type="button" onClick={() => setSure(transfer.id)}>
+                <button type="button" className="btn" onClick={() => setSure(transfer.id)}>
                   Удалить
                 </button>
               )}
@@ -1048,17 +1048,17 @@ function Transfers({
           {error && <p className="error">{error}</p>}
 
           <div className="form__actions">
-            <button type="button" onClick={() => setAdding(false)}>
+            <button type="button" className="btn" onClick={() => setAdding(false)}>
               Отмена
             </button>
-            <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
               Записать
             </button>
           </div>
         </div>
       ) : (
         <div className="row">
-          <button type="button" onClick={() => setAdding(true)}>
+          <button type="button" className="btn" onClick={() => setAdding(true)}>
             Записать перевод
           </button>
         </div>

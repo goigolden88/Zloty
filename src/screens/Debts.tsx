@@ -233,7 +233,7 @@ function Loans({ data, ledger }: { data: DebtsData; ledger: LedgerData }) {
         <LoanForm data={data} ledger={ledger} onSave={save} onCancel={() => setAdding(false)} />
       ) : (
         <div className="row">
-          <button type="button" className="btn--primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn btn--primary" onClick={() => setAdding(true)}>
             Записать долг
           </button>
         </div>
@@ -269,7 +269,7 @@ function ClosedLoanLine({ loan, data, ledger }: { loan: Loan; data: DebtsData; l
         <span className="muted">{formatMoney(loan.money, findCurrency(ledger.currencies, loan.money.currency))}</span>
         {/* Снимает последний возврат — долг возвращается с прежним остатком (Р-59). */}
         {last && (
-          <button type="button" onClick={() => void db.put('repayments', removed(last))}>
+          <button type="button" className="btn" onClick={() => void db.put('repayments', removed(last))}>
             Открыть снова
           </button>
         )}
@@ -397,33 +397,33 @@ function LoanLine({ loan, data, ledger }: { loan: Loan; data: DebtsData; ledger:
               inputMode="decimal"
               autoFocus
             />
-            <button type="button" className="btn--primary" disabled={busy} onClick={() => void repay()}>
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void repay()}>
               Записать возврат
             </button>
-            <button type="button" onClick={() => { setPaying(false); setError('') }}>
+            <button type="button" className="btn" onClick={() => { setPaying(false); setError('') }}>
               Отмена
             </button>
           </>
         ) : sure ? (
           // Удалённый долг из приложения не вернуть — поэтому со второго нажатия.
           <>
-            <button type="button" className="btn--danger" onClick={() => void db.put('loans', removed(loan))}>
+            <button type="button" className="btn btn--danger" onClick={() => void db.put('loans', removed(loan))}>
               Точно удалить
             </button>
-            <button type="button" onClick={() => setSure(false)}>
+            <button type="button" className="btn" onClick={() => setSure(false)}>
               Отмена
             </button>
           </>
         ) : (
           <>
-            <button type="button" onClick={() => setPaying(true)}>
+            <button type="button" className="btn" onClick={() => setPaying(true)}>
               Вернули
             </button>
             {/* Без подтверждения: ошибку тапа исправляет «Открыть снова» в «Закрытых» (Р-59). */}
-            <button type="button" disabled={busy} onClick={() => void repayWhole()}>
+            <button type="button" className="btn" disabled={busy} onClick={() => void repayWhole()}>
               Вернули всё
             </button>
-            <button type="button" onClick={() => setSure(true)}>
+            <button type="button" className="btn" onClick={() => setSure(true)}>
               Удалить
             </button>
           </>
@@ -535,10 +535,10 @@ function LoanForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
           Записать
         </button>
       </div>
@@ -579,7 +579,7 @@ function Rooms({ data, ledger }: { data: DebtsData; ledger: LedgerData }) {
               </span>
             </div>
             <div className="row row--wrap">
-              <button type="button" onClick={() => void db.put('rooms', setClosed(room, true))}>
+              <button type="button" className="btn" onClick={() => void db.put('rooms', setClosed(room, true))}>
                 Закрыть
               </button>
             </div>
@@ -591,7 +591,7 @@ function Rooms({ data, ledger }: { data: DebtsData; ledger: LedgerData }) {
         <RoomForm data={data} ledger={ledger} onSave={save} onCancel={() => setAdding(false)} />
       ) : (
         <div className="row">
-          <button type="button" className="btn--primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn" onClick={() => setAdding(true)}>
             Завести комнату
           </button>
         </div>
@@ -609,7 +609,7 @@ function Rooms({ data, ledger }: { data: DebtsData; ledger: LedgerData }) {
                   <Link to={`/debts/${room.id}`}>{room.name}</Link>
                 </div>
                 <div className="row row--wrap">
-                  <button type="button" onClick={() => void db.put('rooms', setClosed(room, false))}>
+                  <button type="button" className="btn" onClick={() => void db.put('rooms', setClosed(room, false))}>
                     Открыть
                   </button>
                 </div>
@@ -687,10 +687,10 @@ function RoomForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
           Завести
         </button>
       </div>
@@ -731,7 +731,7 @@ function People({ data }: { data: DebtsData }) {
               {person.self && <span className="muted"> · это вы</span>}
             </div>
             <div className="row row--wrap">
-              <button type="button" onClick={() => setEditing(person)}>
+              <button type="button" className="btn" onClick={() => setEditing(person)}>
                 Изменить
               </button>
             </div>
@@ -753,7 +753,7 @@ function People({ data }: { data: DebtsData }) {
 
       {!adding && !editing && (
         <div className="row">
-          <button type="button" className="btn--primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn" onClick={() => setAdding(true)}>
             Завести человека
           </button>
         </div>
@@ -812,10 +812,10 @@ function PersonForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
           {record ? 'Сохранить' : 'Завести'}
         </button>
       </div>

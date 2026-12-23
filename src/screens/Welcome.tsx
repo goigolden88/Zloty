@@ -50,7 +50,7 @@ export function Welcome({ onDone, empty }: { onDone: () => void; empty: boolean 
       <InstallNote empty={empty} />
 
       <div className="row">
-        <button type="button" onClick={onDone}>
+        <button type="button" className="btn" onClick={onDone}>
           Понятно
         </button>
       </div>
