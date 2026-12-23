@@ -10,7 +10,8 @@
  * Правило одно на расход и на доход: **есть связь — в поток входит доля,
  * а не сумма.** У траты комнаты доля — сумма долей человека с пометкой
  * `self`; у разового долга, возврата и перевода комнаты — ноль: долги
- * не расход и не доход (Р-05).
+ * не расход и не доход (Р-05). Трату оплатили несколькими операциями — доля
+ * делится между ними (Р-72).
  *
  * Ничего не угадывается: операция без `refs` и без разделённого чека
  * считается целиком, как была (Р-19 — тот же принцип, что у встречных
@@ -86,12 +87,43 @@ export function entryLinks(
       : (byEntry.get(entry.id) ?? NO_LINK)
 }
 
+/** Кусок доли операции: `spendId` — от траты комнаты, без него — от долга, и это ноль. */
+type Part = { spendId?: string; amount: number; currency: string }
+
+/**
+ * Доля одной траты между операциями, которыми её оплатили (Р-72): пропорционально
+ * суммам, остаток копеек — самой крупной, вместе — ровно доля.
+ *
+ * Операции в разных валютах по суммам не сравнить (Р-04) — делится поровну.
+ * Равные различает `id`: два устройства обязаны посчитать одинаково.
+ */
+function divided(share: number, payers: readonly Entry[]): Map<string, number> {
+  const same = payers.every((each) => each.money.currency === payers[0]?.money.currency)
+  const total = payers.reduce((sum, each) => sum + each.money.amount, 0)
+  const weights = payers
+    .map((each) => ({ id: each.id, weight: same && total > 0 ? each.money.amount : 1 }))
+    .sort((a, b) => b.weight - a.weight || (a.id < b.id ? -1 : 1))
+  const whole = weights.reduce((sum, each) => sum + each.weight, 0)
+
+  const out = new Map(weights.map(({ id, weight }) => [id, Math.floor((share * weight) / whole)]))
+  const largest = weights[0]
+  if (largest) {
+    const given = [...out.values()].reduce((sum, each) => sum + each, 0)
+    out.set(largest.id, (out.get(largest.id) ?? 0) + share - given)
+  }
+  return out
+}
+
 /**
  * Доли всех связанных операций разом.
  *
  * Связей у операции может быть несколько — тогда доли складываются. В разных
  * валютах они не складываются (Р-04), и такая операция не подменяется молча:
  * её называют.
+ *
+ * **Одна трата — одна доля** (Р-72): ссылается на неё несколько расходных
+ * операций — доля делится между ними. Поэтому сюда приходят **все** операции,
+ * а не операции месяца: трату могли оплатить на стыке месяцев.
  */
 export function ownShares(entries: readonly Entry[], debts: DebtsData, receipts: readonly Receipt[]): Shares {
   const linkOf = entryLinks(debts, receipts)
@@ -110,15 +142,16 @@ export function ownShares(entries: readonly Entry[], debts: DebtsData, receipts:
   const repayments = new Map(live(debts.repayments).map((each) => [each.id, each]))
   const transfers = new Map(live(debts.roomTransfers).map((each) => [each.id, each]))
 
-  const amounts = new Map<string, Money>()
+  const known: { entry: Entry; parts: Part[]; currency: string }[] = []
   const broken: Entry[] = []
   const mixed: Entry[] = []
 
   for (const { entry, refs } of linked) {
-    const parts: Money[] = []
+    const parts: Part[] = []
     let lost = false
 
-    for (const ref of refs) {
+    // Одна трата, названная в связи дважды, — всё равно одна.
+    for (const ref of new Set(refs)) {
       const spend = spends.get(ref)
       if (spend) {
         const room = rooms.get(events.get(spend.eventId)?.roomId ?? '')
@@ -126,7 +159,7 @@ export function ownShares(entries: readonly Entry[], debts: DebtsData, receipts:
           lost = true
           continue
         }
-        parts.push({ amount: shareOf(spend, me.id), currency: room.currency })
+        parts.push({ spendId: ref, amount: shareOf(spend, me.id), currency: room.currency })
         continue
       }
 
@@ -161,10 +194,28 @@ export function ownShares(entries: readonly Entry[], debts: DebtsData, receipts:
       continue
     }
 
-    amounts.set(entry.id, {
-      amount: parts.reduce((sum, part) => sum + part.amount, 0),
-      currency,
-    })
+    known.push({ entry, parts, currency })
+  }
+
+  // Кем оплачена каждая трата. Операций, вошедших в расход целиком (связь
+  // в никуда, разные валюты), здесь нет: их часть доли не попала бы никуда.
+  // Доход траты не оплачивает — в делёж он не входит.
+  const payers = new Map<string, Entry[]>()
+  for (const { entry, parts } of known) {
+    if (entry.kind !== 'expense') continue
+    for (const { spendId } of parts) {
+      if (spendId !== undefined) payers.set(spendId, [...(payers.get(spendId) ?? []), entry])
+    }
+  }
+
+  const amounts = new Map<string, Money>()
+  for (const { entry, parts, currency } of known) {
+    const amount = parts.reduce((sum, part) => {
+      const paid = part.spendId === undefined ? undefined : payers.get(part.spendId)
+      if (entry.kind !== 'expense' || !paid || paid.length < 2) return sum + part.amount
+      return sum + (divided(part.amount, paid).get(entry.id) ?? 0)
+    }, 0)
+    amounts.set(entry.id, { amount, currency })
   }
 
   return { amounts, broken, mixed, noSelf: false }

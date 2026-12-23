@@ -65,6 +65,8 @@ const SCREENS = [
   { name: 'linkedcheck', path: '/entries', title: 'Операции', prepare: openReceiptLink },
   // Удаление операции с чеком: строка, где чек останется, и кнопки. Снимок — только операция.
   { name: 'dropentry', path: '/entries', title: 'Операции', prepare: openDropEntry, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Васильки'))` },
+  // «Связать» с тратой, которую уже оплатила другая операция (Р-72): пояснение под списком. Снимок — только операция.
+  { name: 'takenspend', path: '/entries', title: 'Операции', prepare: openTakenSpend, crop: `document.querySelector('li.line .form').closest('li.line')` },
   { name: 'dropspend', path: '/entries', title: 'Операции', prepare: openDropSpend },
   { name: 'debts', path: '/debts', title: 'Долги' },
   // Адрес и название комнаты — со ссылки на «Долгах»: id у демо каждый раз свой.
@@ -357,6 +359,24 @@ async function openDropEntry() {
     [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
   })()`)
   await waitFor(`[...document.querySelectorAll('li.line .basis')].some((el) => el.textContent.includes('он вернётся в «Чеки без операции»'))`, 'строка о чеке')
+}
+
+/** «Связать» у операции «Васильков», выбрана трата кафе — её уже оплатила операция кафе. Не записывается. */
+async function openTakenSpend() {
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  await run(`(() => {
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Васильки'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Связать').click();
+  })()`)
+  await waitFor(`document.querySelector('li.line .form select')`, 'список связей')
+  await run(`(() => {
+    const select = document.querySelector('li.line .form select');
+    const option = [...select.options].find((el) => el.textContent.endsWith('уже связана'));
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, option.value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  await waitFor(`document.querySelector('li.line .form .basis')`, 'пояснение об общей трате')
 }
 
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */

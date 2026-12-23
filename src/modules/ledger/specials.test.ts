@@ -124,6 +124,7 @@ describe('расход месяца с особым периодом', () => {
         currencies: [RUB],
         report: monthReport(shown, '2026-09'),
         usual: usualMonth(seen.list, seen.missing),
+        usualMissing: seen.missing,
         need: null,
         growth: null,
         categories: { rows: [], months: 0 },

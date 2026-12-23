@@ -190,6 +190,36 @@ describe('позиция без курса называется, а не про�
   })
 })
 
+describe('доля ноль — не операция потока (Р-72)', () => {
+  /** Те же записи, у которых доля `zero` — ноль: возврат, долг, чек, где моего нет. */
+  const withZero = (entries: Entry[], zero: Entry[]): MonthData => ({
+    ...data(entries),
+    shares: new Map(zero.map((each) => [each.id, { amount: 0, currency: 'USD' }])),
+  })
+  const back = entry({ kind: 'income', amount: 100000, date: '2026-09-20' })
+  const food = entry({ kind: 'expense', amount: 300000, date: '2026-09-12', categoryId: 'food' })
+  const lent = entry({ kind: 'expense', amount: 500000, date: '2026-09-03' })
+
+  it('единственный приход — возврат: доход не внесён, отложенного нет', () => {
+    const report = monthReport(withZero([back, food], [back]), '2026-09')
+    expect(report.income).toEqual({ amount: 0, entries: 0, missing: [] })
+    expect(report.savedProblem).toBe('no-income')
+    expect(report.saved).toBeNull()
+  })
+
+  it('в «по N операциям» её нет, и курса она не просит', () => {
+    const report = monthReport(withZero([back, food, lent], [back, lent]), '2026-09')
+    expect(report.expense).toEqual({ amount: 300000, entries: 1, missing: [] })
+  })
+
+  it('месяц из одних таких операций наблюдением с нулём не становится', () => {
+    const shown = withZero([lent], [lent])
+    expect(observations(shown, '2026-10').list).toEqual([])
+    expect(overUsual(shown, '2026-10').months).toBe(0)
+    expect(growthByCategory(shown, '2026-10').months).toBe(0)
+  })
+})
+
 describe('приведение промежутка к месяцу', () => {
   it('месяц в 30,44 дня — сам себе равен', () => {
     expect(DAYS_IN_MONTH).toBe(30.44)
@@ -283,6 +313,36 @@ describe('обычный месяц (Р-07)', () => {
   it('период, владеющий самим этим месяцем, его наблюдением не становится', () => {
     const now = [entry({ kind: 'expense', amount: 10000000, period: { from: '2026-08-25', to: '2026-09-25' } })]
     expect(observations(data(now), '2026-09').list).toHaveLength(0)
+  })
+
+  it('два итога за одни даты — одно наблюдение с общей суммой', () => {
+    const dates = { from: '2026-07-02', to: '2026-08-02' }
+    const twice = [
+      entry({ kind: 'expense', amount: 3000000, period: dates }),
+      entry({ kind: 'expense', amount: 1000000, period: dates }),
+    ]
+    const { list } = observations(data(twice), '2026-09')
+    expect(list.map((each) => each.monthly)).toEqual([perMonth(4000000, dates)])
+    expect(usualMonth(list)?.periods).toBe(1)
+  })
+
+  it('из длинной истории берутся последние по дате итоги, а не последние записанные', () => {
+    const months = ['01', '02', '03', '04', '05', '06', '07', '08']
+    const total = (month: string) =>
+      entry({ kind: 'expense', amount: 1000000, period: { from: `2026-${month}-01`, to: `2026-${month}-28` } })
+    // Историю вносили с конца: самый старый итог записан последним.
+    const backwards = [...months].reverse().map(total)
+    expect(observations(data(backwards), '2026-09').list.map((each) => each.end)).toEqual(
+      months.slice(-USUAL_MONTHS).map((month) => `2026-${month}-28`),
+    )
+  })
+
+  it('итог без курса назван, а не вычеркнут молча', () => {
+    const dates = { from: '2026-07-02', to: '2026-08-02' }
+    const dollars = { ...entry({ kind: 'expense', amount: 0, period: dates }), money: { amount: 70000, currency: 'USD' } }
+    const seen = observations(data([dollars]), '2026-09')
+    expect(seen.list).toEqual([])
+    expect(seen.missing).toEqual([{ currency: 'USD', date: '2026-08-02', count: 1 }])
   })
 
   it('берётся ровно столько месяцев, сколько сказано константой', () => {

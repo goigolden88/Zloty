@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Currency, Entry, Loan, Person, Receipt, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
-import { linkChoices, linkNote as noteOf } from './links.ts'
+import { linkChoices, linkedByOthers, linkNote as noteOf } from './links.ts'
+import { ownShares } from './shares.ts'
 
 /** Без чеков, если не сказано иное: ручная связь от них не зависит. */
 const linkNote = (entry: Entry, debts: DebtsData, currencies: Currency[], receipts: Receipt[] = []) =>
@@ -114,6 +115,19 @@ describe('с чем можно связать операцию', () => {
     const choice = linkChoices(debts({ roomTransfers: [transfer] }), [RUB]).find((each) => each.id === 'tr-1')
     expect(flat(choice?.label ?? '')).toBe('20.09.2026 · Боря → Аня · Лето · 1 000,00 ₽')
   })
+
+  it('трата другой операции — с пометкой, но в списке остаётся (Р-72)', () => {
+    const label = (mine: Entry, all: Entry[]) => {
+      const list = linkChoices(debts(), [RUB], '2026-09-12', linkedByOthers(mine, all, debts(), []))
+      return flat(list.find((each) => each.id === 'spend-1')?.label ?? '')
+    }
+    const card = entry(['spend-1'])
+    const cash = { ...entry(), id: 'e-2' }
+    expect(label(cash, [card, cash])).toBe('12.09.2026 · Ужин · Лето · 3 000,00 ₽ · уже связана')
+    // Своя связь и удалённая операция — не чужие.
+    expect(label(card, [card, cash])).toBe('12.09.2026 · Ужин · Лето · 3 000,00 ₽')
+    expect(label(cash, [{ ...card, deleted: true }, cash])).toBe('12.09.2026 · Ужин · Лето · 3 000,00 ₽')
+  })
 })
 
 describe('что написано под связанной операцией', () => {
@@ -124,6 +138,15 @@ describe('что написано под связанной операцией',
   it('доля вместе с основанием: сколько и за что', () => {
     expect(flat(linkNote(entry(['spend-1']), debts(), [RUB]) ?? '')).toBe(
       'своя доля 1 000,00 ₽ · Ужин, комната «Лето»',
+    )
+  })
+
+  it('трату оплатили двумя операциями — под каждой её часть, а не вся доля дважды (Р-72)', () => {
+    const card = { ...entry(['spend-1']), money: { amount: 290000, currency: 'RUB' } }
+    const cash = { ...entry(['spend-1']), id: 'e-2', money: { amount: 10000, currency: 'RUB' } }
+    const { amounts } = ownShares([card, cash], debts(), [])
+    expect(flat(noteOf(cash, debts(), [RUB], [], amounts) ?? '')).toBe(
+      'своя доля 33,33 ₽ · Ужин, комната «Лето» · это часть от 1 000,00 ₽: трата оплачена несколькими операциями',
     )
   })
 

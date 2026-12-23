@@ -21,8 +21,8 @@ import {
 } from '../modules/ledger/recurring.ts'
 import { type DebtsData } from '../modules/debts/summary.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
-import { linkChoices, linkNote } from '../summary/links.ts'
-import { entryLinks } from '../summary/shares.ts'
+import { linkChoices, linkedByOthers, linkNote } from '../summary/links.ts'
+import { entryLinks, ownShares, type Shares } from '../summary/shares.ts'
 import { amountWarning, carriedText, entrySnippet, mergeCandidates, mergeEntries } from '../summary/entry-merge.ts'
 import { receiptHeadline, receiptOf, releaseNote, releaseReceipts } from '../summary/receipt-links.ts'
 import { paidByOthers } from '../summary/receipt-split.ts'
@@ -64,6 +64,8 @@ export function Entries() {
   const failed = ledger.status === 'failed' || entries.status === 'failed'
   const accounts = active(ledger.data.accounts)
   const shown = entriesOfMonth(entries.all, month)
+  // По всем операциям, а не по месяцу: доля траты делится между всеми, кто её оплатил (Р-72).
+  const { amounts } = ownShares(entries.all, debts.data, receipts.all)
 
   return (
     <>
@@ -166,6 +168,7 @@ export function Entries() {
                       entry={entry}
                       ledger={ledger.data}
                       debts={debts.data}
+                      amounts={amounts}
                       specials={specials.all}
                       receipt={receiptOf(entry.id, receipts.all)}
                       receipts={receipts.all}
@@ -401,19 +404,22 @@ function kindWord(entry: Entry): string {
  */
 function LinkPicker({
   entry,
+  entries,
   ledger,
   debts,
   receipts,
   onDone,
 }: {
   entry: Entry
+  entries: readonly Entry[]
   ledger: LedgerData
   debts: DebtsData
   receipts: readonly Receipt[]
   onDone: () => void
 }) {
-  const choices = linkChoices(debts, ledger.currencies, entry.date)
+  const choices = linkChoices(debts, ledger.currencies, entry.date, linkedByOthers(entry, entries, debts, receipts))
   const [chosen, setChosen] = useState(entry.refs?.[0] ?? '')
+  const taken = choices.some((each) => each.id === chosen && each.taken)
   const linkOf = entryLinks(debts, receipts)
   // Чем операция останется без ручной связи: разделённый чек вернёт свою.
   const { refs: _manual, ...bare } = entry
@@ -455,7 +461,7 @@ function LinkPicker({
   const groups: ('Траты комнат' | 'Долги и возвраты')[] = ['Траты комнат', 'Долги и возвраты']
 
   return (
-    <div className="form">
+    <div className="form link-form">
       <label className="field">
         С чем связана
         <select value={chosen} onChange={(event) => setChosen(event.target.value)}>
@@ -481,12 +487,19 @@ function LinkPicker({
         Связана с тратой комнаты — в расход месяца войдёт только ваша доля. Связана с долгом, возвратом или
         переводом в комнате — не войдёт вовсе: долги не расход и не доход.
       </p>
+      {/* В закрытом списке длинное название обрезано, и пометки в нём не видно. */}
+      {taken && (
+        <p className="basis">
+          Эта трата уже связана с другой операцией. Платили двумя частями — выбирайте: ваша доля поделится между
+          операциями и войдёт в расход один раз.
+        </p>
+      )}
 
       <div className="form__actions">
-        <button type="button" onClick={onDone}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" onClick={() => void save()}>
+        <button type="button" className="btn btn--primary" onClick={() => void save()}>
           Сохранить
         </button>
       </div>
@@ -613,6 +626,7 @@ function EntryLine({
   entry,
   ledger,
   debts,
+  amounts,
   specials,
   receipt,
   receipts,
@@ -623,6 +637,8 @@ function EntryLine({
   entry: Entry
   ledger: LedgerData
   debts: DebtsData
+  /** Доли связанных операций — те же, что входят в расход месяца. */
+  amounts: Shares['amounts']
   specials: readonly SpecialPeriod[]
   /** Чек, привязанный к операции (Р-63); нет — null. */
   receipt: Receipt | null
@@ -637,7 +653,7 @@ function EntryLine({
   const [merging, setMerging] = useState(false)
   const [lines, setLines] = useState(false)
   const category = categoryName(ledger, entry.categoryId)
-  const link = linkNote(entry, debts, ledger.currencies, receipts)
+  const link = linkNote(entry, debts, ledger.currencies, receipts, amounts)
   // Трата периода называет его (Р-55): особая она не флагом, а датой.
   const special = specialNote(entry, specials)
   const [error, setError] = useState('')
@@ -677,7 +693,14 @@ function EntryLine({
           <ReceiptLines receipt={receipt} entry={entry} debts={debts} goods={goods} currencies={ledger.currencies} />
         )}
         {linking && (
-          <LinkPicker entry={entry} ledger={ledger} debts={debts} receipts={receipts} onDone={() => setLinking(false)} />
+          <LinkPicker
+            entry={entry}
+            entries={entries}
+            ledger={ledger}
+            debts={debts}
+            receipts={receipts}
+            onDone={() => setLinking(false)}
+          />
         )}
         {merging && (
           <MergePicker

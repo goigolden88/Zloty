@@ -162,6 +162,16 @@
   min-width: 100%;
 }
 
+/* «Связать»: список держит ширину строки, а не самого длинного названия траты. */
+.link-form {
+  width: 0;
+  min-width: 100%;
+}
+
+.link-form select {
+  width: 100%;
+}
+
 .split-form__title {
   margin: 0 0 8px;
   font-size: 1rem;

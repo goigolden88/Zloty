@@ -20,11 +20,20 @@
  *   не загружается, для переноса есть копия в JSON.
  */
 
-import type { Account, Currency } from '../../app/model.ts'
+import type { Account, Currency, Money } from '../../app/model.ts'
 import { formatDate, formatMonth, plural } from '../../shared/core/dates.ts'
 import { findCurrency, formatMoney } from '../money/money.ts'
 import type { Recorded } from './entries.ts'
-import { provisional, type CategoryGrowth, type Growth, type MonthReport, type OverUsualReport, type Usual } from './month.ts'
+import {
+  provisional,
+  type CategoryGrowth,
+  type Growth,
+  type Missing,
+  type MonthReport,
+  type OverUsualReport,
+  type Sum,
+  type Usual,
+} from './month.ts'
 import type { Need } from './need.ts'
 import type { Due } from './recurring.ts'
 
@@ -35,6 +44,8 @@ export type ReportInput = {
   currencies: readonly Currency[]
   report: MonthReport
   usual: Usual | null
+  /** Чему в обычном месяце не хватило курса — и тогда, когда самого месяца нет. */
+  usualMissing: readonly Missing[]
   need: Need | null
   growth: Growth | null
   categories: { rows: CategoryGrowth[]; months: number }
@@ -50,6 +61,7 @@ export type ReportInput = {
    */
   debts?: {
     cut: { amount: number; entries: number }
+    moved: { came: Sum; went: Sum }
     owedToMe: number
     owedByMe: number
     broken: number
@@ -121,13 +133,18 @@ export function monthReportText(input: ReportInput): string {
   lines.push(...growthPart(input, show))
   lines.push(...overPart(input, show))
   lines.push(...duePart(input, show))
-  lines.push(...unknownPart(input, show))
+  lines.push(...unknownPart(input))
 
   lines.push('## Вопрос', '', REPORT_PROMPT, '')
   return lines.join('\n')
 }
 
 type Show = (amount: number) => string
+
+/** Сумма записи — со знаком её же валюты: `show` подписал бы её основной. */
+function own(input: ReportInput, money: Money): string {
+  return formatMoney(money, findCurrency(input.currencies, money.currency))
+}
 
 /** Насколько месяц прожит и насколько записан (Р-22, Р-24, Р-26). */
 function completeness(input: ReportInput, _show: Show): string[] {
@@ -202,7 +219,7 @@ function totals(input: ReportInput, show: Show): string[] {
     out.push(`- Переводов между своими счетами: ${report.transfers} — они не расход и не доход`)
   }
 
-  // Без этих двух строк беседа увидит расход меньше банковского и объяснит
+  // Без этих строк беседа увидит расход меньше банковского и объяснит
   // разницу привычками человека — уверенно и неверно (Р-31).
   const debts = input.debts
   if (debts && debts.cut.entries > 0) {
@@ -210,6 +227,13 @@ function totals(input: ReportInput, show: Show): string[] {
       `- За компанию в расход не вошло: ${show(debts.cut.amount)} по ${debts.cut.entries}` +
         ` ${ops(debts.cut.entries)} — это чужие доли, их вернут`,
     )
+  }
+  if (debts) {
+    const { came, went } = debts.moved
+    const sides: string[] = []
+    if (came.entries > 0) sides.push(`пришло ${show(came.amount)} по ${came.entries} ${ops(came.entries)}`)
+    if (went.entries > 0) sides.push(`ушло ${show(went.amount)} по ${went.entries} ${ops(went.entries)}`)
+    if (sides.length > 0) out.push(`- Возвраты и долги, не расход и не доход: ${sides.join(', ')}`)
   }
   if (debts && (debts.owedToMe > 0 || debts.owedByMe > 0)) {
     out.push(
@@ -369,7 +393,7 @@ function duePart(input: ReportInput, show: Show): string[] {
   for (const one of input.due) {
     const paid = one.entries.length > 0
     out.push(
-      `- ${one.recurring.name}: ждали ${show(one.recurring.expected.amount)}, ` +
+      `- ${one.recurring.name}: ждали ${own(input, one.recurring.expected)}, ` +
         (paid ? `внесено ${show(one.paid)}` : 'не внесено'),
     )
   }
@@ -382,7 +406,7 @@ function duePart(input: ReportInput, show: Show): string[] {
  * Самый важный раздел отчёта. Беседа экрана не видит, и без него она
  * объяснит дыры в данных привычками человека — уверенно и неверно.
  */
-function unknownPart(input: ReportInput, show: Show): string[] {
+function unknownPart(input: ReportInput): string[] {
   const out: string[] = []
   const { report } = input
 
@@ -397,7 +421,7 @@ function unknownPart(input: ReportInput, show: Show): string[] {
     )
     for (const total of report.periodTotals) {
       out.push(
-        `  - ${show(total.money.amount)} за ${formatDate(total.period?.from ?? '')} —` +
+        `  - ${own(input, total.money)} за ${formatDate(total.period?.from ?? '')} —` +
           ` ${formatDate(total.period?.to ?? '')}`,
       )
     }
@@ -422,6 +446,12 @@ function unknownPart(input: ReportInput, show: Show): string[] {
   const missing = [...report.income.missing, ...report.expense.missing]
   for (const each of missing) {
     out.push(`- В итог не вошло ${each.count}: нет курса ${each.currency} на ${formatDate(each.date)}`)
+  }
+  for (const each of input.usualMissing) {
+    out.push(`- В обычный месяц не вошло ${each.count}: нет курса ${each.currency} на ${formatDate(each.date)}`)
+  }
+  for (const each of input.debts ? [...input.debts.moved.came.missing, ...input.debts.moved.went.missing] : []) {
+    out.push(`- В возвраты и долги не вошло ${each.count}: нет курса ${each.currency} на ${formatDate(each.date)}`)
   }
 
   if (input.need !== null && input.need.uncleanedPeriods > 0) {

@@ -258,6 +258,8 @@ function Report({
 
   const show = (amount: number) =>
     formatMoney({ amount, currency: data.base }, findCurrency(data.currencies, data.base))
+  // Сумма записи, а не расчёта, — в своей валюте: пересчёта в ней не было.
+  const own = (money: Money) => formatMoney(money, findCurrency(data.currencies, money.currency))
 
   return (
     <>
@@ -308,7 +310,7 @@ function Report({
             )}
           </>
         )}
-        <WaitingIncome data={waiting} month={month} running={report.running} show={show} names={names} />
+        <WaitingIncome data={waiting} month={month} running={report.running} show={own} names={names} />
       </div>
 
       <div className="block">
@@ -337,7 +339,7 @@ function Report({
             `; переводов между своими счетами — ${report.transfers}, они не расход и не доход`}
         </p>
         <MissingNote list={[...report.income.missing, ...report.expense.missing]} />
-        <PeriodsNote report={report} show={show} />
+        <PeriodsNote report={report} show={own} />
       </div>
 
       <ReceiptsBlock
@@ -352,11 +354,16 @@ function Report({
       <div className="block">
         <h2>Обычный месяц</h2>
         {usual === null ? (
-          <p className="muted">
-            Считать не по чему: за прошлые {USUAL_MONTHS}{' '}
-            {plural(USUAL_MONTHS, ['месяц', 'месяца', 'месяцев'])} записей нет.
-            Обычный месяц появится, когда наберётся хотя бы один прошлый месяц с записями.
-          </p>
+          <>
+            <p className="muted">
+              {seen.missing.length > 0
+                ? 'Считать не по чему: у прошлых записей нет курса к валюте итогов.'
+                : `Считать не по чему: за прошлые ${USUAL_MONTHS} ` +
+                  `${plural(USUAL_MONTHS, ['месяц', 'месяца', 'месяцев'])} записей нет. ` +
+                  'Обычный месяц появится, когда наберётся хотя бы один прошлый месяц с записями.'}
+            </p>
+            <MissingNote list={seen.missing} />
+          </>
         ) : (
           <>
             <p className="big">{show(usual.monthly)}</p>
@@ -381,6 +388,7 @@ function Report({
             currencies: data.currencies,
             report,
             usual,
+            usualMissing: seen.missing,
             need,
             growth,
             categories: byCategory,
@@ -540,7 +548,7 @@ function WaitingIncome({
   data: RecurringData
   month: string
   running: Running | null
-  show: (amount: number) => string
+  show: (money: Money) => string
   names: Map<string, string>
 }) {
   const waiting = incomeNotEntered(data, month)
@@ -555,7 +563,7 @@ function WaitingIncome({
         .map(
           (due) =>
             `регулярная «${due.recurring.name}» (${names.get(due.recurring.categoryId) ?? 'категория удалена'})` +
-            ` за этот месяц${yet} не отмечена — ждали ${show(due.recurring.expected.amount)}`,
+            ` за этот месяц${yet} не отмечена — ждали ${show(due.recurring.expected)}`,
         )
         .join('; ')}
       .
@@ -1398,7 +1406,7 @@ function MissingNote({ list }: { list: readonly Missing[] }) {
 }
 
 /** Месяц, покрытый чужим периодом, называет период, а не показывает число (Р-12, п. 6). */
-function PeriodsNote({ report, show }: { report: ReturnType<typeof monthReport>; show: (amount: number) => string }) {
+function PeriodsNote({ report, show }: { report: ReturnType<typeof monthReport>; show: (money: Money) => string }) {
   if (report.periodTotals.length === 0) return null
 
   // Сколько именно дней месяца лежит в периодах — то самое основание, без
@@ -1418,7 +1426,7 @@ function PeriodsNote({ report, show }: { report: ReturnType<typeof monthReport>;
       <ul className="plain">
         {report.periodTotals.map((total) => (
           <li key={total.id} className="muted">
-            {show(total.money.amount)} за {formatDate(total.period?.from ?? '')} —{' '}
+            {show(total.money)} за {formatDate(total.period?.from ?? '')} —{' '}
             {formatDate(total.period?.to ?? '')}
           </li>
         ))}
