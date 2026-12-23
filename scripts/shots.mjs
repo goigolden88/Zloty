@@ -58,7 +58,7 @@ const SCREENS = [
   { name: 'month', path: '/', title: 'Месяц' },
   // «Корзина» прошлого месяца: среди чеков — разделённый (Р-70). Снимок — только блок, замер — весь экран.
   { name: 'basket', path: '/', title: 'Месяц', prepare: openBasket, crop: BASKET },
-  { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt, widths: [320, 390] },
+  { name: 'entries', path: '/entries', title: 'Операции', prepare: openReceipt, widths: [320, 360, 390] },
   // Деление чека (Р-68): правка разделённого чека кафе и новое деление, где выбирают комнату.
   { name: 'split', path: '/entries', title: 'Операции', prepare: openSplit },
   { name: 'newsplit', path: '/entries', title: 'Операции', prepare: openNewSplit },
