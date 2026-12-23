@@ -7,6 +7,7 @@ import {
   fitsReceipt,
   linkReceipts,
   linkToWrite as linkWith,
+  madeByReceipt,
   quantityText,
   RECEIPT_DAYS,
   receiptHeadline,
@@ -15,6 +16,7 @@ import {
   releaseReceipts,
   unlinkedReceipts,
   unlinkToWrite,
+  waitingToWrite,
   withoutGoneEntries,
   type LinkInput,
 } from './receipt-links.ts'
@@ -365,6 +367,73 @@ describe('операцию чека удалили — чек снова ждё�
       'Чек «Магазин у дома, 18.12.2026» останется — он вернётся в «Чеки без операции»',
     )
     expect(releaseNote(receipt(), new Set(['r1']))).toBe('Чек «Магазин у дома, 18.12.2026» останется в комнате «Долгов»')
+  })
+})
+
+describe('пометку «Выписок не будет» включили, а чеки уже ждут (Р-73)', () => {
+  const data = { accounts: [CASH, BANK], currencies: [RUB], categories: [FOOD], entries: [] as Entry[] }
+  const write = (receipts: Receipt[], entries: Entry[] = [], others: ReadonlySet<string> = NOBODY) => {
+    let next = 0
+    return waitingToWrite(receipts.map((each) => each.id), receipts, { ...data, entries }, others, () => `new-${++next}`, NOW)
+  }
+
+  it('каждому ждущему — своя операция, и двум одинаковым тоже', () => {
+    const made = write([receipt(), receipt({ id: 'r2', ext: 'x2' })])
+    expect(made.entries.map((each) => [each.id, each.accountId, each.money.amount])).toEqual([
+      ['new-1', 'bank', 40000],
+      ['new-2', 'bank', 40000],
+    ])
+    expect(made.receipts.map((each) => [each.id, each.entryId])).toEqual([
+      ['r1', 'new-1'],
+      ['r2', 'new-2'],
+    ])
+    expect(made.skipped).toEqual([])
+  })
+
+  it('второй тап по записанному — ничего', () => {
+    const first = write([receipt()])
+    const again = write(first.receipts, first.entries)
+    expect(again.entries).toEqual([])
+    expect(again.receipts).toEqual([])
+    expect(again.skipped).toEqual([{ title: 'Магазин у дома, 18.12.2026', reason: 'уже привязан' }])
+  })
+
+  it('привязан на другом устройстве — пропущен и назван, остальные записаны', () => {
+    const made = write([receipt({ entryId: 'e1' }), receipt({ id: 'r2', ext: 'x2', shop: 'Киоск' })], [entry()])
+    expect(made.receipts.map((each) => each.id)).toEqual(['r2'])
+    expect(made.skipped).toEqual([{ title: 'Магазин у дома, 18.12.2026', reason: 'уже привязан' }])
+  })
+
+  it('подходящая операция уже внесена — дубля нет, чек назван', () => {
+    const made = write([receipt()], [entry()])
+    expect(made.entries).toEqual([])
+    expect(made.skipped[0]?.reason).toContain('уже есть подходящая')
+  })
+
+  it('операцию не собрать или платил другой — назван с причиной; удалённого чека нет', () => {
+    const made = write(
+      [receipt({ categoryId: undefined }), receipt({ id: 'r2', ext: 'x2' }), receipt({ id: 'r3', ext: 'x3', deleted: true })],
+      [],
+      new Set(['r2']),
+    )
+    expect(made.entries).toEqual([])
+    expect(made.skipped.map((each) => each.reason)).toEqual([
+      'не выбрана категория',
+      'за чек платил другой — операции по нему не будет',
+    ])
+  })
+
+  it('операцию чека удалили — он снова ждёт и получает новую', () => {
+    expect(write([receipt({ entryId: 'gone' })], [entry({ id: 'gone', deleted: true })]).entries).toHaveLength(1)
+  })
+})
+
+describe('внесена рукой или чеком (Р-73)', () => {
+  it('созданная чеком узнаётся; внесённая рукой и привязанная к чеку — рука', () => {
+    const made = entryFromReceipt(receipt(), { accounts: [BANK], currencies: [RUB], categories: [FOOD], entries: [] }, 'id', NOW)
+    expect('entry' in made && madeByReceipt(made.entry)).toBe(true)
+    expect(madeByReceipt(entry())).toBe(false)
+    expect(madeByReceipt(entry({ note: 'обед' }))).toBe(false)
   })
 })
 

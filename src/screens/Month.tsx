@@ -41,6 +41,8 @@ import {
   overUsual,
   OVER_USUAL_MIN,
   provisional,
+  RATE_DATES_MAX,
+  ratesToAsk,
   savingsRate,
   toDate,
   usualMonth,
@@ -58,7 +60,9 @@ import {
   type Sum,
 } from '../modules/ledger/month.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
-import { addMonths, formatDate, formatMonth, MONTHS_SHORT, monthOf, nowIso, plural, today } from '../shared/core/dates.ts'
+import { RATE_SOURCE } from '../modules/money/currency-api.ts'
+import { RATE_MAX_AGE_DAYS } from '../modules/money/rates.ts'
+import { addMonths, days, formatDate, formatMonth, MONTHS_SHORT, monthOf, nowIso, plural, today } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { DemoOffer } from '../shared/ui/Demo.tsx'
@@ -69,6 +73,7 @@ import { WhatsNew } from '../shared/screens/WhatsNew.tsx'
 import { useFirstRun } from '../shared/screens/useFirstRun.ts'
 import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
 import { Basket } from './Basket.tsx'
+import { FetchRates } from './FetchRates.tsx'
 import { freshDebts, ReceiptSplit } from './ReceiptSplit.tsx'
 import { Welcome } from './Welcome.tsx'
 
@@ -339,6 +344,14 @@ function Report({
             `; переводов между своими счетами — ${report.transfers}, они не расход и не доход`}
         </p>
         <MissingNote list={[...report.income.missing, ...report.expense.missing]} />
+        {/* Кнопка одна на экран: курсов не хватает и обычному месяцу с
+            необходимым доходом ниже — они спрашиваются вместе. */}
+        <MissingRates
+          key={month}
+          list={[...report.income.missing, ...report.expense.missing, ...seen.missing, ...(need?.missing ?? [])]}
+          base={data.base}
+          now={now}
+        />
         <PeriodsNote report={report} show={own} />
       </div>
 
@@ -768,7 +781,7 @@ type Books = {
 /**
  * Чеки, которые ещё ни к чему не привязаны. Чек по карте ждёт выписку и
  * цепляется сам; здесь — то, что сам не нашёл: несколько похожих покупок,
- * наличные без галочки, выписки не будет. Чек деньги не считает: числа
+ * счёт без пометки «Выписок не будет». Чек деньги не считает: числа
  * «Месяца» от этого блока не зависят. Нет таких чеков — нет и блока. Чек,
  * за который платил другой, операции не ждёт (Р-71) и живёт у своей траты
  * в комнате.
@@ -1403,6 +1416,45 @@ function MissingNote({ list }: { list: readonly Missing[] }) {
   if (list.length === 0) return null
   const lines = list.map((each) => `${each.currency} на ${formatDate(each.date)}${each.count > 1 ? ` (${each.count})` : ''}`)
   return <p className="error">В итог не вошло: нет курса {lines.join(', ')}.</p>
+}
+
+/** Сколько дат называть поимённо; больше — первой и последней. */
+const DATES_NAMED = 3
+
+/**
+ * «Подтянуть курсы» на даты не вошедшего (Р-73): курс нужен на день покупки,
+ * а не сегодняшний. Сегодняшнего файла у источника может ещё не быть — на
+ * сегодня и позже спрашивается самый свежий, его дату называет ответ (Р-38).
+ */
+function MissingRates({ list, base, now }: { list: readonly Missing[]; base: string; now: string }) {
+  const { dates, left, codes } = ratesToAsk(list, base)
+  const past = dates.filter((each) => each < now)
+  const shown =
+    dates.length <= DATES_NAMED
+      ? dates.map((each) => formatDate(each)).join(', ')
+      : `${dates.length} ${plural(dates.length, ['дата', 'даты', 'дат'])}, с ${formatDate(dates[0] ?? '')} по ${formatDate(dates.at(-1) ?? '')}`
+
+  return (
+    <FetchRates
+      dates={past.length < dates.length ? [...past, 'latest'] : past}
+      codes={codes}
+      base={base}
+      about={
+        <>
+          Из {RATE_SOURCE} — публичного источника без ключа: на дни, где курса {codes.join(', ')} не хватает ({shown}).
+          {left > 0 &&
+            ` За раз спрашиваются последние ${RATE_DATES_MAX} ${plural(RATE_DATES_MAX, ['дата', 'даты', 'дат'])}, ` +
+              `${plural(left, ['осталась', 'остались', 'осталось'])} ещё ${left} — вторым нажатием.`}{' '}
+          Курс рыночный, а не ЦБ. Записывается по кнопке, после сводки.
+        </>
+      }
+      where={
+        'Траты этих дней теперь считаются по ним, и следующих дней тоже — не старше чем ' +
+        `${days(RATE_MAX_AGE_DAYS)}.`
+      }
+      manual={<Link to="/capital">внесите руками</Link>}
+    />
+  )
 }
 
 /** Месяц, покрытый чужим периодом, называет период, а не показывает число (Р-12, п. 6). */

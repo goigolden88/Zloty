@@ -167,8 +167,11 @@ export const accountsImportSpec: ImportSpec = {
     '"kind" — "savings" для денег, которыми пользуются, "investment" для вложений. Не знаешь — не пиши',
     '"ledgerOnly" — true только для счёта, на который переносится история прежней таблицы. ' +
       'Выписки на такой счёт не загружаются никогда. Не уверен — не пиши',
+    '"noStatements" — true, если выписок по счёту не будет: у наличных и у счёта, про который я сам это ' +
+      'сказал, — например, у карты в поездке. Чек, оплаченный с такого счёта, сразу станет операцией. ' +
+      'Не уверен — не пиши',
   ],
-  example: [{ name: 'Наличные', currency: 'RUB', kind: 'savings' }],
+  example: [{ name: 'Наличные', currency: 'RUB', kind: 'savings', noStatements: true }],
 }
 
 export function importAccounts(raw: unknown, data: LedgerImportData, ctx: ImportContext): Plan {
@@ -205,8 +208,11 @@ export function importAccounts(raw: unknown, data: LedgerImportData, ctx: Import
     // (Р-12, п. 6): иначе перенос требует руки до файла и перестаёт быть
     // воспроизводимым одним действием.
     const ledgerOnly = record.ledgerOnly === true
+    // «Выписок не будет» (Р-73) — только у нового счёта: заведённый файл
+    // не меняет. У счёта истории признак не берёт `createAccount`.
+    const cash = record.noStatements === true
     const account = {
-      ...createAccount(known, { name, currency, kind, ledgerOnly }),
+      ...createAccount(known, { name, currency, kind, ledgerOnly, cash }),
       id: ctx.newId(),
       updatedAt: ctx.now,
     }

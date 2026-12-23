@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Account, Currency, Note, Rate, StoreRecord } from '../app/model.ts'
+import type { Account, Currency, Note, Rate } from '../app/model.ts'
 import { capitalDates, staleOf, type Holding } from '../modules/capital/capital.ts'
 import { createNote, noteProblem, notesOn, updateNote } from '../modules/capital/notes.ts'
 import { draftRow, rowWrites, unchanged, withDeferred, type RowDraft } from '../modules/capital/row.ts'
@@ -11,18 +11,16 @@ import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
 import { useRates } from '../modules/ledger/useRates.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
-import { fetchRates, RATE_SOURCE, type Fetched } from '../modules/money/currency-api.ts'
+import { RATE_SOURCE } from '../modules/money/currency-api.ts'
 import { rateProblem, ratesOn, rateToWrite, rateWrite } from '../modules/money/rate-records.ts'
 import { RATE_MAX_AGE_DAYS, type RateLeg } from '../modules/money/rates.ts'
-import { planImport } from '../registry.ts'
-import type { ImportPlan } from '../shared/core/importing.ts'
 import { days, formatDate, formatDateLoose, nowIso, plural, today } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
-import { ImportSummary } from '../shared/screens/ImportRecords.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { capitalSeries, fullCapitalOn, type FullCapital, type FullData } from '../summary/capital.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import { FetchRates } from './FetchRates.tsx'
 
 /**
  * «Капитал» — сколько у меня всего и как это растёт (Р-05, Р-35…Р-40).
@@ -542,7 +540,22 @@ function Rates({ date, data, series }: { date: string; data: FullData; series: R
         ))}
       </ul>
       <RateForm key={date} date={date} codes={codes} base={data.base} all={data.rates} />
-      <FetchRates dates={lacking} codes={codes} base={data.base} />
+      <FetchRates
+        dates={[...lacking, 'latest']}
+        codes={codes}
+        base={data.base}
+        about={
+          <>
+            Из {RATE_SOURCE} — публичного источника без ключа: на даты снимков, где курса не хватает
+            {lacking.length > 0 ? ` (${lacking.map((each) => formatDate(each)).join(', ')})` : ' (таких сейчас нет)'}, и на
+            сегодня. Курс рыночный, а не ЦБ. Записывается по кнопке, после сводки.
+          </>
+        }
+        where={
+          'Они видны в «Курсах» на эту дату, а пересчёт возьмёт их для снимков с этой даты и позже — ' +
+          `не старше ${days(RATE_MAX_AGE_DAYS)}.`
+        }
+      />
     </Fold>
   )
 }
@@ -671,87 +684,6 @@ function RateForm({ date, codes, base, all }: { date: string; codes: readonly st
           Записать курс
         </button>
       </div>
-    </div>
-  )
-}
-
-/**
- * «Подтянуть курсы» (Р-38). Ответ источника — обычный файл импорта: его
- * проверяет и пишет та же сводка ядра, что у выписки (Р-09, Я-07 ядра).
- * Своё здесь — только то, чего сводка знать не может: что ответил источник,
- * чего у него не нашлось и куда легли курсы после записи.
- */
-function FetchRates({ dates, codes, base }: { dates: readonly string[]; codes: readonly string[]; base: string }) {
-  const [busy, setBusy] = useState(false)
-  const [asked, setAsked] = useState<Fetched | null>(null)
-  // Номер запроса — ключ сводки: тот же ответ, полученный заново, разбирается
-  // по свежему слепку базы, а не показывает прежнюю сводку.
-  const [round, setRound] = useState(0)
-  const [note, setNote] = useState('')
-
-  async function ask() {
-    setBusy(true)
-    setNote('')
-    setAsked(null)
-    const fetched = await fetchRates([...dates, 'latest'], base, codes)
-    setRound((was) => was + 1)
-    setAsked(fetched)
-    setBusy(false)
-  }
-
-  function applied(plan: ImportPlan<StoreRecord>) {
-    const rates = plan.writes.rates ?? []
-    // Куда легли курсы — словами: блок выше показывает курсы только на дату
-    // открытого снимка, и подтянутое на сегодня иначе не видно нигде.
-    const dates = [...new Set(rates.map((each) => each.date))].sort().map((each) => formatDate(each))
-    setNote(
-      `Записано курсов: ${rates.length} — на ${dates.join(', ')}. Они видны в «Курсах» на эту дату, а пересчёт ` +
-        `возьмёт их для снимков с этой даты и позже — не старше ${days(RATE_MAX_AGE_DAYS)}.`,
-    )
-    setAsked(null)
-  }
-
-  return (
-    <div className="form">
-      <p className="muted">
-        Из {RATE_SOURCE} — публичного источника без ключа: на даты снимков, где курса не хватает
-        {dates.length > 0 ? ` (${dates.map((each) => formatDate(each)).join(', ')})` : ' (таких сейчас нет)'}, и на сегодня.
-        Курс рыночный, а не ЦБ. Записывается по кнопке, после сводки.
-      </p>
-      <div className="form__actions">
-        <button type="button" disabled={busy || codes.length === 0} onClick={() => void ask()}>
-          {busy ? 'Спрашиваю…' : 'Подтянуть курсы'}
-        </button>
-      </div>
-      {asked && (
-        <>
-          {/* Что сказал источник — каждый курс с датой. Уже лежащий в базе здесь
-              тоже есть, а сводка ниже назовёт его «уже есть — пропущено». */}
-          {asked.lines.length > 0 && (
-            <>
-              <p>Источник ответил:</p>
-              <ul className="plain">
-                {asked.lines.map((each) => (
-                  <li key={`${each.date}:${each.from}`} className="basis">
-                    {formatDate(each.date)}: {each.rate.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} {each.to} за{' '}
-                    {each.from}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {asked.failed.map((each) => (
-            <p key={each.date} className="error">
-              {each.date}: {each.reason}
-            </p>
-          ))}
-          {asked.missing.length > 0 && (
-            <p className="muted">У источника нет курса: {asked.missing.join(', ')} — внесите руками.</p>
-          )}
-          <ImportSummary key={round} text={asked.file} planImport={planImport} onApplied={applied} onCancel={() => setAsked(null)} />
-        </>
-      )}
-      {note && <p className="note">{note}</p>}
     </div>
   )
 }

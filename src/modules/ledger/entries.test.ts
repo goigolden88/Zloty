@@ -10,6 +10,7 @@ import {
   lastDayOn,
   makeEntry,
   monthRecorded,
+  offeredAccountId,
   pausedIn,
   recordedThrough,
   type EntryData,
@@ -47,6 +48,42 @@ function problem(result: ReturnType<typeof makeEntry>): string {
   if ('entry' in result) throw new Error('записалось, хотя не должно было')
   return result.problem
 }
+
+describe('какой счёт предлагает форма новой записи (Р-73)', () => {
+  const byHand = (id: string, accountId: string, over: Partial<Entry> = {}): Entry => ({
+    id,
+    updatedAt: AT,
+    kind: 'expense',
+    accountId,
+    money: { amount: 100, currency: 'RUB' },
+    date: '2026-09-10',
+    ...over,
+  })
+  const receipts = (entry: Entry) => entry.note === 'из чека'
+  const offer = (entries: Entry[], offered: Account[] = [BANK, CASH]) => offeredAccountId(offered, entries, receipts)
+
+  it('последней внесённой рукой — по времени внесения, а не по дате покупки', () => {
+    expect(offer([byHand('b', CASH.id, { date: '2026-09-01' }), byHand('a', BANK.id, { date: '2026-09-20' })])).toBe(CASH.id)
+  })
+
+  it('выписка, регулярная, операция из чека и удалённая — не рука', () => {
+    const last = byHand('a', CASH.id)
+    for (const over of [{ ext: 'k' }, { recurringId: 'r' }, { note: 'из чека' }, { deleted: true }]) {
+      expect(offer([last, byHand('b', BANK.id, over)])).toBe(CASH.id)
+      expect(offer([byHand('b', CASH.id, over)])).toBe(BANK.id)
+    }
+  })
+
+  it('счёт последней в архиве — первый, а не счёт предпоследней', () => {
+    const other: Account = { ...CASH, id: 'acc-3', order: 2 }
+    expect(offer([byHand('a', CASH.id), byHand('b', 'в архиве')], [BANK, CASH, other])).toBe(BANK.id)
+  })
+
+  it('внесённых рукой нет — первый; счетов нет — пусто', () => {
+    expect(offer([])).toBe(BANK.id)
+    expect(offer([], [])).toBe('')
+  })
+})
 
 describe('сумма', () => {
   it('в минимальных единицах валюты счёта, всегда положительная', () => {

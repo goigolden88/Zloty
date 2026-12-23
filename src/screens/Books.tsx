@@ -49,6 +49,7 @@ import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, monthOf, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import { waitingOffer, WaitingReceipts, type WaitingOffer } from './WaitingReceipts.tsx'
 
 /**
  * «Счета и категории» — справочники учёта: где лежат деньги, на что они
@@ -105,6 +106,7 @@ function count(n: number, forms: [string, string, string]): string {
 function Accounts({ data }: { data: LedgerData }) {
   const [editing, setEditing] = useState<Account | null>(null)
   const [adding, setAdding] = useState(false)
+  const [offer, setOffer] = useState<WaitingOffer | null>(null)
   const live = active(data.accounts)
   const gone = archived(data.accounts)
   const currencies = sortedCurrencies(data.currencies)
@@ -118,7 +120,17 @@ function Accounts({ data }: { data: LedgerData }) {
     await db.put('accounts', made.record)
     setEditing(null)
     setAdding(false)
+    // Пометку включили, а чеки счёта уже ждут выписку (Р-73): сами они
+    // операциями не становятся — предлагаем. Сняли — прежнее не меняется.
+    const before = fresh.accounts.find((each) => each.id === made.record.id)
+    setOffer(made.record.cash && before && !before.cash ? await waitingOffer(made.record) : null)
     return null
+  }
+
+  function open(record: Account | null) {
+    setOffer(null)
+    if (record) setEditing(record)
+    else setAdding(true)
   }
 
   return (
@@ -144,7 +156,7 @@ function Accounts({ data }: { data: LedgerData }) {
                 {' '}
                 · {account.currency} · {account.kind === 'investment' ? 'вложения' : 'сбережения'}
                 {account.ledgerOnly && ' · счёт истории'}
-                {account.cash && ' · наличные'}
+                {account.cash && ' · без выписок'}
               </span>
               {account.pausedSince && canPause(account) && (
                 <div className="basis">на паузе с {formatDate(account.pausedSince)} — банк недоступен</div>
@@ -162,7 +174,7 @@ function Accounts({ data }: { data: LedgerData }) {
               >
                 ↓
               </button>
-              <button type="button" onClick={() => setEditing(account)}>
+              <button type="button" onClick={() => open(account)}>
                 Изменить
               </button>
               <button type="button" onClick={() => void db.put('accounts', setArchived(account, true))}>
@@ -188,9 +200,11 @@ function Accounts({ data }: { data: LedgerData }) {
         />
       )}
 
+      {offer && <WaitingReceipts key={offer.account.id} offer={offer} onDone={() => setOffer(null)} />}
+
       {!adding && !editing && currencies.length > 0 && (
         <div className="row">
-          <button type="button" className="btn--primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn--primary" onClick={() => open(null)}>
             Завести счёт
           </button>
         </div>
@@ -254,7 +268,7 @@ function AccountForm({
   // не истории и не в архиве.
   const pausable = record !== null && !ledgerOnly && canPause(record)
 
-  // Наличные (Р-63) — у счёта истории флажка нет: чеков на нём не бывает.
+  // «Выписок не будет» (Р-73) — у счёта истории флажка нет: чеков на нём не бывает.
   const draft: AccountDraft = { name, currency, kind, ledgerOnly, cash: !ledgerOnly && cash, paused: pausable && paused }
 
   async function submit() {
@@ -307,11 +321,10 @@ function AccountForm({
         <>
           <label className="check">
             <input type="checkbox" checked={cash} onChange={(event) => setCash(event.target.checked)} />
-            Наличные
+            Выписок не будет
           </label>
           <p className="muted">
-            Выписок по этому счёту не будет: чек, оплаченный с него, сразу станет операцией. Без пометки чек ждёт
-            выписку банка.
+            наличные, карта в поездке: чек, оплаченный с этого счёта, сразу станет операцией
           </p>
         </>
       )}
