@@ -207,6 +207,44 @@ describe('привязка чеков к операциям (Р-63, п. 6)', () 
     expect(plan.changed ?? []).toEqual([])
   })
 
+  it('операцию чека удалили — выписка и повторная загрузка чека находят ему новую', () => {
+    const own = planImport(check('Синий банк'), base(), ctx).writes.receipts?.[0]
+    if (!own) throw new Error('чек не разобран')
+    const gone = { id: 'gone', updatedAt: AT, kind: 'expense' as const, accountId: 'bank', money: { amount: 15000, currency: 'RUB' }, date: '2026-09-20', categoryId: 'food', deleted: true }
+    const data = base()
+    data.receipts = [{ ...own, entryId: 'gone' }]
+    data.entries = [gone]
+    const loaded = planImport(statement, data, ctx)
+    const entry = loaded.writes.entries?.[0]
+    expect(loaded.writes.receipts?.map((each) => [each.id, each.entryId])).toEqual([[own.id, entry?.id]])
+    expect(loaded.changed).toContainEqual({ count: 1, forms: ['чек', 'чека', 'чеков'] })
+
+    // Операции в базе нет вовсе — могла не доехать: чек не трогается.
+    data.entries = []
+    expect(planImport(statement, data, ctx).writes.receipts ?? []).toEqual([])
+
+    // Своя операция уже лежит в базе: чек, загруженный снова, — «Уже есть» и привязался.
+    data.entries = [gone, { ...gone, id: 'bank-1', deleted: false, ext: 'k' }]
+    const again = planImport(check('Синий банк'), data, ctx)
+    expect(again.skipped).toBe(1)
+    expect(again.added).toEqual([])
+    expect(again.writes.receipts?.map((each) => [each.id, each.entryId])).toEqual([[own.id, 'bank-1']])
+    expect(again.changed).toContainEqual({ count: 1, forms: ['чек', 'чека', 'чеков'] })
+  })
+
+  it('та же выписка удалённую операцию не возвращает, и чек продолжает ждать', () => {
+    const data = base()
+    const first = planImport(statement, data, ctx)
+    const entry = first.writes.entries?.[0]
+    const own = planImport(check('Синий банк'), data, ctx).writes.receipts?.[0]
+    if (!entry || !own) throw new Error('файлы не разобраны')
+    data.entries = [{ ...entry, deleted: true }]
+    data.receipts = [{ ...own, entryId: entry.id }]
+    const again = planImport(statement, data, ctx)
+    expect(again.writes.entries ?? []).toEqual([])
+    expect(again.writes.receipts ?? []).toEqual([])
+  })
+
   it('две подходящие операции — заметка, чек без привязки', () => {
     const data = base()
     const one = { id: 'e1', updatedAt: AT, kind: 'expense' as const, accountId: 'bank', money: { amount: 15000, currency: 'RUB' }, date: '2026-09-19', categoryId: 'food' }

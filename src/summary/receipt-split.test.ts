@@ -5,7 +5,7 @@ import { removed, setClosed, updateSpend } from '../modules/debts/records.ts'
 import { spendProblem } from '../modules/debts/split.ts'
 import { spreadDiscount } from '../modules/receipts/basket.ts'
 import { importReceipts } from '../modules/receipts/import.ts'
-import { unlinkedReceipts } from './receipt-links.ts'
+import { unlinkedReceipts, withoutGoneEntry } from './receipt-links.ts'
 import {
   defaultRoomName,
   eventChoices,
@@ -528,6 +528,24 @@ describe('платил другой (Р-71)', () => {
   it('операция всё же есть (разошлись устройства) — доля в расходе, значит, и в «Корзине»', () => {
     const { receipt: marked, debts: base } = divided(from, debts(), { payerId: 'vera' })
     expect(ownLines([{ ...marked, entryId: 'e1' }], base).get('r1')).toHaveLength(1)
+  })
+
+  it('операцию чека удалили — друга можно выбрать без «Отвязать», и «Корзина» такой чек не считает', () => {
+    const gone: Entry = { id: 'e1', updatedAt: NOW, kind: 'expense', accountId: 'bank', money: from.total, date: from.date, deleted: true }
+    const paid = { ...from, entryId: 'e1' }
+    expect(payerProblem(withoutGoneEntry(paid, [gone]), 'vera', 'me')).toBeNull()
+    expect(payerProblem(withoutGoneEntry(paid, []), 'vera', 'me')).toContain('сначала отвяжите операцию')
+
+    const made = written(
+      splitToWrite({ receipt: paid, entry: gone, debts: debts() }, draft(paid, { payerId: 'vera' }), IDS, NOW),
+    )
+    expect(made.spend.payerId).toBe('vera')
+    expect(made.receipt.entryId).toBeUndefined()
+
+    const base = apply(debts(), made)
+    const lost = { ...made.receipt, entryId: 'e1' }
+    expect(ownLines([withoutGoneEntry(lost, [gone])], base).get('r1')).toEqual([])
+    expect(ownLines([withoutGoneEntry(lost, [{ ...gone, deleted: false }])], base).get('r1')).toHaveLength(1)
   })
 
   it('платить может только отмеченный; себя можно не отмечать вовсе', () => {

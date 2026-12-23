@@ -19,6 +19,7 @@ import {
   linkToWrite,
   RECEIPT_DAYS,
   unlinkedReceipts,
+  withoutGoneEntries,
 } from '../summary/receipt-links.ts'
 import { ownLines, paidByOthers } from '../summary/receipt-split.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
@@ -193,7 +194,8 @@ export function Month() {
             }}
             accounts={ledger.data.accounts}
             debts={debts.data}
-            receipts={receipts.all}
+            // Операцию чека удалили — дальше он везде «без операции».
+            receipts={withoutGoneEntries(receipts.all, entries.all)}
             goods={receipts.goods}
           />
         </>
@@ -824,14 +826,17 @@ function UnlinkedReceipt({
   const choices = picking ? entryChoices(receipt, entries, receipts) : []
 
   // Перед записью — свежий чек и записи из базы, а не с экрана: второй
-  // быстрый тап приходит раньше перерисовки (Р-60).
+  // быстрый тап приходит раньше перерисовки (Р-60). Записи — с надгробиями:
+  // по ним видно, что операцию чека удалили и он ни к чему не привязан.
+  const freshEntries = () => db.getAll('entries', { includeDeleted: true })
+
   async function link() {
     if (!chosen) return setMessage('выберите операцию')
     await once(async () => {
       const made = linkToWrite(
         await db.get('receipts', receipt.id),
         chosen,
-        await db.getAll('entries'),
+        await freshEntries(),
         await db.getAll('receipts'),
         paidByOthers(await freshDebts()),
         nowIso(),
@@ -846,7 +851,7 @@ function UnlinkedReceipt({
     await once(async () => {
       const made = createToWrite(
         await db.get('receipts', receipt.id),
-        { ...ledger, entries: await db.getAll('entries') },
+        { ...ledger, entries: await freshEntries() },
         ulid(),
         paidByOthers(await freshDebts()),
         nowIso(),

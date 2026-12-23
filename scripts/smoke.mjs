@@ -2786,7 +2786,8 @@ async function scenario(profile) {
  * ждёт в «Чеках без операции»; на нём проверяется «Удалить чек». Дальше:
  * чек за наличные — сразу операция, «Чек» раскрывает строки; чек по карте —
  * «Чеки без операции 1»; выписка через день — «Изменится: 1 чек», блок
- * пропал; ещё чек — «Создать операцию сейчас». Всё выдумано.
+ * пропал; ещё чек — «Создать операцию сейчас»; операцию удалили — чек
+ * снова ждёт, и она создаётся ещё раз. Всё выдумано.
  */
 async function receiptsScenario() {
   /** Разобрать файл на экране импорта: текст сводки. `load` — и записать. */
@@ -2881,6 +2882,35 @@ async function receiptsScenario() {
   await go('/entries')
   const withCreated = await screen()
   check('операция по чеку появилась', has(withCreated, 'Киоск «Прогон» · по чеку') && has(withCreated, 'чек · Киоск «Прогон»'), line(withCreated, 'Киоск'))
+
+  // Операцию удалили — чек снова ждёт, и операцию по нему можно создать ещё раз.
+  const inKiosk = (body) =>
+    act(`const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('Киоск «Прогон» · по чеку'));
+      const button = (label) => [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === label);\n${body}`)
+  await inKiosk(`button('Удалить').click();`)
+  await sleep(300)
+  const asked = await screen()
+  check(
+    'до удаления сказано, что чек вернётся в «Чеки без операции»',
+    has(asked, 'Чек «Киоск «Прогон», 15.09.2026» останется — он вернётся в «Чеки без операции»'),
+    line(asked, 'останется'),
+  )
+  await inKiosk(`const sure = button('Удалить насовсем'); sure.click(); sure.click();`)
+  await sleep(900)
+  const dropped = await screen()
+  check('операция удалена двойным тапом', !has(dropped, 'Киоск «Прогон» · по чеку'), line(dropped, 'Киоск'))
+  await go('/')
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  const returned = await screen()
+  check('чек удалённой операции — снова в «Чеках без операции»', BLOCK.exec(returned)?.[1] === '1' && has(returned, 'Киоск «Прогон»'), line(returned, 'Чеки без операции'))
+  await act(`byText('button', 'Создать операцию сейчас').click();`)
+  await sleep(900)
+  const recreated = await screen()
+  check('по нему снова создаётся операция — блок пропал', !BLOCK.test(recreated), line(recreated, 'Чеки без операции'))
+  await go('/entries')
+  const restored = await screen()
+  check('новая операция — со своим чеком', has(restored, 'Киоск «Прогон» · по чеку') && has(restored, 'чек · Киоск «Прогон»'), line(restored, 'Киоск'))
 
   await receiptLinkScenario(receipt)
 }

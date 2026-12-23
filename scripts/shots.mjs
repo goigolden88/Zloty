@@ -63,6 +63,8 @@ const SCREENS = [
   { name: 'newsplit', path: '/entries', title: 'Операции', prepare: openNewSplit },
   // Операция разделённого чека (Р-69): пояснение вместо выбора связи и предупреждение при удалении его траты.
   { name: 'linkedcheck', path: '/entries', title: 'Операции', prepare: openReceiptLink },
+  // Удаление операции с чеком: строка, где чек останется, и кнопки. Снимок — только операция.
+  { name: 'dropentry', path: '/entries', title: 'Операции', prepare: openDropEntry, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Васильки'))` },
   { name: 'dropspend', path: '/entries', title: 'Операции', prepare: openDropSpend },
   { name: 'debts', path: '/debts', title: 'Долги' },
   // Адрес и название комнаты — со ссылки на «Долгах»: id у демо каждый раз свой.
@@ -344,6 +346,17 @@ async function openDropSpend() {
     [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
   })()`)
   await waitFor(`document.querySelector('li.line .error')`, 'предупреждение')
+}
+
+/** Первое нажатие «Удалить» у операции с чеком. */
+async function openDropEntry() {
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  await run(`(() => {
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Васильки'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
+  })()`)
+  await waitFor(`[...document.querySelectorAll('li.line .basis')].some((el) => el.textContent.includes('он вернётся в «Чеки без операции»'))`, 'строка о чеке')
 }
 
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */

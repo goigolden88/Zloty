@@ -15,6 +15,9 @@
  *   сам что-то взял (Р-71).
  * — **Кто платил — плательщик траты** (Р-71), второго признака у чека нет.
  *   Платил другой — операции по чеку не будет: он её не ждёт и не ищет.
+ * — **Есть ли у чека операция** — по чеку, прошедшему `withoutGoneEntry`
+ *   (`receipt-links.ts`): удалённая — всё равно что никакой. Функции ниже
+ *   получают такой чек готовым, запись (`splitToWrite`) проверяет сама.
  */
 
 import type { Entry, LineMark, Person, Receipt, ReceiptLine, Room, RoomEvent, RoomSpend } from '../app/model.ts'
@@ -32,7 +35,7 @@ import { shareOf, sharesOf, spendProblem, type Shares } from '../modules/debts/s
 import { selfOf, type DebtsData } from '../modules/debts/summary.ts'
 import { spreadDiscount, type NetLine, type OwnLines } from '../modules/receipts/basket.ts'
 import { receiptLinesSum, receiptMismatch } from '../modules/receipts/import.ts'
-import { receiptTitle } from './receipt-links.ts'
+import { receiptTitle, withoutGoneEntry } from './receipt-links.ts'
 
 /** Меньше делить не на кого. */
 export const SPLIT_MIN_PEOPLE = 2
@@ -447,6 +450,7 @@ export type SplitDraft = {
 /** Прочитанное из базы перед самой записью (Р-60). */
 export type SplitFresh = {
   receipt: Receipt | undefined
+  /** Операция чека; удалённая — надгробием, как лежит. */
   entry: Entry | undefined
   debts: SplitDebts
 }
@@ -472,8 +476,9 @@ export function splitToWrite(
   ids: { room: string; event: string },
   now: string,
 ): SplitWrites | { problem: string } {
-  const { receipt, debts } = fresh
-  if (!receipt || receipt.deleted) return { problem: 'чека больше нет' }
+  const { debts } = fresh
+  if (!fresh.receipt || fresh.receipt.deleted) return { problem: 'чека больше нет' }
+  const receipt = withoutGoneEntry(fresh.receipt, fresh.entry ? [fresh.entry] : [])
   const me = selfOf(debts.people)
   if (!me) return { problem: 'в «Долгах» никто не отмечен «это я»' }
   const personIds = [...new Set(draft.personIds)]
