@@ -72,7 +72,10 @@ const SCREENS = [
   { name: 'debts', path: '/debts', title: 'Долги' },
   // Адрес и название комнаты — со ссылки на «Долгах»: id у демо каждый раз свой.
   { name: 'room', from: '/debts', link: 'a[href*="#/debts/"]' },
+  // «Вернули» у разового долга: поле суммы в ряду с кнопками. Не записывается.
+  { name: 'loanpay', path: '/debts', title: 'Долги', prepare: openLoanPay, crop: `document.querySelector('.line > .row input').closest('li.line')`, widths: [320, 390] },
   { name: 'capital', path: '/capital', title: 'Капитал' },
+  { name: 'snapshot', path: '/capital', title: 'Капитал', prepare: openSnapshot, crop: `document.querySelector('.form')`, widths: [320, 390] },
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
@@ -387,6 +390,18 @@ async function openTakenSpend() {
   await waitFor(`document.querySelector('li.line .form .basis')`, 'пояснение об общей трате')
 }
 
+/** «Вернули» у первого открытого долга: сумма и две кнопки. */
+async function openLoanPay() {
+  await pressText('Вернули')
+  await waitFor(`document.querySelector('.line > .row input')`, 'поле возврата')
+}
+
+/** Форма «Новый снимок»: поля счетов и кнопка отложенного платежа. */
+async function openSnapshot() {
+  await pressText('Новый снимок')
+  await waitFor(`document.querySelector('.snapshot-row')`, 'форма снимка')
+}
+
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */
 async function openNewSplit() {
   await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
@@ -657,7 +672,9 @@ async function enterDemo() {
  * Край — `clientWidth` страницы, а не `innerWidth`: в окне телефона
  * распёртая страница отдаляется, и `innerWidth` растёт вместе с ней.
  * Надпись — ближайший нестрочный предок каждого куска текста: так в замер
- * попадают кнопки, чипы и подписи без списка классов.
+ * попадают кнопки, чипы и подписи без списка классов. Размер и расстояние
+ * до соседней меряются у кнопок в стиле приложения; что другой нет, следит
+ * `src/screens/buttons.test.ts`.
  */
 const MEASURE = `(() => {
   const page = document.documentElement;
@@ -707,6 +724,20 @@ const MEASURE = `(() => {
     const over = el.scrollWidth - el.clientWidth;
     if (over > 0) found.push({ what: 'надпись шире места', text: textOf(el), over });
   }
+  // Кнопки — под палец: от 44 px, и до соседней от 8 px вбок и вниз.
+  const buttons = [...document.querySelectorAll('.btn, .basket-item')]
+    .filter((el) => shown(el) && !scrolls(el))
+    .map((el) => ({ el, rect: el.getBoundingClientRect() }));
+  buttons.forEach(({ el, rect }, at) => {
+    const small = 44 - Math.min(rect.width, rect.height);
+    if (small > 0.5) found.push({ what: 'кнопка меньше 44 px', text: textOf(el), over: Math.ceil(small) });
+    for (const other of buttons.slice(at + 1)) {
+      const aside = Math.max(other.rect.left - rect.right, rect.left - other.rect.right);
+      const below = Math.max(other.rect.top - rect.bottom, rect.top - other.rect.bottom);
+      const near = 8 - Math.max(aside, below);
+      if (near > 0.5) found.push({ what: 'кнопка вплотную к «' + textOf(other.el) + '»', text: textOf(el), over: Math.ceil(near) });
+    }
+  });
   return found;
 })()`
 

@@ -147,7 +147,7 @@ function Body({
           </p>
         </div>
         {form || (
-          <button type="button" className="btn--primary" onClick={() => onAdding(true)}>
+          <button type="button" className="btn btn--primary" onClick={() => onAdding(true)}>
             Новый снимок
           </button>
         )}
@@ -164,7 +164,7 @@ function Body({
     <>
       {form || (
         <div className="row capital-actions">
-          <button type="button" className="btn--primary" onClick={() => onAdding(true)}>
+          <button type="button" className="btn btn--primary" onClick={() => onAdding(true)}>
             Новый снимок
           </button>
         </div>
@@ -449,7 +449,7 @@ function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
         </label>
         {error && <p className="error">{error}</p>}
         <div className="form__actions">
-          <button type="button" disabled={busy} onClick={() => void add()}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void add()}>
             Добавить заметку
           </button>
         </div>
@@ -468,12 +468,12 @@ function NoteLine({ note }: { note: Note }) {
       <li className="form">
         <textarea rows={2} value={text} onChange={(event) => setText(event.target.value)} />
         <div className="form__actions">
-          <button type="button" onClick={() => setEditing(false)}>
+          <button type="button" className="btn" onClick={() => setEditing(false)}>
             Отмена
           </button>
           <button
             type="button"
-            className="btn--primary"
+            className="btn btn--primary"
             disabled={!text.trim()}
             onClick={() => {
               setEditing(false)
@@ -491,15 +491,15 @@ function NoteLine({ note }: { note: Note }) {
     <li className="line">
       <div className="line__main">{note.text}</div>
       <div className="row">
-        <button type="button" onClick={() => setEditing(true)}>
+        <button type="button" className="btn" onClick={() => setEditing(true)}>
           Изменить
         </button>
         {sure ? (
-          <button type="button" className="btn--danger" onClick={() => void db.remove('notes', note.id)}>
+          <button type="button" className="btn btn--danger" onClick={() => void db.remove('notes', note.id)}>
             Точно удалить
           </button>
         ) : (
-          <button type="button" onClick={() => setSure(true)}>
+          <button type="button" className="btn" onClick={() => setSure(true)}>
             Удалить
           </button>
         )}
@@ -582,10 +582,10 @@ function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
         </label>
         {error && <p className="error">{error}</p>}
         <div className="form__actions">
-          <button type="button" onClick={() => setEditing(false)}>
+          <button type="button" className="btn" onClick={() => setEditing(false)}>
             Отмена
           </button>
-          <button type="button" className="btn--primary" onClick={() => void save()}>
+          <button type="button" className="btn btn--primary" onClick={() => void save()}>
             Сохранить
           </button>
         </div>
@@ -600,15 +600,15 @@ function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
         <div className="basis">{sourceText(rate.source)}</div>
       </div>
       <div className="row">
-        <button type="button" onClick={() => setEditing(true)}>
+        <button type="button" className="btn" onClick={() => setEditing(true)}>
           Изменить
         </button>
         {sure ? (
-          <button type="button" className="btn--danger" onClick={() => void db.remove('rates', rate.id)}>
+          <button type="button" className="btn btn--danger" onClick={() => void db.remove('rates', rate.id)}>
             Точно удалить
           </button>
         ) : (
-          <button type="button" onClick={() => setSure(true)}>
+          <button type="button" className="btn" onClick={() => setSure(true)}>
             Удалить
           </button>
         )}
@@ -680,7 +680,7 @@ function RateForm({ date, codes, base, all }: { date: string; codes: readonly st
       {error && <p className="error">{error}</p>}
       {note && <p className="note">{note}</p>}
       <div className="form__actions">
-        <button type="button" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="btn" disabled={busy} onClick={() => void save()}>
           Записать курс
         </button>
       </div>
@@ -735,7 +735,7 @@ function Points({
             <div className="row">
               {show(point.net)}
               {point.date !== chosen && (
-                <button type="button" onClick={() => onChoose(point.date)}>
+                <button type="button" className="btn" onClick={() => onChoose(point.date)}>
                   Открыть
                 </button>
               )}
@@ -852,7 +852,7 @@ function SnapshotForm({
               </div>
             ))}
             {!row.parts.some((each) => each.deferred) && (
-              <button type="button" onClick={() => change(row.accountId, withDeferred(row))}>
+              <button type="button" className="btn" onClick={() => change(row.accountId, withDeferred(row))}>
                 + отложенный платёж (кредитка)
               </button>
             )}
@@ -868,10 +868,10 @@ function SnapshotForm({
       ))}
 
       <div className="form__actions">
-        <button type="button" onClick={() => onDone(null)}>
+        <button type="button" className="btn" onClick={() => onDone(null)}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
           Записать снимок
         </button>
       </div>

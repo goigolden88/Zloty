@@ -191,10 +191,10 @@ function Backup({ onChanged }: { onChanged: () => Promise<void> }) {
       <p className={state.tone === 'error' ? 'error' : 'muted'}>{state.text}</p>
 
       <div className="row">
-        <button type="button" onClick={() => void save()} disabled={busy}>
+        <button type="button" className="btn" onClick={() => void save()} disabled={busy}>
           Сохранить копию
         </button>
-        <button type="button" onClick={() => input.current?.click()} disabled={busy}>
+        <button type="button" className="btn" onClick={() => input.current?.click()} disabled={busy}>
           Восстановить из копии
         </button>
       </div>
@@ -219,10 +219,10 @@ function Backup({ onChanged }: { onChanged: () => Promise<void> }) {
           месяц в беседе с ИИ.
         </p>
         <div className="row row--wrap">
-          <button type="button" disabled={busy} onClick={() => void asText(null)}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void asText(null)}>
             Весь учёт
           </button>
-          <button type="button" disabled={busy} onClick={() => void asText(monthOf(today()))}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void asText(monthOf(today()))}>
             Этот месяц
           </button>
         </div>
@@ -347,6 +347,7 @@ function Reminders() {
             {(status === 'off' || status === 'not-installed') && (
               <button
                 type="button"
+                className="btn"
                 disabled={busy}
                 onClick={() => void act(async () => setStatus(await reminders.enableReminders()))}
               >
@@ -356,6 +357,7 @@ function Reminders() {
             {status === 'on' && (
               <button
                 type="button"
+                className="btn"
                 disabled={busy}
                 onClick={() =>
                   void act(async () => {
@@ -370,6 +372,7 @@ function Reminders() {
             {usable && (
               <button
                 type="button"
+                className="btn"
                 disabled={busy}
                 onClick={() => void act(async () => setNote(CHECK_TEXT[await reminders.checkReminder()]))}
               >

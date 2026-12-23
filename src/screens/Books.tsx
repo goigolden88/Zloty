@@ -163,21 +163,22 @@ function Accounts({ data }: { data: LedgerData }) {
               )}
             </div>
             <div className="row row--wrap">
-              <button type="button" onClick={() => void moveAccount(data.accounts, account.id, -1)} disabled={at === 0} aria-label="Выше">
+              <button type="button" className="btn" onClick={() => void moveAccount(data.accounts, account.id, -1)} disabled={at === 0} aria-label="Выше">
                 ↑
               </button>
               <button
                 type="button"
+                className="btn"
                 onClick={() => void moveAccount(data.accounts, account.id, 1)}
                 disabled={at === live.length - 1}
                 aria-label="Ниже"
               >
                 ↓
               </button>
-              <button type="button" onClick={() => open(account)}>
+              <button type="button" className="btn" onClick={() => open(account)}>
                 Изменить
               </button>
-              <button type="button" onClick={() => void db.put('accounts', setArchived(account, true))}>
+              <button type="button" className="btn" onClick={() => void db.put('accounts', setArchived(account, true))}>
                 В архив
               </button>
             </div>
@@ -204,7 +205,7 @@ function Accounts({ data }: { data: LedgerData }) {
 
       {!adding && !editing && currencies.length > 0 && (
         <div className="row">
-          <button type="button" className="btn--primary" onClick={() => open(null)}>
+          <button type="button" className="btn btn--primary" onClick={() => open(null)}>
             Завести счёт
           </button>
         </div>
@@ -219,7 +220,7 @@ function Accounts({ data }: { data: LedgerData }) {
                 <div className="line__main">
                   {account.name} <span className="muted">· {account.currency}</span>
                 </div>
-                <button type="button" onClick={() => void db.put('accounts', setArchived(account, false))}>
+                <button type="button" className="btn" onClick={() => void db.put('accounts', setArchived(account, false))}>
                   Вернуть
                 </button>
               </li>
@@ -346,10 +347,10 @@ function AccountForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
           {record ? 'Сохранить' : 'Завести'}
         </button>
       </div>
@@ -385,7 +386,7 @@ function Categories({ data }: { data: LedgerData }) {
                 <div className="line__main">
                   {each.name} <span className="muted">· {each.side === 'income' ? 'доход' : 'расход'}</span>
                 </div>
-                <button type="button" onClick={() => void db.put('categories', setArchived(each, false))}>
+                <button type="button" className="btn" onClick={() => void db.put('categories', setArchived(each, false))}>
                   Вернуть
                 </button>
               </li>
@@ -458,21 +459,22 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
               <div className="line__main">{each.name}</div>
             )}
             <div className="row row--wrap">
-              <button type="button" onClick={() => setEditing(editing?.id === each.id ? null : each)}>
+              <button type="button" className="btn" onClick={() => setEditing(editing?.id === each.id ? null : each)}>
                 {editing?.id === each.id ? 'Не менять' : 'Переименовать'}
               </button>
-              <button type="button" onClick={() => void moveCategory(data.categories, each.id, -1)} disabled={at === 0} aria-label="Выше">
+              <button type="button" className="btn" onClick={() => void moveCategory(data.categories, each.id, -1)} disabled={at === 0} aria-label="Выше">
                 ↑
               </button>
               <button
                 type="button"
+                className="btn"
                 onClick={() => void moveCategory(data.categories, each.id, 1)}
                 disabled={at === live.length - 1}
                 aria-label="Ниже"
               >
                 ↓
               </button>
-              <button type="button" onClick={() => void db.put('categories', setArchived(each, true))}>
+              <button type="button" className="btn" onClick={() => void db.put('categories', setArchived(each, true))}>
                 В архив
               </button>
             </div>
@@ -489,7 +491,7 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
             if (event.key === 'Enter') void add()
           }}
         />
-        <button type="button" disabled={busy} onClick={() => void add()}>
+        <button type="button" className="btn" disabled={busy} onClick={() => void add()}>
           Добавить
         </button>
       </div>
@@ -589,10 +591,10 @@ function GoodsCategories() {
                 )}
                 {each.id !== OTHER_GOODS_ID && (
                   <div className="row row--wrap">
-                    <button type="button" onClick={() => setEditing(editing === each.id ? null : each.id)}>
+                    <button type="button" className="btn" onClick={() => setEditing(editing === each.id ? null : each.id)}>
                       {editing === each.id ? 'Не менять' : 'Переименовать'}
                     </button>
-                    <button type="button" disabled={busy} onClick={() => void archive(each.id, true)}>
+                    <button type="button" className="btn" disabled={busy} onClick={() => void archive(each.id, true)}>
                       В архив
                     </button>
                   </div>
@@ -611,7 +613,7 @@ function GoodsCategories() {
                 if (event.key === 'Enter') void add()
               }}
             />
-            <button type="button" disabled={busy} onClick={() => void add()}>
+            <button type="button" className="btn" disabled={busy} onClick={() => void add()}>
               Добавить
             </button>
           </div>
@@ -624,7 +626,7 @@ function GoodsCategories() {
                 {gone.map((each) => (
                   <li key={each.id} className="line">
                     <div className="line__main">{each.name}</div>
-                    <button type="button" disabled={busy} onClick={() => void archive(each.id, false)}>
+                    <button type="button" className="btn" disabled={busy} onClick={() => void archive(each.id, false)}>
                       Вернуть
                     </button>
                   </li>
@@ -722,19 +724,19 @@ function Recurrings({ data }: { data: LedgerData }) {
             <div className="row row--wrap">
               {sure === each.id ? (
                 <>
-                  <button type="button" className="btn--danger" onClick={() => void db.remove('recurring', each.id)}>
+                  <button type="button" className="btn btn--danger" onClick={() => void db.remove('recurring', each.id)}>
                     Точно удалить
                   </button>
-                  <button type="button" onClick={() => setSure(null)}>
+                  <button type="button" className="btn" onClick={() => setSure(null)}>
                     Отмена
                   </button>
                 </>
               ) : (
                 <>
-                  <button type="button" onClick={() => setEditing(each)}>
+                  <button type="button" className="btn" onClick={() => setEditing(each)}>
                     Изменить
                   </button>
-                  <button type="button" onClick={() => setSure(each.id)}>
+                  <button type="button" className="btn" onClick={() => setSure(each.id)}>
                     Убрать
                   </button>
                 </>
@@ -759,7 +761,7 @@ function Recurrings({ data }: { data: LedgerData }) {
 
       {!adding && !editing && (
         <div className="row">
-          <button type="button" onClick={() => setAdding(true)}>
+          <button type="button" className="btn" onClick={() => setAdding(true)}>
             Завести регулярную
           </button>
         </div>
@@ -893,10 +895,10 @@ function RecurringForm({
       {error && <p className="error">{error}</p>}
 
       <div className="form__actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
           {record ? 'Сохранить' : 'Завести'}
         </button>
       </div>
@@ -976,7 +978,7 @@ function Currencies({ data }: { data: LedgerData }) {
                   </span>
                 )}
               </div>
-              <button type="button" onClick={() => setEditing(each.id)}>
+              <button type="button" className="btn" onClick={() => setEditing(each.id)}>
                 Изменить
               </button>
             </li>
@@ -1011,7 +1013,7 @@ function Currencies({ data }: { data: LedgerData }) {
         {error && <p className="error">{error}</p>}
 
         <div className="form__actions">
-          <button type="button" disabled={busy} onClick={() => void add()}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void add()}>
             Добавить валюту
           </button>
         </div>
@@ -1087,10 +1089,10 @@ function CurrencyEdit({ record, list, onDone }: { record: Currency; list: readon
       <UnitFields code={record.code} name={unitName} perMajor={perMajor} onName={setUnitName} onPerMajor={setPerMajor} />
       {error && <p className="error">{error}</p>}
       <div className="form__actions">
-        <button type="button" onClick={onDone}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" onClick={() => void save()}>
+        <button type="button" className="btn btn--primary" onClick={() => void save()}>
           Сохранить
         </button>
       </div>
@@ -1194,7 +1196,7 @@ function LedgerSettings({ data }: { data: LedgerData }) {
         {note && <p className="note">{note}</p>}
 
         <div className="form__actions">
-          <button type="button" className="btn--primary" onClick={() => void save()}>
+          <button type="button" className="btn btn--primary" onClick={() => void save()}>
             Сохранить
           </button>
         </div>

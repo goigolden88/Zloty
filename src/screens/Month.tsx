@@ -269,11 +269,11 @@ function Report({
   return (
     <>
       <div className="row month-row">
-        <button type="button" onClick={() => onMonth(addMonths(month, -1))} aria-label="Прошлый месяц">
+        <button type="button" className="btn" onClick={() => onMonth(addMonths(month, -1))} aria-label="Прошлый месяц">
           ←
         </button>
         <b>{formatMonth(month)}</b>
-        <button type="button" onClick={() => onMonth(addMonths(month, 1))} aria-label="Следующий месяц">
+        <button type="button" className="btn" onClick={() => onMonth(addMonths(month, 1))} aria-label="Следующий месяц">
           →
         </button>
       </div>
@@ -660,7 +660,7 @@ function SpecialLine({
         </div>
         <div className="row">
           <div>{spent(report, report.specialExpense.amount, show)}</div>
-          <button type="button" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
+          <button type="button" className="btn" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
             {open ? 'Свернуть' : 'Из чего'}
           </button>
         </div>
@@ -756,6 +756,7 @@ function SpecialsBlock({ list, month }: { list: readonly SpecialPeriod[]; month:
         <div className="row">
           <button
             type="button"
+            className="btn"
             onClick={() => {
               setEditing(null)
               setAdding(true)
@@ -924,10 +925,10 @@ function UnlinkedReceipt({
               </label>
             )}
             <div className="form__actions">
-              <button type="button" onClick={() => setPicking(false)}>
+              <button type="button" className="btn" onClick={() => setPicking(false)}>
                 Отмена
               </button>
-              <button type="button" className="btn--primary" disabled={busy || !chosen} onClick={() => void link()}>
+              <button type="button" className="btn btn--primary" disabled={busy || !chosen} onClick={() => void link()}>
                 Привязать
               </button>
             </div>
@@ -936,24 +937,24 @@ function UnlinkedReceipt({
 
         <div className="row row--wrap">
           {!picking && (
-            <button type="button" onClick={() => setPicking(true)}>
+            <button type="button" className="btn" onClick={() => setPicking(true)}>
               Привязать к…
             </button>
           )}
-          <button type="button" disabled={busy} onClick={() => void create()}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void create()}>
             Создать операцию сейчас
           </button>
           {sure ? (
             <>
-              <button type="button" className="btn--danger" onClick={() => void db.remove('receipts', receipt.id)}>
+              <button type="button" className="btn btn--danger" onClick={() => void db.remove('receipts', receipt.id)}>
                 Точно удалить
               </button>
-              <button type="button" onClick={() => setSure(false)}>
+              <button type="button" className="btn" onClick={() => setSure(false)}>
                 Оставить
               </button>
             </>
           ) : (
-            <button type="button" onClick={() => setSure(true)}>
+            <button type="button" className="btn" onClick={() => setSure(true)}>
               Удалить чек
             </button>
           )}
@@ -981,20 +982,20 @@ function SpecialPeriodLine({ period, onEdit }: { period: SpecialPeriod; onEdit: 
         </div>
       </div>
       <div className="row row--wrap">
-        <button type="button" onClick={onEdit}>
+        <button type="button" className="btn" onClick={onEdit}>
           Изменить
         </button>
         {sure ? (
           <>
-            <button type="button" className="btn--danger" onClick={() => void db.remove('specials', period.id)}>
+            <button type="button" className="btn btn--danger" onClick={() => void db.remove('specials', period.id)}>
               Точно удалить
             </button>
-            <button type="button" onClick={() => setSure(false)}>
+            <button type="button" className="btn" onClick={() => setSure(false)}>
               Оставить
             </button>
           </>
         ) : (
-          <button type="button" onClick={() => setSure(true)}>
+          <button type="button" className="btn" onClick={() => setSure(true)}>
             Удалить
           </button>
         )}
@@ -1061,10 +1062,10 @@ function SpecialForm({
       </p>
       {error && <p className="error">{error}</p>}
       <div className="form__actions">
-        <button type="button" onClick={onDone}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
-        <button type="button" className="btn--primary" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
           {record ? 'Сохранить' : 'Записать'}
         </button>
       </div>
@@ -1186,7 +1187,7 @@ function ReportCopy({ text }: { text: () => string }) {
         прошлые разговоры. Отчёт вместе с вопросом копируется в буфер — вставьте его в беседу.
       </p>
       <div className="row">
-        <button type="button" onClick={() => void copy()}>
+        <button type="button" className="btn" onClick={() => void copy()}>
           Скопировать отчёт
         </button>
       </div>

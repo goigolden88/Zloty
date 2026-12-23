@@ -3423,6 +3423,20 @@ async function splitScenario() {
   const whole = await expense()
 
   await go('/entries')
+  // Кнопки строки — под палец: от 44 px, не вплотную, на 360 px — не больше двух рядов.
+  const touch = await run(`(() => {
+    const rects = [...(${entryRow}?.querySelectorAll(':scope > .row button') ?? [])].map((el) => ({ name: el.textContent.trim(), rect: el.getBoundingClientRect() }));
+    const bad = rects.length < 4 ? ['кнопок ' + rects.length] : [];
+    for (const { name, rect } of rects) if (rect.width < 44 || rect.height < 44) bad.push(name + ' ' + Math.round(rect.width) + '×' + Math.round(rect.height));
+    rects.forEach((one, at) => rects.slice(at + 1).forEach((two) => {
+      const gap = Math.max(two.rect.left - one.rect.right, one.rect.left - two.rect.right, two.rect.top - one.rect.bottom, one.rect.top - two.rect.bottom);
+      if (gap < 7.5) bad.push(one.name + ' вплотную к ' + two.name);
+    }));
+    const lines = new Set(rects.map(({ rect }) => Math.round(rect.top))).size;
+    if (lines > 2) bad.push('рядов ' + lines);
+    return bad;
+  })()`)
+  check('кнопки строки операции на 360 px — от 44 px, не вплотную, не больше двух рядов', Array.isArray(touch) && touch.length === 0, (touch ?? ['замер не прошёл']).join('; '))
   await inEntry(`button('Чек').click();`)
   await sleep(400)
   await inEntry(`button('Разделить').click();`)
