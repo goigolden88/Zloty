@@ -1027,7 +1027,7 @@ function EntryForm({
         <label className="field">
           Категория{total && ' — если она известна'}
           <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
-            <option value="">{total ?'— по категориям не разложено —' : '— не выбрана —'}</option>
+            <option value="">{total ? '— по категориям не разложено —' : '— не выбрана —'}</option>
             {categories.map((each) => (
               <option key={each.id} value={each.id}>
                 {each.name}
