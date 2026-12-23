@@ -3561,8 +3561,9 @@ async function splitScenario() {
 /**
  * Чек, за который платил друг (Р-71). «Кто платил — Боря»: чека нет в «Чеках
  * без операции», расход месяца вырос на мою долю (Р-74); открывается он из
- * комнаты, оттуда же копируется текст друзьям. Плательщик обратно «я» — чек
- * снова ждёт операцию, а расход прежний.
+ * комнаты, оттуда же копируется текст друзьям. Перевод другу отмечен и внесён
+ * расходом — «Месяц» предлагает связать, а комната с долей не удаляется (Р-75).
+ * Плательщик обратно «я» — чек снова ждёт операцию, а расход прежний.
  * Замер формы и открытого чека — на 320 и 360 px.
  */
 async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCard, cardText, sideways }) {
@@ -3688,6 +3689,97 @@ async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCar
   await inRow(`button('Скопировать друзьям').click();`)
   await sleep(500)
   check('буфер не дался — та же фраза, что у «Итога друзьям»', (await rowText()).includes('Скопировать не вышло: браузер не дал доступ к буферу обмена'))
+
+  // ── Перевод другу (Р-75): отмечен в комнате, расход на ту же сумму внесён —
+  //    «Месяц» показывает пару, «Связать» убирает второй расход.
+  const roomName = await run(`document.querySelector('#root h1').textContent.trim()`)
+  await act(`[...startsWith('li.line', 'Аня → Боря').querySelectorAll('button')].find((el) => el.textContent.trim() === 'Перевели').click();`)
+  await sleep(900)
+  const hintRow = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('Похоже на перевод'))`
+  await month()
+  check('операции нет — подсказывать нечего', !(await run(`Boolean(${hintRow})`)))
+
+  await go('/entries')
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(500)
+  await act(`
+    const choose = (label) => {
+      const list = [...document.querySelectorAll('.form select')].find((each) => [...each.options].some((option) => option.textContent.startsWith(label)));
+      set(list, [...list.options].find((option) => option.textContent.startsWith(label)).value);
+      list.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    choose('Синий банк');
+    choose('Еда');
+    set(document.querySelector('input[placeholder="1234,56"]'), '200');
+    const note = [...document.querySelectorAll('.field')].find((el) => el.textContent.includes('Заметка'));
+    set(note.querySelector('input'), 'прогон: Боре за бар');
+  `)
+  await sleep(300)
+  await act(`byText('button', 'Записать').click();`)
+  await sleep(900)
+  await month()
+  const twice = await expense()
+  check('несвязанный перевод другу — расход второй раз, +200,00 ₽', twice - withFriend === 20000, `${withFriend / 100} → ${twice / 100}`)
+  const hint = flat(await run(`${hintRow}?.innerText ?? ''`))
+  check(
+    '«Месяц» показывает похожую операцию: кому, сколько, когда, какая комната (Р-75)',
+    hint.includes(
+      `Похоже на перевод Аня → Боря, 200,00 ₽ за ${TODAY_SHOWN}, комната «${roomName}»: пока операция не связана, расход посчитан дважды`,
+    ) && hint.includes('прогон: Боре за бар'),
+    hint,
+  )
+  await run(`${hintRow}.id = 'hint-row'`)
+  const hintBad = await fits('#hint-row')
+  check('подсказка на 320 и 360 px — ничего не вылезает, кнопка от 44 px', hintBad.length === 0, hintBad.slice(0, 4).join('; '))
+  await act(`const link = [...${hintRow}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Связать'); link.click(); link.click();`)
+  await sleep(1000)
+  const once = await expense()
+  check('«Связать» — расход месяца меньше ровно на перевод', twice - once === 20000, `${twice / 100} → ${once / 100}`)
+  check('и подсказки больше нет', !(await run(`Boolean(${hintRow})`)))
+
+  // ── Комнату с долей в расходе не удалить (Р-75), трату — можно, и сказано, сколько уйдёт.
+  await openRoom()
+  await inRow(`button('Удалить').click();`)
+  await sleep(600)
+  const leaving = await rowText()
+  check(
+    'удаление траты друга: «Ваша доля, 200,00 ₽, уйдёт из расхода»',
+    leaving.includes('Ваша доля, 200,00 ₽, уйдёт из расхода.') && leaving.includes('Точно удалить'),
+    leaving.slice(0, 200),
+  )
+  await inRow(`button('Отмена').click();`)
+  await sleep(300)
+  /** «Закрыть» или «Открыть» комнату чека на «Долгах»; закрытые — в свёрнутом блоке. */
+  const roomSwitch = async (label) => {
+    await go('/debts')
+    await sleep(400)
+    await act(`unfoldAll(document);`)
+    await sleep(400)
+    await act(`unfoldAll(document);`)
+    await sleep(400)
+    await act(`
+      const row = [...document.querySelectorAll('li.line')].find((el) => el.querySelector('a[href$="#/debts/${roomId}"]'));
+      [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}).click();
+    `)
+    await sleep(800)
+  }
+  await roomSwitch('Закрыть')
+  await openRoom()
+  await act(`byText('button', 'Удалить комнату').click();`)
+  await sleep(500)
+  const kept = flat(await screen())
+  check(
+    'закрытую комнату с долей в расходе удалить нельзя, и сказано почему',
+    kept.includes(
+      'Ваша доля в 1 трате этой комнаты — в расходе месяцев, на 200,00 ₽. Удалите комнату — расход прошлых месяцев уменьшится, поэтому удалить нельзя.',
+    ) && !kept.includes('Да, удалить'),
+    kept.slice(-300),
+  )
+  check('отказ на 360 px — без прокрутки вбок', (await sideways()) === 0, String(await sideways()))
+  await roomSwitch('Открыть')
+  await openRoom()
+  await inRow(`button('Чек').click();`)
+  await sleep(500)
 
   await inRow(`button('Изменить деление').click();`)
   await sleep(500)
