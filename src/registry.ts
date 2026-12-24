@@ -21,7 +21,7 @@
  */
 
 import type { Snapshot } from './shared/core/db.ts'
-import type { DateStr, Period } from './shared/core/dates.ts'
+import { plural, type DateStr, type Period } from './shared/core/dates.ts'
 import type { FeedItem } from './shared/core/feed.ts'
 import { mergeResults, type ImportContext, type ImportPlan, type ImportSpec } from './shared/core/importing.ts'
 import { importing } from './app/core.ts'
@@ -41,6 +41,7 @@ import {
   accountsImportSpec,
   applyChecks,
   categoriesImportSpec,
+  CATEGORY_FORMS,
   checksImportSpec,
   currenciesImportSpec,
   ENTRY_FORMS,
@@ -57,8 +58,10 @@ import {
   replacedTotals,
   TOTAL_FORMS,
   type LedgerImportData,
+  type Recalled,
 } from './modules/ledger/import.ts'
-import { linkReceipts, unlinkedReceipts, withoutGoneEntries } from './summary/receipt-links.ts'
+import { isUnsorted } from './modules/ledger/payee.ts'
+import { linkReceipts, OPERATION_FORMS, unlinkedReceipts, withoutGoneEntries } from './summary/receipt-links.ts'
 import { paidByOthers } from './summary/receipt-split.ts'
 import {
   importReceipts,
@@ -74,8 +77,14 @@ export type Data = Snapshot<StoreRecord>['data']
 
 type Plan = ImportPlan<StoreRecord>
 
+/** Итог разбора файла и то, что в нём разнесла память о получателях (Р-81). */
+export type ImportedPlan = Plan & { recalled: Recalled[] }
+
 /** Раздел импорта: получает слепок базы и сам берёт из него то, что знает его модуль. */
-type Section = { spec: ImportSpec; run: (raw: unknown, data: Data, ctx: ImportContext) => Plan }
+type Section = {
+  spec: ImportSpec
+  run: (raw: unknown, data: Data, ctx: ImportContext) => Plan & { recalled?: Recalled[] }
+}
 
 /**
  * Разделы по порядку разбора: справочники раньше записей, которые на них
@@ -189,15 +198,17 @@ export function markdownExport(data: Data, day: DateStr, span: { period: Period;
  * План импорта: что добавится, что уже есть, что не разобрано. В базу
  * не пишет — сначала сводка, запись по кнопке. Кидает, если файл не тот.
  */
-export function planImport(text: string, data: Data, ctx: ImportContext): Plan {
+export function planImport(text: string, data: Data, ctx: ImportContext): ImportedPlan {
   const sections = importing.readImportFile(text)
   const results: Plan[] = []
+  const recalled: Recalled[] = []
 
   let current = data
   for (const section of SECTIONS) {
     if (!(section.spec.section in sections)) continue
     const result = section.run(sections[section.spec.section], current, ctx)
     results.push(result)
+    recalled.push(...(result.recalled ?? []))
     current = withWrites(current, result)
   }
 
@@ -225,7 +236,48 @@ export function planImport(text: string, data: Data, ctx: ImportContext): Plan {
   // созданная чеком за наличные, в сверку выписки не идёт (Р-16, Р-63).
   const named = sections[receiptsImportSpec.section]
   const repeated = named === undefined ? new Set<string>() : receiptKeys(named, receiptsData(current))
-  return withReceipts(withReplacedTotals(plan, data, ctx.now), repeated, current, data, ctx)
+  return withRecalled(withReceipts(withReplacedTotals(plan, data, ctx.now), repeated, current, data, ctx), recalled)
+}
+
+/**
+ * Что разнесла память о получателях (Р-81) — последним: в сводку идут только
+ * записи, прошедшие сверку. Сверка памяти не касается: категория ни остатка,
+ * ни оборотов не меняет.
+ *
+ * «Прочее», которое завёл этот же файл разделом `categories`, после
+ * подстановки могло остаться без единой записи — пустым оно не заводится.
+ */
+function withRecalled(plan: Plan, recalled: readonly Recalled[]): ImportedPlan {
+  const written = new Set((plan.writes.entries ?? []).map((each) => each.id))
+  const kept = recalled.filter((each) => written.has(each.entryId))
+  if (kept.length === 0) return { ...plan, recalled: [] }
+
+  const used = new Set([...(plan.writes.entries ?? []), ...(plan.writes.receipts ?? [])].map((each) => each.categoryId))
+  const fresh = plan.writes.categories ?? []
+  const categories = fresh.filter((each) => !isUnsorted(each.name) || used.has(each.id))
+  const count = kept.length
+
+  return {
+    ...plan,
+    writes: { ...plan.writes, categories },
+    added: plan.added
+      .map((each) =>
+        each.forms[0] === CATEGORY_FORMS[0]
+          ? { ...each, count: each.count - (fresh.length - categories.length) }
+          : each,
+      )
+      .filter((each) => each.count > 0),
+    notes: [
+      ...(plan.notes ?? []),
+      { section: entriesImportSpec.section, title: 'получатели', text: recalledText(count) },
+    ],
+    recalled: kept,
+  }
+}
+
+/** «12 операций разнесены как раньше». */
+export function recalledText(count: number): string {
+  return `${count} ${plural(count, OPERATION_FORMS)} ${plural(count, ['разнесена', 'разнесены', 'разнесены'])} как раньше`
 }
 
 /**

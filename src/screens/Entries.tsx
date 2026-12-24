@@ -43,6 +43,7 @@ import { useFeed } from '../shared/screens/useFeed.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { ReceiptLines } from './ReceiptLines.tsx'
+import { SortOut } from './SortOut.tsx'
 
 /**
  * «Операции» — то, что внесено руками, и итоги периодов (Р-02).
@@ -167,6 +168,9 @@ export function Entries() {
               </button>
             )}
           </div>
+
+          {/* Вне выбора «поиск или месяц»: «Вернуть» обязано пережить и поиск. */}
+          <SortOut ledger={ledger.data} entries={entries.all} receipts={receipts.all} hidden={searching} />
 
           {searching ? (
             <Search query={query} entries={entries.all} onEdit={setEditing} editing={editing} />

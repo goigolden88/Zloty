@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { SYNCED_STORES } from './app/model.ts'
 import { fetchRates, RATE_SOURCE } from './modules/money/currency-api.ts'
-import { importPrompt, planImport, type Data } from './registry.ts'
+import { importPrompt, planImport, recalledText, type Data } from './registry.ts'
 import { mergeEntries } from './summary/entry-merge.ts'
 
 /** Всё выдумано: счета, суммы, заметки (CLAUDE.md, «Личные данные»). */
@@ -125,6 +125,69 @@ describe('чек и счёт одним файлом (Р-63)', () => {
 
     // Без признака — как было: чеки ждут выписку.
     expect(planImport(trip(false), empty(), ctx).writes.entries ?? []).toEqual([])
+  })
+})
+
+describe('память о получателе в сводке (Р-81)', () => {
+  const data = empty()
+  data.currencies = [{ id: 'rub', updatedAt: AT, code: 'RUB', name: 'Рубль', decimals: 2, order: 0 }]
+  data.accounts = [{ id: 'bank', updatedAt: AT, name: 'Синий банк', currency: 'RUB', kind: 'savings', order: 0 }]
+  data.categories = [{ id: 'beauty', updatedAt: AT, name: 'Красота', side: 'expense', order: 0 }]
+  data.entries = ['1', '2'].map((id) => ({
+    id,
+    updatedAt: AT,
+    kind: 'expense',
+    accountId: 'bank',
+    money: { amount: 100000, currency: 'RUB' },
+    date: '2026-08-10',
+    categoryId: 'beauty',
+    bankText: `ИП Иванов ${id}000.00 RUB`,
+  }))
+  const line = (bankText: string, day: string) => ({
+    kind: 'expense', account: 'Синий банк', amount: 100, date: day, category: 'Прочее', bankText,
+  })
+  const statement = (entries: unknown[], expense: number) =>
+    JSON.stringify({
+      format: 'zloty-import',
+      version: 1,
+      categories: [{ name: 'Прочее', side: 'expense' }],
+      entries,
+      checks: [{ account: 'Синий банк', from: '2026-09-01', to: '2026-09-30', income: 0, expense }],
+    })
+  const ours = [line('ИП Иванов 100.00 RUB', '2026-09-10'), line('ИП ИВАНОВ 100.00 RUB', '2026-09-11')]
+
+  it('названо числом; пустое «Прочее», заведённое этим же файлом, не остаётся', () => {
+    const plan = planImport(statement(ours, 200), data, ctx)
+    expect(plan.issues).toEqual([])
+    expect(plan.writes.entries?.map((each) => each.categoryId)).toEqual(['beauty', 'beauty'])
+    expect(plan.writes.categories).toEqual([])
+    expect(plan.added).toEqual([{ count: 2, forms: ['запись', 'записи', 'записей'] }])
+    expect(plan.notes?.map((each) => each.text)).toContain('2 операции разнесены как раньше')
+    expect(plan.recalled.map((each) => [each.payee, each.category])).toEqual([
+      ['ИП Иванов', 'Красота'],
+      ['ИП ИВАНОВ', 'Красота'],
+    ])
+  })
+
+  it('«Прочее» с настоящей записью остаётся', () => {
+    const plan = planImport(statement([...ours, line('КИОСК 100.00 RUB', '2026-09-12')], 300), data, ctx)
+    expect(plan.writes.categories?.map((each) => each.name)).toEqual(['Прочее'])
+    expect(plan.recalled).toHaveLength(2)
+  })
+
+  it('сверка — раньше памяти: не сошлась — разнесённых нет', () => {
+    const plan = planImport(statement(ours, 999), data, ctx)
+    expect(plan.writes.entries).toEqual([])
+    expect(plan.recalled).toEqual([])
+    expect(plan.notes ?? []).toEqual([])
+  })
+
+  it('«12 операций разнесены», «1 операция разнесена»', () => {
+    expect([1, 3, 12].map(recalledText)).toEqual([
+      '1 операция разнесена как раньше',
+      '3 операции разнесены как раньше',
+      '12 операций разнесены как раньше',
+    ])
   })
 })
 

@@ -806,6 +806,131 @@ describe('пометка «особая» в промпте — голосова
   })
 })
 
+describe('память о получателе при импорте (Р-81)', () => {
+  const BEAUTY: Category = { id: 'cat-2', updatedAt: AT, name: 'Красота', side: 'expense', order: 1 }
+  const OTHER: Category = { id: 'cat-3', updatedAt: AT, name: 'Прочее', side: 'expense', order: 2 }
+  const REFUND: Category = { id: 'cat-4', updatedAt: AT, name: 'Возвраты', side: 'income', order: 0 }
+
+  const was = (id: string, bankText: string, categoryId: string, over: Partial<Entry> = {}): Entry => ({
+    id,
+    updatedAt: AT,
+    kind: 'expense',
+    accountId: BANK.id,
+    money: { amount: 100000, currency: 'RUB' },
+    date: '2026-08-14',
+    categoryId,
+    bankText,
+    ...over,
+  })
+  const known = [was('a', 'ИП Иванов 1000.00 RUB', BEAUTY.id), was('b', 'ИП ИВАНОВ 1200.00 RUB', BEAUTY.id)]
+  const line = {
+    kind: 'expense',
+    account: 'Синий банк',
+    amount: 1300,
+    date: '2026-09-14',
+    category: 'Прочее',
+    bankText: 'ИП Иванов 1300.00 RUB',
+  }
+  const all = [FOOD, BEAUTY, OTHER, REFUND]
+
+  it('вместо «Прочего» — категория известного получателя, и об этом сказано', () => {
+    const plan = importEntries([line], base({ categories: all, entries: known }), context())
+    expect(plan.writes.entries?.[0]?.categoryId).toBe(BEAUTY.id)
+    expect(plan.recalled).toEqual([{ entryId: plan.writes.entries?.[0]?.id, payee: 'ИП Иванов', category: 'Красота' }])
+  })
+
+  it('«Неразобранные поступления» — тоже, по своей стороне', () => {
+    const income = [
+      was('a', 'ООО Василёк 10.00 RUB', REFUND.id, { kind: 'income' }),
+      was('b', 'ООО Василек 20.00 RUB', REFUND.id, { kind: 'income' }),
+    ]
+    const came = { ...line, kind: 'income', category: 'неразобранные поступления', bankText: 'ООО ВАСИЛЁК 30.00 RUB' }
+    const plan = importEntries([came], base({ categories: all, entries: income }), context())
+    expect(plan.writes.entries?.[0]).toMatchObject({ kind: 'income', categoryId: REFUND.id })
+    expect(plan.writes.categories).toEqual([])
+  })
+
+  it('«Прочего» ещё нет — подстановка не заводит его пустым', () => {
+    const plan = importEntries([line], base({ categories: [FOOD, BEAUTY], entries: known }), context())
+    expect(plan.writes.categories).toEqual([])
+    expect(plan.added.map((each) => each.forms[0])).toEqual(['запись'])
+  })
+
+  it('конкретную категорию файла память не трогает', () => {
+    const plan = importEntries([{ ...line, category: 'Продукты' }], base({ categories: all, entries: known }), context())
+    expect(plan.writes.entries?.[0]?.categoryId).toBe(FOOD.id)
+    expect(plan.recalled).toEqual([])
+  })
+
+  it('спорный, встретившийся раз и с архивной категорией остаются в «Прочем»', () => {
+    const archived = all.map((each) => (each.id === BEAUTY.id ? { ...each, archived: true } : each))
+    const cases = [
+      base({ categories: all, entries: [...known, was('c', 'ИП Иванов 5.00 RUB', FOOD.id)] }),
+      base({ categories: all, entries: known.slice(1) }),
+      base({ categories: archived, entries: known }),
+    ]
+    for (const data of cases) {
+      expect(importEntries([line], data, context()).writes.entries?.[0]?.categoryId).toBe(OTHER.id)
+    }
+  })
+
+  it('перевод память не меняет: вид движения решает человек (Р-19)', () => {
+    const { category: _, ...rest } = line
+    const plan = importEntries([{ ...rest, kind: 'transfer' }], base({ categories: all, entries: known }), context())
+    expect(plan.writes.entries?.[0]).toMatchObject({ kind: 'transfer' })
+    expect(plan.writes.entries?.[0]?.categoryId).toBeUndefined()
+  })
+
+  it('та же выписка дважды: ключ — от строки, дублей нет, даже если память с тех пор изменилась', () => {
+    const data = base({ categories: [FOOD, BEAUTY], entries: known })
+    const first = importEntries([line], data, context()).writes.entries ?? []
+    expect(first[0]?.ext).toBe('acc-1:2026-09-14::130000:ип иванов 1300.00 rub:0')
+
+    const again = importEntries([line], { ...data, entries: [...known, ...first] }, context())
+    expect([again.writes.entries, again.skipped, again.recalled]).toEqual([[], 1, []])
+
+    // Получатель стал спорным: повтор всё равно отсечён, и пустого «Прочего» нет.
+    const disputed = [...known, ...first.map((each) => ({ ...each, categoryId: FOOD.id }))]
+    const later = importEntries([line], { ...data, entries: disputed }, context())
+    expect([later.writes.entries, later.writes.categories, later.skipped]).toEqual([[], [], 1])
+  })
+
+  it('образцы для ИИ — по одному на получателя; «Прочего» и спорных среди них нет', () => {
+    const entries = [
+      was('1', 'ПЯТЁРОЧКА 120.00 RUB', FOOD.id),
+      was('2', 'ПЯТЁРОЧКА 349.90 RUB', FOOD.id),
+      was('3', 'ПЯТЁРОЧКА 77 RUB', FOOD.id),
+      was('4', 'ООО Ромашка 10.00 RUB', OTHER.id),
+      was('5', 'ОЗЕРО 10.00 RUB', FOOD.id),
+      was('6', 'ОЗЕРО 20.00 RUB', BEAUTY.id),
+    ]
+    expect(promptSamples(base({ categories: all, entries }))).toEqual([
+      { text: 'ПЯТЁРОЧКА', category: 'Продукты', special: false },
+    ])
+    const notes = ledgerPromptNotes(base({ categories: all, entries }), new Map())
+    expect(notes).toContain('«ПЯТЁРОЧКА» → Продукты')
+    expect(notes).not.toContain('→ Прочее')
+  })
+
+  it('5 000 операций — не квадратичный проход', () => {
+    const entries = Array.from({ length: 5000 }, (_, at) =>
+      was(`e-${at}`, `ПОЛУЧАТЕЛЬ ${String.fromCharCode(1072 + (at % 32))}${String.fromCharCode(1072 + (at % 31))} ${at}.00 RUB`, BEAUTY.id),
+    )
+    // Считаются обращения к операциям базы, а не время: оно зависит от машины.
+    let reads = 0
+    const counted = new Proxy(entries, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1
+        return Reflect.get(target, key, receiver) as unknown
+      },
+    })
+    const file = Array.from({ length: 200 }, (_, at) => ({ ...line, amount: at + 1, bankText: `ПОЛУЧАТЕЛЬ аа ${at + 1}.00 RUB` }))
+    const plan = importEntries(file, base({ categories: all, entries: counted }), context())
+    expect(plan.recalled).toHaveLength(200)
+    expect(reads).toBeLessThan(entries.length * 10)
+  })
+})
+
 describe('операция вне периода выписки объявляется тем же полем (Р-18)', () => {
   it('покупка до начала периода, проведённая внутри него, сводит сверку через skippedOut', () => {
     const early: Entry = {
