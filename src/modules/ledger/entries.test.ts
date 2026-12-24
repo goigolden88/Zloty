@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { Account, Currency, Entry } from '../../app/model.ts'
 import { monthPeriod } from '../../shared/core/dates.ts'
 import {
+  arrivalCurrency,
+  arrivedAmount,
   draftOf,
   draftOfFields,
   editEntry,
@@ -13,6 +15,7 @@ import {
   offeredAccountId,
   pausedIn,
   recordedThrough,
+  toAmountAfter,
   type EntryData,
   type EntryDraft,
 } from './entries.ts'
@@ -180,6 +183,63 @@ describe('перевод между своими счетами (Р-12)', () => 
   it('второй счёт из справочника записывается', () => {
     const move = draft({ kind: 'transfer', categoryId: undefined, toAccountId: CASH.id })
     expect(made(makeEntry(move, data())).toAccountId).toBe(CASH.id)
+  })
+})
+
+describe('«сколько пришло» у перевода между валютами (Р-79)', () => {
+  const USD: Currency = { ...RUB, id: 'cur-usd', code: 'USD', name: 'Доллар' }
+  const COIN: Currency = { ...RUB, id: 'cur-btc', code: 'BTC', name: 'Биткойн', decimals: 8 }
+  const dollars: Account = { ...CASH, id: 'acc-usd', name: 'Доллары', currency: 'USD' }
+  const wallet: Account = { ...CASH, id: 'acc-btc', name: 'Кошелёк', currency: 'BTC' }
+  const all: EntryData = { ...data(), accounts: [BANK, CASH, dollars, wallet], currencies: [RUB, USD, COIN] }
+  const move = (over: Partial<EntryDraft> = {}) =>
+    draft({ kind: 'transfer', categoryId: undefined, amount: '9000', toAccountId: dollars.id, toAmount: '100', ...over })
+
+  it('пишется в валюте второго счёта и её знаками', () => {
+    expect(made(makeEntry(move(), all)).toMoney).toEqual({ amount: 10000, currency: 'USD' })
+    expect(made(makeEntry(move({ toAccountId: wallet.id, toAmount: '0,001' }), all)).toMoney).toEqual({ amount: 100000, currency: 'BTC' })
+  })
+
+  it('пусто, валюты одинаковые, счёта нет или это не перевод — поля нет', () => {
+    const drafts = [
+      move({ toAmount: ' ' }),
+      move({ toAccountId: CASH.id }),
+      move({ toAccountId: undefined }),
+      draft({ toAccountId: dollars.id, toAmount: '100' }),
+    ]
+    for (const each of drafts) expect('toMoney' in made(makeEntry(each, all))).toBe(false)
+  })
+
+  it('не число и ноль — отказ словами', () => {
+    for (const toAmount of ['сто', '0', '-5']) {
+      expect(problem(makeEntry(move({ toAmount }), all))).toContain('«сколько пришло»')
+    }
+  })
+
+  it('открыть и сохранить без правок — та же сумма, в знаках своей валюты', () => {
+    const entry = made(makeEntry(move({ toAccountId: wallet.id, toAmount: '0,00000099' }), all))
+    const was = draftOf(entry, 2, 8)
+    expect(was.toAmount).toBe('0.00000099')
+    const fields = fieldsOf(was, { accountId: BANK.id, date: '2026-09-25', from: '2026-09-01', to: '2026-09-30' })
+    expect(made(editEntry(entry, draftOfFields(fields), all)).toMoney).toEqual(entry.toMoney)
+    expect('toAmount' in draftOfFields({ ...fields, kind: 'expense' })).toBe(false)
+  })
+
+  it('поле видно только между разными валютами; второй счёт сменил валюту — очищается', () => {
+    expect(arrivalCurrency(all.accounts, BANK.id, dollars.id)).toBe('USD')
+    expect(arrivalCurrency(all.accounts, BANK.id, CASH.id)).toBeNull()
+    expect(arrivalCurrency(all.accounts, BANK.id, '')).toBeNull()
+    const second: Account = { ...dollars, id: 'acc-usd-2' }
+    const accounts = [...all.accounts, second]
+    expect(toAmountAfter(accounts, dollars.id, wallet.id, '100')).toBe('')
+    expect(toAmountAfter(accounts, dollars.id, second.id, '100')).toBe('100')
+  })
+
+  it('сколько пришло: одинаковые валюты — сама сумма, разные — поле, нет его — неизвестно', () => {
+    const entry = made(makeEntry(move(), all))
+    expect(arrivedAmount(entry, 'USD')).toBe(10000)
+    expect(arrivedAmount({ ...entry, toMoney: undefined }, 'USD')).toBeNull()
+    expect(arrivedAmount({ ...entry, toMoney: undefined }, 'RUB')).toBe(900000)
   })
 })
 

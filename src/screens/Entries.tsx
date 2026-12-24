@@ -1,9 +1,10 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Category, Entry, GoodsCategory, Receipt, SpecialPeriod } from '../app/model.ts'
+import { entryDate, type Category, type Entry, type GoodsCategory, type Receipt, type SpecialPeriod } from '../app/model.ts'
 import { active, activeCategories, choicesWith } from '../modules/ledger/ledger.ts'
 import {
+  arrivalCurrency,
   draftOf,
   draftOfFields,
   editEntry,
@@ -11,6 +12,7 @@ import {
   fieldsOf,
   makeEntry,
   offeredAccountId,
+  toAmountAfter,
   type EntryData,
 } from '../modules/ledger/entries.ts'
 import {
@@ -61,6 +63,22 @@ export function Entries() {
   const [opened, setEditing] = useState<Entry | null>(null)
   const [query, setQuery] = useState('')
   const searching = query.trim().length > 0
+
+  // `/entries?edit=<id>` — ссылка на операцию (сверка «Капитала», Р-79):
+  // открывает её месяц и форму. Из адреса убирается сразу: иначе «Отмена»
+  // и возврат назад открывали бы форму снова.
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('edit')
+  useEffect(() => {
+    if (!asked || entries.status !== 'ready') return
+    const found = entries.all.find((each) => each.id === asked && !each.deleted)
+    if (found) {
+      const day = entryDate(found)
+      if (day) setMonth(monthOf(day))
+      setEditing(found)
+    }
+    setParams({}, { replace: true })
+  }, [asked, entries.status, entries.all, setParams])
 
   const busy = ledger.status === 'loading' || entries.status === 'loading'
   const failed = ledger.status === 'failed' || entries.status === 'failed'
@@ -684,6 +702,7 @@ function EntryLine({
           {entry.time && ` ${entry.time}`} · {accountName(ledger, entry.accountId)}
           {entry.toAccountId && ` → ${accountName(ledger, entry.toAccountId)}`}
           {entry.kind === 'transfer' && !entry.toAccountId && ' → второй счёт не указан'}
+          {entry.toMoney && ` · пришло ${formatMoney(entry.toMoney, findCurrency(ledger.currencies, entry.toMoney.currency))}`}
           {special && ` · ${special}`}
           {entry.for && ` · за ${formatMonth(entry.for)}`}
         </div>
@@ -854,9 +873,8 @@ function EntryForm({
   // раскладку, которую беседа сделала не так: удалить и внести заново
   // нельзя, внесённое руками ключа импорта не имеет, и следующая выписка
   // принесёт дубль (Р-12, «Цена», п. 2).
-  const was = record
-    ? draftOf(record, findCurrency(ledger.currencies, record.money.currency)?.decimals ?? 2)
-    : null
+  const decimalsOf = (code: string | undefined) => (code ? findCurrency(ledger.currencies, code)?.decimals : undefined) ?? 2
+  const was = record ? draftOf(record, decimalsOf(record.money.currency), decimalsOf(record.toMoney?.currency)) : null
   const start = fieldsOf(was, {
     accountId: offeredAccountId(offered, entries, madeByReceipt),
     date: monthOf(today()) === month ? today() : `${month}-01`,
@@ -869,6 +887,7 @@ function EntryForm({
   const [accountId, setAccountId] = useState(start.accountId)
   const [toAccountId, setToAccountId] = useState(start.toAccountId)
   const [amount, setAmount] = useState(start.amount)
+  const [toAmount, setToAmount] = useState(start.toAmount)
   const [date, setDate] = useState(start.date)
   const [from, setFrom] = useState(start.from)
   const [to, setTo] = useState(start.to)
@@ -881,6 +900,8 @@ function EntryForm({
 
   const accounts = choicesWith(offered, ledger.accounts, record?.accountId, ACCOUNT_WORDS)
   const toAccounts = choicesWith(offered, ledger.accounts, record?.toAccountId, ACCOUNT_WORDS)
+  /** Валюта «Сколько пришло»: счета перевода — в разных (Р-79). Иначе поля нет. */
+  const arrival = kind === 'transfer' ? arrivalCurrency(ledger.accounts, accountId, toAccountId) : null
   const side: Category['side'] = kind === 'income' ? 'income' : 'expense'
   const categories = choicesWith(
     activeCategories(ledger.categories, side),
@@ -916,6 +937,7 @@ function EntryForm({
       accountId,
       toAccountId,
       amount,
+      toAmount,
       date,
       // Операция стала итогом — время операции итогу не принадлежит.
       time: total === start.total ? start.time : '',
@@ -982,7 +1004,13 @@ function EntryForm({
       {kind === 'transfer' && (
         <label className="field">
           Куда — если известно
-          <select value={toAccountId} onChange={(event) => setToAccountId(event.target.value)}>
+          <select
+            value={toAccountId}
+            onChange={(event) => {
+              setToAmount(toAmountAfter(ledger.accounts, toAccountId, event.target.value, toAmount))
+              setToAccountId(event.target.value)
+            }}
+          >
             <option value="">— второй счёт не указан —</option>
             {toAccounts
               .filter((each) => each.id !== accountId)
@@ -1005,6 +1033,14 @@ function EntryForm({
           autoFocus
         />
       </label>
+
+      {arrival && (
+        <label className="field">
+          Сколько пришло, {arrival} — если известно
+          <input value={toAmount} onChange={(event) => setToAmount(event.target.value)} inputMode="decimal" />
+          <span>Без этой суммы второй счёт не сверить: ни с выпиской, ни со снимком.</span>
+        </label>
+      )}
 
       {total ? (
         <div className="row row--wrap">

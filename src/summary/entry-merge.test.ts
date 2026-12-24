@@ -153,6 +153,33 @@ describe('своё человека', () => {
   })
 })
 
+describe('«сколько пришло» при слиянии не теряется (Р-79)', () => {
+  const arrived = { amount: 10000, currency: 'USD' }
+  const hand = (over: Partial<Entry> = {}) =>
+    manual({ kind: 'transfer', categoryId: undefined, toAccountId: 'usd', toMoney: arrived, ...over })
+  const bank = (over: Partial<Entry> = {}) => statement({ kind: 'transfer', categoryId: undefined, toAccountId: 'usd', ...over })
+
+  it('выписка отправителя его не знает — берётся с ручной', () => {
+    const made = plan(mergeEntries(hand(), bank(), [], NOW))
+    expect(made.keep).toMatchObject({ id: 'bank-1', toAccountId: 'usd', toMoney: arrived })
+    expect(made.carried).toContain('«сколько пришло»')
+  })
+
+  it('второй счёт в выписке не указан — переходит вместе с суммой', () => {
+    const made = plan(mergeEntries(hand(), bank({ toAccountId: undefined }), [], NOW))
+    expect(made.keep).toMatchObject({ toAccountId: 'usd', toMoney: arrived })
+    expect(made.carried).toContain('второй счёт')
+  })
+
+  it('своё у оставшейся главнее, а сумма чужого счёта не берётся', () => {
+    const own = { amount: 9900, currency: 'USD' }
+    expect(plan(mergeEntries(hand(), bank({ toMoney: own }), [], NOW)).keep.toMoney).toEqual(own)
+    const other = plan(mergeEntries(hand(), bank({ toAccountId: 'eur' }), [], NOW))
+    expect(other.keep.toMoney).toBeUndefined()
+    expect(other.keep.toAccountId).toBe('eur')
+  })
+})
+
 describe('отказы', () => {
   it('разные связи у обеих — уберите связь у одной', () => {
     const result = mergeEntries(manual({ refs: ['debt-1'] }), statement({ refs: ['debt-2'] }), [], NOW)

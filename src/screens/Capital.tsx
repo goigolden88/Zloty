@@ -1,12 +1,13 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Account, Currency, Note, Rate } from '../app/model.ts'
+import type { Account, Currency, Entry, Note, Rate } from '../app/model.ts'
 import { capitalDates, staleOf, type Holding } from '../modules/capital/capital.ts'
 import { createNote, noteProblem, notesOn, updateNote } from '../modules/capital/notes.ts'
 import {
   draftRow,
   erased,
+  rowTotal,
   rowWrites,
   unchanged,
   wasShown,
@@ -17,17 +18,31 @@ import {
 } from '../modules/capital/row.ts'
 import { useCapital } from '../modules/capital/useCapital.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
+import { activeCategories } from '../modules/ledger/ledger.ts'
 import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
-import { useLedger } from '../modules/ledger/useLedger.ts'
+import { useEntries } from '../modules/ledger/useEntries.ts'
+import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { useRates } from '../modules/ledger/useRates.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { RATE_SOURCE } from '../modules/money/currency-api.ts'
 import { rateProblem, ratesOn, rateToWrite, rateWrite } from '../modules/money/rate-records.ts'
 import { RATE_MAX_AGE_DAYS, type RateLeg } from '../modules/money/rates.ts'
-import { days, formatDate, formatDateLoose, nowIso, plural, today } from '../shared/core/dates.ts'
+import { addDays, days, formatDate, formatDateLoose, nowIso, plural, today } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
+import {
+  answerText,
+  checkAccount,
+  checksHeadline,
+  differenceEntry,
+  differenceSide,
+  formText,
+  lastChecks,
+  mismatched,
+  recordable,
+  type AccountCheck,
+} from '../summary/account-check.ts'
 import { capitalSeries, fullCapitalOn, type FullCapital, type FullData } from '../summary/capital.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { FetchRates } from './FetchRates.tsx'
@@ -41,17 +56,19 @@ import { FetchRates } from './FetchRates.tsx'
  * курсов и долгов; хранятся только они (Р-05, правило 1).
  *
  * Снимок вносится строкой по всем счетам сразу, как строка прежней таблицы
- * (Р-39): форма заполнена прошлыми значениями.
+ * (Р-39): форма заполнена прошлыми значениями. Под суммой счёта и блоком
+ * «Сверка с записями» — сходится ли она с операциями (Р-49, Р-79).
  */
 export function Capital() {
   const ledger = useLedger()
+  const entries = useEntries()
   const rates = useRates()
   const capital = useCapital()
   const debts = useDebts()
   const [chosen, setChosen] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
 
-  const statuses = [ledger, rates, capital, debts]
+  const statuses = [ledger, entries, rates, capital, debts]
   const failed = statuses.find((each) => each.status === 'failed')
   const loading = statuses.some((each) => each.status === 'loading')
 
@@ -77,6 +94,7 @@ export function Capital() {
       {!loading && !failed && (
         <Body
           ledger={ledger.data}
+          entries={entries.all}
           data={{
             accounts: ledger.data.accounts,
             balances: capital.data.balances,
@@ -99,6 +117,7 @@ type Raw = Omit<FullData, 'base' | 'show'>
 
 function Body({
   ledger,
+  entries,
   data: raw,
   notes,
   chosen,
@@ -106,7 +125,8 @@ function Body({
   adding,
   onAdding,
 }: {
-  ledger: ReturnType<typeof useLedger>['data']
+  ledger: LedgerData
+  entries: readonly Entry[]
   data: Raw
   notes: readonly Note[]
   chosen: string | null
@@ -140,6 +160,7 @@ function Body({
       accounts={raw.accounts}
       balances={raw.balances}
       currencies={raw.currencies}
+      entries={entries}
       onDone={(saved) => {
         onAdding(false)
         if (saved) onChoose(saved)
@@ -188,6 +209,7 @@ function Body({
       )}
       <Total capital={capital} previous={previous} show={show} data={data} />
       <Parts capital={capital} show={show} currencies={data.currencies} />
+      <Checks ledger={ledger} entries={entries} balances={raw.balances} />
       <Notes date={date} notes={notes} />
       <Rates date={date} data={data} series={series} />
       <Chart series={series} show={show} />
@@ -421,6 +443,163 @@ function holdingBasis(holding: Holding, currencies: readonly Currency[]): string
   if (holding.mixed) parts.push('на эту дату есть и снимок целиком, и части — взяты части')
   parts.push(`снимок ${formatDate(holding.date)}`)
   return parts.join(' · ')
+}
+
+// ─── Сверка с записями (Р-49, Р-79) ────────────────────────────────────────
+
+const RECORD_FORMS: [string, string, string] = ['записи', 'записям', 'записям']
+
+/**
+ * Последний снимок каждого счёта против его операций. Не от выбранной
+ * на экране даты: вопрос блока — всё ли записано сейчас.
+ */
+function Checks({
+  ledger,
+  entries,
+  balances,
+}: {
+  ledger: LedgerData
+  entries: readonly Entry[]
+  balances: FullData['balances']
+}) {
+  const list = lastChecks({ accounts: ledger.accounts, entries, balances })
+  if (list.length === 0) return null
+
+  return (
+    <Fold id="capital:checks" title="Сверка с записями" summary={<span className="muted">{checksHeadline(list)}</span>} folded>
+      <p className="muted">
+        Прошлый снимок счёта и всё записанное после него против последнего снимка. Не сошлось — что-то прошло мимо
+        записей.
+      </p>
+      {list.map((check) => (
+        <CheckLine key={check.account.id} check={check} ledger={ledger} />
+      ))}
+    </Fold>
+  )
+}
+
+/** Счёт и ответ строкой; не сошёлся — раскрыт сразу: в нём кнопка. */
+function CheckLine({ check, ledger }: { check: AccountCheck; ledger: LedgerData }) {
+  const { account, answer, previous } = check
+  const show = (amount: number) => money(amount, account, ledger.currencies)
+
+  return (
+    <Fold
+      id={`capital:check:${account.id}`}
+      title={account.name}
+      summary={<span className="muted">{answerText(check, show)}</span>}
+      folded={!mismatched(check)}
+      sub
+    >
+      {answer.kind === 'unknown' && <UnknownArrivals entries={answer.entries} ledger={ledger} />}
+      <ul className="plain">
+        <CheckRow name={previous ? `Было — снимок ${formatDate(previous.date)}` : 'Прошлого снимка нет'}>
+          {previous && show(previous.amount)}
+        </CheckRow>
+        {answer.kind === 'counted' && (
+          <>
+            <CheckRow name="Пришло">+{show(answer.came)}</CheckRow>
+            <CheckRow name="Ушло">−{show(answer.left)}</CheckRow>
+            <CheckRow name="Должно быть">{show(answer.expected)}</CheckRow>
+          </>
+        )}
+        <CheckRow name={`На деле — снимок ${formatDate(check.date)}`}>{check.actual !== null && show(check.actual)}</CheckRow>
+      </ul>
+      {answer.kind === 'counted' && previous && (
+        <p className="basis">
+          по {answer.count} {plural(answer.count, RECORD_FORMS)} с {formatDate(addDays(previous.date, 1))} по{' '}
+          {formatDate(check.date)}, день последнего снимка входит
+        </p>
+      )}
+      {recordable(check) && <RecordDifference check={check} ledger={ledger} />}
+    </Fold>
+  )
+}
+
+function CheckRow({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <li className="line">
+      <div className="line__main">{name}</div>
+      <div>{children}</div>
+    </li>
+  )
+}
+
+/** Переводы, у которых не хватает «сколько пришло», — ссылками на их форму в «Операциях». */
+function UnknownArrivals({ entries, ledger }: { entries: readonly Entry[]; ledger: LedgerData }) {
+  return (
+    <p>
+      Впишите «Сколько пришло»:{' '}
+      {entries.map((each, index) => (
+        <Fragment key={each.id}>
+          {index > 0 && ', '}
+          <Link to={`/entries?edit=${each.id}`}>
+            перевод {formatDate(each.date ?? each.period?.to ?? '')},{' '}
+            {formatMoney(each.money, findCurrency(ledger.currencies, each.money.currency))}
+          </Link>
+        </Fragment>
+      ))}
+    </p>
+  )
+}
+
+/** «Записать разницу»: расходом или доходом, днём снимка — только у счёта без выписок. */
+function RecordDifference({ check, ledger }: { check: AccountCheck; ledger: LedgerData }) {
+  const [categoryId, setCategoryId] = useState('')
+  const [error, setError] = useState('')
+  const { busy, once } = useOnce()
+  if (check.answer.kind !== 'counted' || check.answer.difference === null) return null
+
+  const { difference } = check.answer
+  const side = differenceSide(difference)
+  const categories = activeCategories(ledger.categories, side)
+
+  async function save() {
+    await once(async () => {
+      const [accounts, currencies, all, entries, balances] = await Promise.all([
+        db.getAll('accounts'),
+        db.getAll('currencies'),
+        db.getAll('categories'),
+        db.getAll('entries'),
+        db.getAll('balances'),
+      ])
+      const made = differenceEntry({ accounts, currencies, categories: all, entries, balances }, check, categoryId)
+      if (made && 'problem' in made) return setError(made.problem)
+      setError('')
+      if (made) await db.put('entries', made.entry)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+
+  if (categories.length === 0) {
+    return (
+      <p className="muted">
+        Чтобы записать разницу, заведите {side === 'expense' ? 'категорию расхода' : 'категорию дохода'} в{' '}
+        <Link to="/books">«Счетах и категориях»</Link>.
+      </p>
+    )
+  }
+
+  return (
+    <div className="form">
+      <label className="field">
+        Категория разницы
+        <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+          <option value="">— не выбрана —</option>
+          {categories.map((each) => (
+            <option key={each.id} value={each.id}>
+              {each.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {error && <p className="error">{error}</p>}
+      <div className="form__actions">
+        <button type="button" className="btn" disabled={busy} onClick={() => void save()}>
+          Записать {side === 'expense' ? 'расходом' : 'доходом'} {money(Math.abs(difference), check.account, ledger.currencies)}
+        </button>
+      </div>
+    </div>
+  )
 }
 
 // ─── Заметки к дате ────────────────────────────────────────────────────────
@@ -763,11 +942,13 @@ function SnapshotForm({
   accounts,
   balances,
   currencies,
+  entries,
   onDone,
 }: {
   accounts: readonly Account[]
   balances: FullData['balances']
   currencies: readonly Currency[]
+  entries: readonly Entry[]
   onDone: (saved: string | null) => void
 }) {
   const [date, setDate] = useState(today())
@@ -811,6 +992,7 @@ function SnapshotForm({
       <p className="muted">
         Сколько лежит на каждом счёте на дату. Поля заполнены прошлыми значениями — поменяйте то, что изменилось.
         Стёрли сумму — приложение спросит: как было или ноль. Снимок на дату, где он уже есть, заменит прежний.
+        Под суммой — сходится ли она с записанными операциями; не сходится — снимок всё равно запишется.
       </p>
       <label className="field">
         Дата
@@ -828,6 +1010,10 @@ function SnapshotForm({
         const currency = account ? findCurrency(currencies, account.currency) : null
         const unit = currency?.unit?.name ?? account?.currency ?? ''
         const same = unchanged(row)
+        // Сверка с записями — от даты формы и вписанного (Р-79); записать
+        // снимок с разницей можно всегда.
+        const check =
+          account && currency ? checkAccount({ accounts, entries, balances }, account, date, rowTotal(row, currency)) : null
         return (
           <div key={row.accountId} className="snapshot-row">
             <div className="line">
@@ -874,6 +1060,18 @@ function SnapshotForm({
                 )}
               </Fragment>
             ))}
+            {check && account && (
+              <p className="basis">
+                {formText(check, (amount) => money(amount, account, currencies))}
+                {check.answer.kind === 'unknown' &&
+                  check.answer.entries.map((each) => (
+                    <Fragment key={each.id}>
+                      {' · '}
+                      <Link to={`/entries?edit=${each.id}`}>перевод {formatDate(each.date ?? each.period?.to ?? '')}</Link>
+                    </Fragment>
+                  ))}
+              </p>
+            )}
             {!row.parts.some((each) => each.deferred) && (
               <button type="button" className="btn" onClick={() => change(withDeferred(row))}>
                 + отложенный платёж (кредитка)

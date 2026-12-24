@@ -23,7 +23,7 @@
 
 import { formatDate, lastDayOf, nowIso } from '../../shared/core/dates.ts'
 import { ulid } from '../../shared/core/id.ts'
-import type { Account, Currency, Entry } from '../../app/model.ts'
+import type { Account, Currency, CurrencyCode, Entry, Money } from '../../app/model.ts'
 import { majorText, parseAmount } from '../money/money.ts'
 
 /** Что вводит человек. Сумма — строкой, как он её написал: «1 234,56». */
@@ -39,6 +39,8 @@ export type EntryDraft = {
   period?: { from: string; to: string }
   categoryId?: string
   toAccountId?: string
+  /** «Сколько пришло» — у перевода между валютами, в валюте второго счёта (Р-79). */
+  toAmount?: string
   special?: boolean
   /** ГГГГ-ММ — «за какой период» (Р-06). */
   for?: string
@@ -58,6 +60,35 @@ export type Made = { entry: Entry } | { problem: string }
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const MONTH = /^\d{4}-\d{2}$/
 const TIME = /^\d{2}:\d{2}$/
+
+/**
+ * Валюта, в которой пришло, — если у счетов перевода они разные (Р-79).
+ * Одинаковые или второй счёт не указан — null: спрашивать нечего.
+ */
+export function arrivalCurrency(
+  accounts: readonly Account[],
+  accountId: string | undefined,
+  toAccountId: string | undefined,
+): CurrencyCode | null {
+  const from = accounts.find((each) => each.id === accountId)
+  const to = accounts.find((each) => each.id === toAccountId)
+  return from && to && from.currency !== to.currency ? to.currency : null
+}
+
+/** «Сколько пришло» после смены второго счёта: у другой валюты прежняя сумма неверна — пусто. */
+export function toAmountAfter(accounts: readonly Account[], wasId: string, nextId: string, toAmount: string): string {
+  const currencyOf = (id: string) => accounts.find((each) => each.id === id)?.currency
+  return currencyOf(wasId) === currencyOf(nextId) ? toAmount : ''
+}
+
+/**
+ * Сколько перевод принёс на второй счёт в его валюте (Р-79). Валюты разные,
+ * а «сколько пришло» не указано — null: складывать рубли с долларами нельзя.
+ */
+export function arrivedAmount(entry: Entry, currency: CurrencyCode): number | null {
+  if (entry.money.currency === currency) return entry.money.amount
+  return entry.toMoney?.currency === currency ? entry.toMoney.amount : null
+}
 
 /**
  * Собрать запись из введённого — или сказать, что не так.
@@ -88,6 +119,9 @@ export function makeEntry(draft: EntryDraft, data: EntryData, id: string = ulid(
   const kindProblem = checkKind(draft, data, account)
   if (kindProblem) return { problem: kindProblem }
 
+  const arrival = arrivalOf(draft, data)
+  if (arrival && 'problem' in arrival) return arrival
+
   const clash = periodClash(draft, data, account.id, id)
   if (clash) return { problem: clash }
 
@@ -104,11 +138,24 @@ export function makeEntry(draft: EntryDraft, data: EntryData, id: string = ulid(
   if (draft.time) entry.time = draft.time
   if (draft.categoryId && draft.kind !== 'transfer') entry.categoryId = draft.categoryId
   if (draft.toAccountId && draft.kind === 'transfer') entry.toAccountId = draft.toAccountId
+  if (arrival) entry.toMoney = arrival.money
   if (draft.special) entry.special = true
   if (draft.for) entry.for = draft.for
   if (draft.note?.trim()) entry.note = draft.note.trim()
 
   return { entry }
+}
+
+/** «Сколько пришло» из черновика. Не вписано или спрашивать нечего — null. */
+function arrivalOf(draft: EntryDraft, data: EntryData): { money: Money } | { problem: string } | null {
+  if (draft.kind !== 'transfer' || !draft.toAmount?.trim()) return null
+  const code = arrivalCurrency(data.accounts, draft.accountId, draft.toAccountId)
+  if (!code) return null
+  const currency = data.currencies.find((each) => each.code === code && !each.deleted)
+  if (!currency) return { problem: `валюты ${code} нет в справочнике` }
+  const parsed = parseAmount(draft.toAmount, currency.decimals)
+  if (!parsed || parsed.amount === 0) return { problem: `«сколько пришло» — число больше нуля в ${code}, или оставьте пустым` }
+  return { money: { amount: parsed.amount, currency: code } }
 }
 
 /**
@@ -135,8 +182,11 @@ export function editEntry(entry: Entry, draft: EntryDraft, data: EntryData): Mad
   return { entry: next }
 }
 
-/** Что показать в форме правки: запись обратно в то, что вводят. */
-export function draftOf(entry: Entry, decimals: number): EntryDraft {
+/**
+ * Что показать в форме правки: запись обратно в то, что вводят.
+ * `toDecimals` — знаки валюты второго счёта, для «сколько пришло».
+ */
+export function draftOf(entry: Entry, decimals: number, toDecimals: number = decimals): EntryDraft {
   const draft: EntryDraft = {
     kind: entry.kind,
     accountId: entry.accountId,
@@ -147,6 +197,7 @@ export function draftOf(entry: Entry, decimals: number): EntryDraft {
   if (entry.time) draft.time = entry.time
   if (entry.categoryId) draft.categoryId = entry.categoryId
   if (entry.toAccountId) draft.toAccountId = entry.toAccountId
+  if (entry.toMoney) draft.toAmount = majorText(entry.toMoney.amount, toDecimals)
   if (entry.special) draft.special = true
   if (entry.for) draft.for = entry.for
   if (entry.note) draft.note = entry.note
@@ -164,6 +215,8 @@ export type EntryFields = {
   accountId: string
   toAccountId: string
   amount: string
+  /** «Сколько пришло» — видно, только когда валюты счетов разные (Р-79). */
+  toAmount: string
   date: string
   /** Поля в форме у него нет: время операции из выписки правка сохраняет. */
   time: string
@@ -186,6 +239,7 @@ export function fieldsOf(
     accountId: was?.accountId ?? offer.accountId,
     toAccountId: was?.toAccountId ?? '',
     amount: was?.amount ?? '',
+    toAmount: was?.toAmount ?? '',
     date: was?.date ?? offer.date,
     time: was?.time ?? '',
     from: was?.period?.from ?? offer.from,
@@ -230,6 +284,7 @@ export function draftOfFields(fields: EntryFields): EntryDraft {
   if (fields.time) draft.time = fields.time
   if (fields.categoryId && kind !== 'transfer') draft.categoryId = fields.categoryId
   if (fields.toAccountId && kind === 'transfer') draft.toAccountId = fields.toAccountId
+  if (fields.toAmount.trim() && kind === 'transfer') draft.toAmount = fields.toAmount
   if (fields.special && kind === 'expense') draft.special = true
   if (fields.forMonth) draft.for = fields.forMonth
   if (fields.note.trim()) draft.note = fields.note
