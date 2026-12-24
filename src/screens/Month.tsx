@@ -278,7 +278,7 @@ function Report({
   const rare = rareIds(needData, month)
   const seen = observations(data, month, { without: rare, running: report.running })
   const usual = usualMonth(seen.list, seen.missing)
-  const need = needed(usual, needData, month, goal, seen.periodsUncleaned)
+  const need = needed(usual, needData, month, goal, seen.periodsUncleaned, now)
   // Рост смотрит дальше обычного месяца: ему нужны обе половины окна (Р-28).
   const long = observations(data, month, { count: GROWTH_MONTHS, without: rare })
   const growth = growthOf(long.list)

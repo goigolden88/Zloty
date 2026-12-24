@@ -77,6 +77,11 @@ export type Due = {
   entries: Entry[]
   /** Сколько уже внесено — в валюте шаблона. */
   paid: number
+  /**
+   * Внесённое в других валютах: по сумме на валюту, в порядке записей.
+   * В валюту шаблона не пересчитывается — по такому курсу никто не платил (Р-89).
+   */
+  other: Money[]
 }
 
 /**
@@ -89,10 +94,15 @@ export function dueThisMonth(data: RecurringData, month: string): Due[] {
     .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, 'ru'))
     .map((recurring) => {
       const entries = entriesFor(data.entries, recurring.id, month)
-      const paid = entries
-        .filter((each) => each.money.currency === recurring.expected.currency)
-        .reduce((all, each) => all + each.money.amount, 0)
-      return { recurring, entries, paid }
+      let paid = 0
+      const other: Money[] = []
+      for (const { money } of entries) {
+        const same = other.find((each) => each.currency === money.currency)
+        if (money.currency === recurring.expected.currency) paid += money.amount
+        else if (same) same.amount += money.amount
+        else other.push({ ...money })
+      }
+      return { recurring, entries, paid, other }
     })
 }
 
@@ -120,9 +130,28 @@ export function incomeNotEntered(data: RecurringData, month: string): Due[] {
   })
 }
 
-/** Сколько из ожидаемого ещё не внесено. Отрицательное — заплачено больше. */
-export function leftToPay(due: Due): number {
+/**
+ * Сколько из ожидаемого ещё не внесено. Отрицательное — заплачено больше.
+ * Хоть часть внесена в другой валюте — `null`: разные валюты не вычитаются (Р-89).
+ */
+export function leftToPay(due: Due): number | null {
+  if (due.other.length > 0) return null
   return due.recurring.expected.amount - due.paid
+}
+
+/**
+ * «внесено 500,00 $» — каждая сумма со знаком своей валюты. Одни слова
+ * у экрана и отчёта; спрашивать — когда внесено хоть что-то.
+ */
+export function paidWords(due: Due, show: (money: Money) => string): string {
+  const own = { amount: due.paid, currency: due.recurring.expected.currency }
+  if (due.other.length === 0) return `внесено ${show(own)}`
+
+  const sums = due.paid > 0 ? [own, ...due.other] : due.other
+  return (
+    `внесено ${sums.map(show).join(' и ')} — в ${sums.length > 1 ? 'разных валютах' : 'другой валюте'},` +
+    ' с ожидаемым не сравнивается'
+  )
 }
 
 // ─── Внести ────────────────────────────────────────────────────────────────

@@ -129,6 +129,53 @@ describe('необходимый доход (Р-07, Р-27)', () => {
     expect(need?.rare).toBe(90000)
   })
 
+  describe('день курса — конец месяца, но не позже сегодня (Р-89)', () => {
+    const TODAY = '2026-12-24'
+    const usd = (date: string, value: number): Rate => ({
+      id: `r-${date}`,
+      updatedAt: AT,
+      date,
+      from: 'USD',
+      to: 'RUB',
+      rate: value,
+      source: 'manual',
+    })
+    const yearly = (rates: Rate[]) =>
+      data({ recurring: [template({ expected: { amount: 12000, currency: 'USD' } })], rates })
+    const at = (rates: Rate[], month: string) => needed(usual, yearly(rates), month, null, 0, TODAY)
+
+    it('идущий месяц — самый свежий курс, а не курс первого числа', () => {
+      expect(at([usd('2026-12-01', 90), usd('2026-12-20', 100)], '2026-12')?.rare).toBe(100000)
+      expect(at([usd('2026-12-20', 100)], '2026-12')).toMatchObject({ rare: 100000, rareCount: 1, missing: [] })
+    })
+
+    it('прошлый — курс на его последний день: позже него курс не берётся', () => {
+      const rates = [usd('2026-11-01', 80), usd('2026-11-30', 95), usd('2026-12-20', 100)]
+      expect(at(rates, '2026-11')?.rare).toBe(95000)
+    })
+
+    it('будущий — сегодняшний: курса завтрашнего дня не бывает', () => {
+      expect(at([usd('2026-12-20', 100)], '2027-03')?.rare).toBe(100000)
+    })
+
+    it('курса нет — названа та же дата, на которую его искали', () => {
+      const dates = ['2026-11', '2026-12', '2027-03'].map((month) => at([], month)?.missing)
+      expect(dates).toEqual([
+        [{ currency: 'USD', date: '2026-11-30', count: 1 }],
+        [{ currency: 'USD', date: TODAY, count: 1 }],
+        [{ currency: 'USD', date: TODAY, count: 1 }],
+      ])
+    })
+
+    it('курс старше срока не годится и здесь', () => {
+      expect(at([usd('2026-11-20', 90)], '2026-12')?.rareCount).toBe(0)
+    })
+
+    it('рублёвой доле день безразличен', () => {
+      expect(needed(usual, data(), '2026-12', null, 0, TODAY)?.amount).toBe(3100000)
+    })
+  })
+
   it('редких шаблонов нет — про невычищенные периоды не говорится', () => {
     const none = data({ recurring: [] })
     expect(needed(usual, none, '2026-09', null, 6)?.uncleanedPeriods).toBe(0)

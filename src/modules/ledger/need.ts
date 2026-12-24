@@ -20,6 +20,7 @@
  */
 
 import type { Category, Money, Recurring } from '../../app/model.ts'
+import { lastDayOf } from '../../shared/core/dates.ts'
 import { convertTo, type Missing, type MonthData, type Usual } from './month.ts'
 
 /** Шаблоны, категории и всё, что нужно для пересчёта в базовую валюту. */
@@ -99,6 +100,9 @@ export type Need = {
  * Обычного месяца нет — нет и ответа: выдумывать не из чего (Р-07).
  * `usual` приходит уже посчитанным, потому что считается он по тем же
  * наблюдениям, что показывает экран, — и с теми же исключениями.
+ *
+ * `today` — сегодняшний день, как у `monthReport`; не дан — месяц считается
+ * закончившимся.
  */
 export function needed(
   usual: Usual | null,
@@ -106,6 +110,7 @@ export function needed(
   month: string,
   goal: number | null,
   uncleanedPeriods: number = 0,
+  today?: string,
 ): Need | null {
   if (usual === null) return null
 
@@ -114,8 +119,10 @@ export function needed(
   let rareCount = 0
 
   // Курс — на конец месяца, о котором спрашивают: у шаблона своей даты нет,
-  // а ожидаемая сумма — это то, что он попросит в этом месяце.
-  const day = `${month}-01`
+  // а ожидаемая сумма — это то, что он попросит. Но не позже сегодня: курса
+  // будущего дня не бывает, и просить его не у кого (Р-89).
+  const end = lastDayOf(month)
+  const day = today !== undefined && today < end ? today : end
 
   for (const recurring of rareOnes(data, month)) {
     const converted = convertTo(shareOf(recurring), day, data)

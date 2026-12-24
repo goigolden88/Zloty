@@ -108,6 +108,8 @@ export function debtsForReport(input: {
     // За компанию — только расход, связанный с тратой комнаты: разница между
     // суммой банка и своей долей. Возврат чужой долей не бывает.
     if (entry.kind === 'expense' && linkOf(entry).refs.some((ref) => spends.has(ref))) {
+      // Чужого в трате нет — не вошло ничего, и курса просить не за что.
+      if (share.currency === entry.money.currency && share.amount === entry.money.amount) continue
       const paid = toBase(entry.money, day, missing)
       const mine = paid === null ? null : toBase(share, day, missing)
       if (paid === null || mine === null || paid === mine) continue

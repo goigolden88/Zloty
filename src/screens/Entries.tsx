@@ -21,6 +21,7 @@ import {
   enterRecurring,
   entriesFor,
   leftToPay,
+  paidWords,
   type Due,
 } from '../modules/ledger/recurring.ts'
 import { type DebtsData } from '../modules/debts/summary.ts'
@@ -371,9 +372,8 @@ function RecurringBlock({
               </span>
               {one.entries.length > 0 && (
                 <div className="basis">
-                  внесено {formatMoney({ amount: one.paid, currency: one.recurring.expected.currency }, findCurrency(ledger.currencies, one.recurring.expected.currency))}
-                  {leftToPay(one) !== 0 &&
-                    ` — это ${leftToPay(one) > 0 ? 'меньше' : 'больше'} ожидаемого`}
+                  {paidWords(one, (sum) => formatMoney(sum, findCurrency(ledger.currencies, sum.currency)))}
+                  {againstExpected(leftToPay(one))}
                 </div>
               )}
             </div>
@@ -401,6 +401,12 @@ function RecurringBlock({
       ))}
     </Fold>
   )
+}
+
+/** Сошлось ли внесённое с ожидаемым; `null` — сравнивать нечего, и молчим. */
+function againstExpected(left: number | null): string {
+  if (left === null || left === 0) return ''
+  return ` — это ${left > 0 ? 'меньше' : 'больше'} ожидаемого`
 }
 
 // ─── Показ записи ──────────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Account, Category, Entry, Recurring } from '../../app/model.ts'
+import type { Account, Category, Entry, Money, Recurring } from '../../app/model.ts'
 import {
   createRecurring,
   dayFor,
@@ -11,6 +11,7 @@ import {
   incomeNotEntered,
   leftToPay,
   monthsBetween,
+  paidWords,
   recurringProblem,
   recurringToWrite,
   type RecurringData,
@@ -142,6 +143,52 @@ describe('внесена или нет', () => {
     }
     const [due] = dueThisMonth(data({ recurring: [template], entries: [paid] }), '2026-09')
     expect(leftToPay(due!)).toBe(-20000)
+  })
+})
+
+describe('внесено в другой валюте (Р-89)', () => {
+  const hosting = recurring({ id: 'r', name: 'Хостинг', expected: { amount: 5000, currency: 'USD' } })
+  const show = (money: Money) => `${money.amount / 100} ${money.currency}`
+
+  function dueOf(...sums: Money[]) {
+    const entries = sums.map(
+      (money, at): Entry => ({
+        id: `e${at}`,
+        updatedAt: AT,
+        kind: 'expense',
+        accountId: BANK.id,
+        money,
+        date: '2026-09-05',
+        recurringId: 'r',
+      }),
+    )
+    const [due] = dueThisMonth(data({ recurring: [hosting], entries }), '2026-09')
+    if (!due) throw new Error('регулярной в месяце нет')
+    return due
+  }
+
+  it('своя валюта, частями — складывается и сравнивается', () => {
+    const due = dueOf({ amount: 2000, currency: 'USD' }, { amount: 2500, currency: 'USD' })
+    expect(paidWords(due, show)).toBe('внесено 45 USD')
+    expect(leftToPay(due)).toBe(500)
+  })
+
+  it('другая валюта — своим знаком, а не нулём в валюте шаблона, и без сравнения', () => {
+    const due = dueOf({ amount: 300000, currency: 'RUB' }, { amount: 150000, currency: 'RUB' })
+    expect(paidWords(due, show)).toBe('внесено 4500 RUB — в другой валюте, с ожидаемым не сравнивается')
+    expect(leftToPay(due)).toBeNull()
+  })
+
+  it('частями в двух валютах — названы обе суммы, не сравниваются', () => {
+    const due = dueOf({ amount: 250000, currency: 'RUB' }, { amount: 2000, currency: 'USD' })
+    expect(paidWords(due, show)).toBe('внесено 20 USD и 2500 RUB — в разных валютах, с ожидаемым не сравнивается')
+    expect(leftToPay(due)).toBeNull()
+  })
+
+  // Отметка есть — внесено, в какой бы валюте ни заплатили.
+  it('«Внести все» оплаченную в другой валюте не ждёт', () => {
+    const { entries } = dueOf({ amount: 450000, currency: 'RUB' })
+    expect(enterAll(data({ recurring: [hosting], entries }), '2026-09', TODAY)).toEqual({ entries: [], problems: [] })
   })
 })
 
