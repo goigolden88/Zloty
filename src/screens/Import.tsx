@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
 import { lastDayOn } from '../modules/ledger/entries.ts'
@@ -6,9 +6,11 @@ import type { Recalled } from '../modules/ledger/import.ts'
 import { active } from '../modules/ledger/ledger.ts'
 import { OTHER_CATEGORY, payeeKey, UNSORTED_INCOME } from '../modules/ledger/payee.ts'
 import { importPrompt, planImport, recalledText, type Data } from '../registry.ts'
-import { formatDate, type DateStr } from '../shared/core/dates.ts'
+import { formatDate, today, type DateStr } from '../shared/core/dates.ts'
 import { ImportRecords } from '../shared/screens/ImportRecords.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { broughtBy, type Brought, type BroughtInput } from '../summary/brought.ts'
+import { BroughtBlock } from './BroughtBlock.tsx'
 
 /**
  * Импорт выписок и учёта — единственная дверь в данные извне (Р-09).
@@ -22,13 +24,20 @@ export function Import() {
   const [data, setData] = useState<Data | null>(null)
   const [error, setError] = useState('')
   const [recalled, setRecalled] = useState<readonly Recalled[]>([])
+  const [brought, setBrought] = useState<Brought | null>(null)
+  // Что разобрано последним: ядро зовёт `onChanged` после записи без плана,
+  // а базу до загрузки после записи уже не прочитать.
+  const parsed = useRef<Pick<BroughtInput, 'before' | 'written'> | null>(null)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<Data | null> => {
     try {
       await db.ready()
-      setData((await db.exportAll()).data)
+      const next = (await db.exportAll()).data
+      setData(next)
+      return next
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Неизвестная ошибка')
+      return null
     }
   }, [])
 
@@ -52,17 +61,27 @@ export function Import() {
         </div>
       </header>
 
+      {brought && <BroughtBlock brought={brought} categories={data.categories} />}
+
       <ImportRecords
         planImport={(text, was: Data, context) => {
+          // Прежнее убирается до разбора: негодный файл бросает исключение,
+          // и под ошибкой висел бы список от прошлого.
+          setRecalled([])
+          setBrought(null)
+          parsed.current = null
           const plan = planImport(text, was, context)
           setRecalled(plan.recalled)
+          parsed.current = { before: was.entries, written: plan.writes.entries ?? [] }
           return plan
         }}
         importPrompt={(day: DateStr) => importPrompt(data, day, appAddress())}
         intro={<Intro data={data} />}
         onChanged={async () => {
           setRecalled([])
-          await load()
+          const done = parsed.current
+          const after = await load()
+          if (after && done) setBrought(broughtBy({ ...done, after, today: today() }))
         }}
       />
       <RecalledBlock list={recalled} />
