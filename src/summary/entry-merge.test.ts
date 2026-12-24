@@ -84,7 +84,7 @@ describe('кто остаётся', () => {
       updatedAt: NOW,
     })
     expect(made.keep.deleted).toBeUndefined()
-    expect(made.gone).toEqual({ ...manual(), deleted: true, updatedAt: NOW })
+    expect(made.gone).toEqual({ ...manual(), deleted: true, movedTo: 'bank-1', updatedAt: NOW })
   })
 
   it('нажали у выписки — то же самое: выписка остаётся, ручная уходит', () => {

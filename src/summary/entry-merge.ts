@@ -12,9 +12,9 @@
  *   повтора (Р-12, п. 4).
  * — **Своё человека** — `categoryId`, `note`, `special`, `recurringId`,
  *   `for`, `refs`: чего на оставшейся нет, берётся со второй.
- * — **Вторая** — надгробие с полями как были: `ext` на ней остаётся,
- *   и повтор той же выписки её не вернёт — импорт берёт ключи из базы
- *   вместе с надгробиями.
+ * — **Вторая** — надгробие с полями как были и `movedTo` на оставшуюся:
+ *   `ext` на ней остаётся, и повтор той же выписки её не вернёт — импорт
+ *   берёт ключи из базы вместе с надгробиями.
  */
 
 import { formatMoney } from '../modules/money/money.ts'
@@ -64,7 +64,7 @@ export function entrySnippet(entry: Pick<Entry, 'bankText' | 'note'>): string {
 export type MergePlan = {
   /** Оставшаяся — со своим человека от второй и новым `updatedAt`. */
   keep: Entry
-  /** Вторая — надгробием, поля как были. */
+  /** Вторая — надгробием, поля как были, с `movedTo` на оставшуюся. */
   gone: Entry
   /** Чеки второй — уже с `entryId` оставшейся. */
   receipts: Receipt[]
@@ -158,7 +158,8 @@ export function mergeEntries(
 
   return {
     keep,
-    gone: { ...second, deleted: true, updatedAt: now },
+    // Заменена, а не удалена: «Недавно удалённое» её не предложит (Я-54 «FamilyCore»).
+    gone: { ...second, deleted: true, movedTo: kept.id, updatedAt: now },
     receipts: moved,
     keptPressed,
     carried,
