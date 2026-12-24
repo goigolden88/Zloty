@@ -47,6 +47,11 @@ const VIEW_NAMES = { open: 'как открылся', unfolded: 'всё раск
 /** Блок «Корзина» на странице — выражением. */
 const BASKET = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Корзина')?.closest('section')`
 
+/** Сворачиваемый раздел с таким заголовком — выражением: в заголовке рядом стоит и итог. */
+function foldOf(title) {
+  return `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim().startsWith('${title}'))?.closest('section')`
+}
+
 /** Блок «Месяца» с таким заголовком — выражением. */
 function blockOf(title) {
   return `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === '${title}')`
@@ -88,11 +93,15 @@ const SCREENS = [
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
+  // «Напоминания» (Р-77). В демо звонка нет, а браузер без окна уведомлений не даёт: видно, о чём и когда зовёт.
+  { name: 'reminders', path: '/settings', title: 'Настройки', prepare: () => openFold('Напоминания'), crop: foldOf('Напоминания'), widths: [320, 390] },
   { name: 'help', path: '/help', title: 'Справка' },
   { name: 'ai', path: '/ai', title: 'Спросить ИИ' },
   // «Выписок не будет» (Р-73): форма счёта с пометкой и предложение чекам, которые уже ждали.
   { name: 'nostatements', path: '/books', title: 'Счета и категории', prepare: openNoStatements, crop: `document.querySelector('.form')`, widths: [320, 390] },
   { name: 'waitingoffer', path: '/books', title: 'Счета и категории', prepare: openWaitingOffer, crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
+  // «Недавно удалённое» (Я-54 «FamilyCore») с удалённой операцией «Васильков».
+  { name: 'deleted', path: '/settings', title: 'Настройки', prepare: openDeleted, crop: foldOf('Недавно удалённое'), writes: true, widths: [320, 390] },
   // Чек, за который платил друг (Р-71): форма с «Кто платил» и чек у траты в комнате. Меняют
   // демо-записи — `writes`: снимаются последними, чтобы остальные экраны остались прежними.
   { name: 'friendform', path: '/entries', title: 'Операции', prepare: openFriendForm, crop: `document.querySelector('.split-form')`, writes: true, widths: [320, 390] },
@@ -112,19 +121,10 @@ const SCREENS = [
  * Сверяются экран, ширина, вид нарушения и текст элемента — как в выводе.
  * Исправленное отсюда убирают: сценарий назовёт лишние строки сам.
  *
- * Все — подписи сумм слева от столбиков: графику ядра (`BarChart`) под них
- * отведено меньше места, чем занимает сумма с копейками. `month`, `basket`,
- * `friendform` и `tripmonth` — один и тот же «Месяц» с тем же графиком.
+ * Строка: `{ screen: 'month', widths: [320, 360], what: 'за краем окна', text: '…' }`.
+ * Сейчас пусто: подписи столбцов больше не вылезают.
  */
-const KNOWN = [
-  ...['month', 'basket', 'friendform', 'tripmonth'].flatMap((screen) => [
-    { screen, widths: [320, 360, 390], what: 'за краем окна', text: '50 000,00 ₽' },
-    { screen, widths: [320, 360, 390], what: 'за краем окна', text: '100 000,00 ₽' },
-    { screen, widths: [320, 360, 390], what: 'за краем окна', text: '150 000,00 ₽' },
-  ]),
-  { screen: 'capital', widths: [320, 360, 390], what: 'за краем окна', text: '500 000,00 ₽' },
-  { screen: 'capital', widths: [320, 360, 390, 768], what: 'за краем окна', text: '1 000 000,00 ₽' },
-].flatMap(({ widths, ...each }) => widths.map((width) => ({ ...each, width })))
+const KNOWN = [].flatMap(({ widths, ...each }) => widths.map((width) => ({ ...each, width })))
 
 const BROWSERS = [
   process.env.CHROME_PATH,
@@ -557,6 +557,30 @@ async function openWaitingOffer() {
   await setNoStatements('Наличные', false, true)
   await setNoStatements('Наличные', true, true)
   await waitFor(`[...document.querySelectorAll('.form p')].some((el) => el.textContent.includes('создать сразу?'))`, 'предложение')
+}
+
+/** Раскрывает раздел экрана, если он свёрнут. */
+async function openFold(title) {
+  await waitFor(foldOf(title), `раздел «${title}»`)
+  await run(`${foldOf(title)}.querySelector('.fold__btn[aria-expanded="false"]')?.click()`)
+  await settle()
+}
+
+/** «Недавно удалённое» с операцией «Васильков»: её мог удалить и прошлый сценарий. */
+async function openDeleted() {
+  await moveTo('/entries', 'Операции')
+  await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+  await settle()
+  if (await run(`[...document.querySelectorAll('li.line')].some((el) => el.textContent.includes('чек · Васильки'))`)) {
+    await run(`document.querySelector('[aria-label="Следующий месяц"]').click()`)
+    await settle()
+    await openDropEntry()
+    await pressText('Удалить насовсем')
+    await waitFor(`![...document.querySelectorAll('li.line')].some((el) => el.textContent.includes('чек · Васильки'))`, 'операция удалена')
+  }
+  await moveTo('/settings', 'Настройки')
+  await openFold('Недавно удалённое')
+  await waitFor(`document.querySelector('.deleted__row')`, 'строка удалённого')
 }
 
 /** Трата в валюте без курса (Р-73): валюта, счёт и две траты вносятся руками, на «Месяце» — «Подтянуть курсы». */

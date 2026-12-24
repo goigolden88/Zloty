@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Category, Entry, Recurring } from '../../app/model.ts'
 import {
+  callsOn,
   missingMonth,
+  MONTH_RING_DAYS,
   monthHasEntries,
   monthNotice,
   monthRecords,
   RECURRING_FROM_DAY,
+  RECURRING_RING_DAYS,
   recurringNotice,
   REMIND_FROM_DAY,
+  ringDaysText,
   waitingRecurring,
 } from './remind.ts'
 import type { RecurringData } from './recurring.ts'
@@ -108,6 +112,20 @@ describe('«регулярные не внесены»', () => {
     const notice = recurringNotice(data({ recurring: two }), '2026-09-20')
     expect(notice?.title).toBe('Регулярные не внесены')
     expect(notice?.body).toContain('Связь, Интернет')
+  })
+})
+
+describe('реже — когда напоминает звонок (Р-77)', () => {
+  it('без звонка — каждый день, со звонком — только в свои числа', () => {
+    for (const day of ['2026-09-03', '2026-09-04', '2026-09-21']) expect(callsOn(day, false, MONTH_RING_DAYS)).toBe(true)
+    expect(callsOn('2026-09-03', true, MONTH_RING_DAYS)).toBe(true)
+    expect(callsOn('2026-09-04', true, MONTH_RING_DAYS)).toBe(false)
+    expect(callsOn('2026-09-03', true, RECURRING_RING_DAYS)).toBe(false)
+  })
+
+  it('числа словами', () => {
+    expect(ringDaysText(MONTH_RING_DAYS)).toBe('3‑го, 10‑го и 20‑го')
+    expect(ringDaysText(RECURRING_RING_DAYS)).toBe('10‑го и 20‑го')
   })
 })
 

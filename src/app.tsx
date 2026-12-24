@@ -3,6 +3,7 @@ import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { config } from './app/config.ts'
 import { db, sync } from './app/core.ts'
 import { RECEIPT_ROUTE } from './modules/receipts/link.ts'
+import { reminders } from './notify.ts'
 import { CoreProvider } from './shared/ui/core.tsx'
 import { Layout, type Tab } from './shared/ui/Layout.tsx'
 import { Ask } from './screens/Ask.tsx'
@@ -42,6 +43,9 @@ const TABS: readonly Tab[] = [
 
 export function App() {
   useEffect(() => sync?.startAutoSync(), [])
+  // Звонок (Р-77): план будильников следует за записями. Не включён — в сеть
+  // не ходит, в демо его нет.
+  useEffect(() => reminders.bell?.start(), [])
 
   return (
     <CoreProvider value={{ config, db, sync }}>

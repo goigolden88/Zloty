@@ -150,6 +150,9 @@ let ratesReply = null
  */
 let githubHits = 0
 
+/** То же для сервера звонков (Р-77): без нажатия человека он не зовётся, в демо — никогда. */
+let bellHits = 0
+
 function connect(url) {
   socket = new WebSocket(url)
 
@@ -182,6 +185,9 @@ function connect(url) {
 
     if (message.method === 'Network.requestWillBeSent' && message.params.request.url.includes('github.com')) {
       githubHits++
+    }
+    if (message.method === 'Network.requestWillBeSent' && message.params.request.url.includes('workers.dev')) {
+      bellHits++
     }
 
     if (message.method === 'Runtime.exceptionThrown') {
@@ -2793,6 +2799,12 @@ async function scenario(profile) {
     /\d+-го числа/.test(remind),
     line(remind, '-го числа'),
   )
+  // Звонок прогон не включает: он позвал бы настоящий сервер.
+  check(
+    'раздел говорит, по каким числам зовёт выбранный час (Р-77)',
+    has(remind.replaceAll('‑', '-'), 'о месяце — 3-го, 10-го и 20-го, о платежах — 10-го и 20-го'),
+    line(remind, 'выбран час'),
+  )
 
   // Выгрузка для чтения — подгруппой «Копии данных», свёрнутой: кнопки
   // видны только после раскрытия.
@@ -3921,6 +3933,38 @@ async function demoScenario() {
     line(settings, 'демо'),
   )
   check('в демо ни одного запроса к GitHub — Я-44 «FamilyCore»', githubHits === hitsBefore, `запросов ${githubHits - hitsBefore}`)
+
+  // «Недавно удалённое» — в демо: удаление и возврат своих записей не трогают,
+  // а выход всё сотрёт. Операция без чека: у чека при удалении своя строка.
+  await go('/entries')
+  const demoRow = `[...document.querySelectorAll('li.line')].find((el) =>
+    [...el.querySelectorAll('button')].some((each) => each.textContent.trim() === 'Удалить') && !el.textContent.includes('чек ·'))`
+  const rowText = () => run(`(${demoRow}?.textContent ?? '').replace(/\\s+/g, ' ')`)
+  const rowBefore = await rowText()
+  const monthBefore = await screen()
+  await act(`[...${demoRow}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();`)
+  await sleep(300)
+  await act(`byText('button', 'Удалить насовсем').click();`)
+  await sleep(700)
+  const monthWithout = await screen()
+  await go('/settings')
+  await act(`startsWith('.fold__btn', 'Недавно удалённое').click();`)
+  await waitFor(`document.querySelector('.deleted__row')`)
+  const deletedText = await run(`document.querySelector('.deleted__row')?.innerText ?? ''`)
+  check(
+    'удалённая операция видна в «Настройках» суммой, днём и счётом',
+    /\d,\d\d .+, \d\d\.\d\d\.\d{4} · /.test(deletedText.replace(/ /g, ' ')) && has(deletedText, 'удалено'),
+    deletedText.replace(/\s+/g, ' '),
+  )
+  await act(`document.querySelector('.deleted__row .btn').click();`)
+  await waitFor(`document.body.innerText.includes('Вернулось: ')`)
+  await go('/entries')
+  check(
+    '«Вернуть» — операция снова в списке, экран месяца прежний',
+    monthWithout !== monthBefore && (await rowText()) === rowBefore && (await screen()) === monthBefore,
+    rowBefore,
+  )
+  check('в демо ни одного запроса к серверу звонков (Р-77)', bellHits === 0, `запросов ${bellHits}`)
 
   await act(`window.confirm = () => false; document.querySelector('.demo-bar__leave')?.click();`)
   await sleep(700)

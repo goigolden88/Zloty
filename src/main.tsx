@@ -5,6 +5,7 @@ import { App } from './app.tsx'
 import { db } from './app/core.ts'
 import { listenInstall } from './shared/ui/install.ts'
 import { listenErrors } from './shared/ui/report.ts'
+import { updateQuietly } from './shared/ui/update.ts'
 // Каркас стилей ядра — первым, свой акцент — после.
 import './shared/styles.css'
 import './styles.css'
@@ -28,18 +29,6 @@ createRoot(root).render(
 // места. Отказ — не ошибка, работать можно и так.
 void db.persist()
 
-registerSW({
-  immediate: true,
-  onRegisteredSW(_url, registration) {
-    // Установленное приложение на телефоне может неделями не запускаться
-    // с нуля. Без периодической проверки оно не узнает о новой сборке:
-    // запрос на обновление уходит только при холодном старте.
-    if (!registration) return
-    setInterval(
-      () => {
-        void registration.update()
-      },
-      60 * 60 * 1000,
-    )
-  },
-})
+// Обновление — не посреди формы (Я-55 «FamilyCore»): ежечасная проверка
+// и ожидание, пока человек закончит, — внутри.
+updateQuietly(registerSW, db)
