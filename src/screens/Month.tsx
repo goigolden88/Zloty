@@ -61,6 +61,7 @@ import {
   provisional,
   RATE_DATES_MAX,
   ratesToAsk,
+  rateWords,
   savingsRate,
   spanBasis,
   spanWords,
@@ -75,7 +76,6 @@ import {
   type Observation,
   type OverUsualReport,
   type Running,
-  type SavingsRate,
   type Sum,
   type Usual,
 } from '../modules/ledger/month.ts'
@@ -100,6 +100,7 @@ import { MissingNote } from './MissingNote.tsx'
 import { freshDebts, ReceiptSplit } from './ReceiptSplit.tsx'
 import { SpendableBlock } from './SpendableBlock.tsx'
 import { Welcome } from './Welcome.tsx'
+import { YearBlock } from './YearBlock.tsx'
 
 /** Сколько месяцев показывают столбики. */
 const BARS = 12
@@ -359,6 +360,18 @@ function Report({
         />
       )}
 
+      {/* Год складывается из месяцев (Р-86); какой месяц выбран выше, ему всё равно. */}
+      <YearBlock
+        data={data}
+        accounts={accounts}
+        debts={debts}
+        receipts={receipts}
+        names={names}
+        now={now}
+        show={show}
+        own={own}
+      />
+
       {/* Кто зовёт из соседних приложений (Р-85): под главным ответом и только
           у нынешнего месяца — повод сегодняшний, к прошлым он не относится. */}
       {month === monthOf(now) && <Nearby />}
@@ -584,20 +597,6 @@ function PausedNote({ paused, none }: { paused: readonly Account[]; none: boolea
       )}
     </>
   )
-}
-
-/**
- * Норма сбережений словами, которые читаются (Р-23).
- *
- * Доля от неполного дохода уходит в сотни процентов и говорит о данных,
- * а не о месяце. Деньги читаются всегда.
- */
-function rateWords(rate: SavingsRate): string {
-  if (rate.kind === 'none') return 'доход нулевой, доля не считается'
-  if (rate.kind === 'share') return `${percent(rate.share)} дохода`
-  // Сумму нехватки не повторяем: она и есть «отложено» строкой выше.
-  const times = Math.round(rate.times)
-  return `расход больше дохода в ${times} ${plural(times, ['раз', 'раза', 'раз'])}`
 }
 
 /**

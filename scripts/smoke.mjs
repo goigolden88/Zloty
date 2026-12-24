@@ -3037,6 +3037,8 @@ async function scenario(profile) {
 
   await sortOutScenario()
 
+  await yearScenario()
+
   await whatsNewScenario()
 
   await nearbyScenario()
@@ -3142,6 +3144,66 @@ async function whatsNewScenario() {
   check('«Понятно» и перезагрузка — блока снова нет', !has(await screen(), 'Что нового') && (await seen()) === last, String(last))
 }
 
+/**
+ * «Год в деньгах» (Р-86): год складывает числа «Месяца», стрелка открывает
+ * прошлый. Прошлому году нужна запись — итог прежней таблицы за декабрь:
+ * по месяцам он не делится и стоит своей строкой.
+ */
+async function yearScenario() {
+  const block = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Год в деньгах')?.closest('section')`
+  const flat = (text) => String(text).replace(/\s+/g, ' ')
+  const text = async () => flat(await run(`${block}?.innerText ?? ''`))
+  const year = Number(TODAY.slice(0, 4))
+  const inJanuary = TODAY.slice(5, 7) === '01'
+
+  await go('/import')
+  const file = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    entries: [
+      { kind: 'expense', account: 'Старая таблица', amount: 3210, periodFrom: `${year - 1}-12-01`, periodTo: `${year - 1}-12-31` },
+    ],
+  })
+  await act(`set(document.querySelector('.import__text'), ${JSON.stringify(file)});`)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+
+  await go('/')
+  check('на «Месяце» есть «Год в деньгах» (Р-86)', await waitFor(block))
+  await act(`const head = ${block}.querySelector('.fold__btn'); if (head.getAttribute('aria-expanded') === 'false') head.click();`)
+  await waitFor(`${block}.querySelector('.year-part')`)
+  // В январе сам открывается прошлый год: к нынешнему — стрелкой.
+  if (inJanuary) await act(`document.querySelector('[aria-label="Следующий год"]').click();`)
+  await sleep(300)
+  const now = await text()
+  check(
+    'раскрыт — «Потрачено» и «Самый дорогой месяц» нынешнего года',
+    has(now, `· ${year}`) && /Потрачено \d/.test(now) && (inJanuary || /Самый дорогой месяц \d/.test(now)),
+    now.slice(0, 600),
+  )
+  await act(`document.querySelector('[aria-label="Прошлый год"]').click();`)
+  await sleep(300)
+  const before = await text()
+  check(
+    'стрелка открывает прошлый год: итог прежней таблицы — строкой, к «Потрачено» не прибавлен',
+    has(before, `· ${year - 1}`) && has(before, 'Потрачено записей нет') && has(before, 'Итоги прежней таблицы 3 210,00 ₽'),
+    before.slice(0, 600),
+  )
+  check(
+    'и месяцы без чисел названы с причиной',
+    has(before, 'январь — ноябрь: записей нет') && has(before, 'декабрь: расход записан итогом за период'),
+    before.slice(0, 600),
+  )
+  await act(`document.querySelector('[aria-label="Следующий год"]').click();`)
+  await sleep(300)
+  check('и обратно — тот же год', has(await text(), `· ${year}`))
+  await act(`${block}.querySelector('.fold__btn').click();`)
+  await sleep(300)
+}
+
 /** Блок «Рядом» на странице — выражением. */
 const NEARBY = `document.querySelector('[aria-label="Рядом"]')`
 
@@ -3187,8 +3249,8 @@ async function nearbyScenario() {
     return [title(block?.previousElementSibling), title(block?.nextElementSibling)];
   })()`)
   check(
-    'и стоит под ответом, перед «Из чего это вышло»',
-    /^(Отложено|Можно тратить до конца месяца)/.test(around?.[0] ?? '') && around?.[1] === 'Из чего это вышло',
+    'и стоит последним под ответом — после «Года в деньгах», перед «Из чего это вышло»',
+    /^Год в деньгах/.test(around?.[0] ?? '') && around?.[1] === 'Из чего это вышло',
     String(around),
   )
 

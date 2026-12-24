@@ -24,6 +24,7 @@ import {
   type Missing,
   type MonthData,
   type MonthReport,
+  type Sum,
   type Usual,
 } from '../modules/ledger/month.ts'
 import { rareIds } from '../modules/ledger/need.ts'
@@ -85,7 +86,7 @@ export type Dynamics = {
 }
 
 /** Месяц записан: в нём есть операции — или расход записан итогом за период. */
-function recordedMonth(entries: MonthData['entries'], month: string): boolean {
+export function recordedMonth(entries: MonthData['entries'], month: string): boolean {
   const { operations, periods } = entriesOfMonth(entries, month)
   return operations.length > 0 || ownsMonth(periods, month)
 }
@@ -162,10 +163,15 @@ function dynamicsText(data: AskRecords, day: string): string {
   return head.join('\n').trimEnd()
 }
 
+/** Почему дохода месяца нет: не внесён — или внесён, но пересчитать не по чему. */
+export function noIncomeWords(income: Sum): string {
+  return income.missing.length > 0 ? 'доход не посчитан: нет курса' : 'доход не внесён'
+}
+
 function monthRow({ report, marks }: MonthLine, show: Show): string {
   const { income, expense, specialExpense } = report
   const covered = report.savedProblem === 'covered'
-  const noIncome = income.missing.length > 0 ? 'доход не посчитан: нет курса' : 'доход не внесён'
+  const noIncome = noIncomeWords(income)
 
   const notes = [
     ...marks,

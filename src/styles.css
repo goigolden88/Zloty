@@ -65,6 +65,47 @@
   margin-top: 12px;
 }
 
+/* «Год в деньгах» (Р-86): раздел — название и число в строке, основание под
+   ними во всю ширину. Не влезли рядом — число уходит под название. */
+.year-part {
+  margin-top: 20px;
+}
+
+.year-part .basis,
+.year-side .basis {
+  margin-bottom: 0;
+  overflow-wrap: break-word;
+}
+
+.year-part__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.year-side {
+  margin-top: 12px;
+}
+
+.year-side .year-part__head {
+  font-weight: 400;
+}
+
+/* Имя и сумма без кнопок: высота под палец им не нужна. */
+.year-side .line {
+  min-height: 0;
+}
+
+.year-runs {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+
 /* Плотный ряд: кнопок в строке списка бывает пять, и с полями обычной кнопки
    они заняли бы три ряда. У́же — поля и шрифт, высота под палец та же. */
 .line > .row .btn,
