@@ -123,6 +123,20 @@ export function isEmptySum(sum: Sum): boolean {
   return sum.entries === 0 && sum.friends === undefined
 }
 
+/** Расход месяца, где своих операций нет, а есть итог периода (Р-90): слова одни у экрана и отчёта. */
+export const BY_PERIOD = 'записан периодом, а не операциями'
+
+/**
+ * Доли в чужих тратах отдельно от расхода, которого они не заменяют (Р-90).
+ * Вошли ли они в итог периода, приложение не знает — и не говорит. Нет долей — null.
+ */
+export function sharesApart(sum: Sum, show: (amount: number) => string): string | null {
+  if (!sum.friends) return null
+  const { amount, count } = sum.friends
+  const what = plural(count, ['трате, за которую', 'тратах, за которые', 'тратах, за которые'])
+  return `ваша доля в ${count} ${what} платил другой, — ${show(amount)}, она в «Долгах»`
+}
+
 /**
  * Своя доля в трате, за которую платил другой (Р-74): расход без операции.
  * Приходит готовой, как `shares`: комнат учёт не знает
@@ -284,6 +298,11 @@ export function flowsOf(data: MonthData, month: string): Flow[] {
   return [...operationsOf(data, month), ...friendsOf(data, month)]
 }
 
+/** Своя операция, а не доля в чужой трате. */
+function isOwn(flow: Flow): boolean {
+  return flow.paidByOther !== true
+}
+
 /** Итоги периодов, задевающие месяц. Числами месяца они не становятся. */
 function totalsTouching(entries: readonly Entry[], month: string): Entry[] {
   const from = `${month}-01`
@@ -299,6 +318,21 @@ function totalsTouching(entries: readonly Entry[], month: string): Entry[] {
  * месяца. Итог по доходу расход месяца не прячет.
  */
 export function daysCoveredBy(totals: readonly Entry[], month: string): number {
+  return coveredDates(totals, month).size
+}
+
+/** Дни месяца под расходными итогами — отрезками подряд, по порядку. */
+export function coveredSpans(totals: readonly Entry[], month: string): { from: string; to: string }[] {
+  const spans: { from: string; to: string }[] = []
+  for (const day of [...coveredDates(totals, month)].sort()) {
+    const last = spans.at(-1)
+    if (last && daysBetween(last.to, day) === 1) last.to = day
+    else spans.push({ from: day, to: day })
+  }
+  return spans
+}
+
+function coveredDates(totals: readonly Entry[], month: string): Set<string> {
   const days = new Set<string>()
 
   for (const total of totals) {
@@ -309,7 +343,7 @@ export function daysCoveredBy(totals: readonly Entry[], month: string): number {
     }
   }
 
-  return days.size
+  return days
 }
 
 /** Сколько дней в месяце. */
@@ -446,6 +480,13 @@ export type MonthReport = {
   saved: number | null
   /** Почему отложенное не посчитано. Null — посчитано. */
   savedProblem: SavedProblem
+  /**
+   * Вместо суммы расхода — «записан периодом»: месяц записан итогом, а своих
+   * операций расхода нет. Доля в чужой трате операцией не считается (Р-90),
+   * а операция без курса — считается: рядом с долей сумма остаётся суммой.
+   * Не вошло в сумму вовсе ничего — показывать нечего, и это тоже «периодом».
+   */
+  byPeriod: boolean
   /** Отложено / доход. Дохода нет или он нулевой — null. */
   savingsRate: number | null
   /** Переводы месяца: не расход и не доход, но их видно числом. */
@@ -517,6 +558,7 @@ export function monthReport(
     specialExpense,
     saved,
     savedProblem,
+    byPeriod: covered && (isEmptySum(expense) || !expenses.some(isOwn)),
     savingsRate,
     transfers: operations.filter((each) => each.kind === 'transfer').length,
     periodTotals,
@@ -1165,16 +1207,35 @@ function previousMonth(month: string): string {
   return `${year - 1}-12`
 }
 
+/** Столбик месяца. `onlyShare` — в нём одни доли в чужих тратах, своих операций расхода нет (Р-90). */
+export type MonthBar = { month: string; amount: number; onlyShare?: true }
+
 /** Столбики по месяцам: расход каждого месяца в базовой валюте (`BarChart` ядра). */
-export function monthlyExpenses(data: MonthData, month: string, count: number): { month: string; amount: number }[] {
-  const bars: { month: string; amount: number }[] = []
+export function monthlyExpenses(data: MonthData, month: string, count: number): MonthBar[] {
+  const bars: MonthBar[] = []
   let cursor = month
   for (let step = 0; step < count; step++) {
     const expenses = flowsOf(data, cursor).filter((each) => each.kind === 'expense')
-    bars.unshift({ month: cursor, amount: sumOf(expenses, data).amount })
+    const bar: MonthBar = { month: cursor, amount: sumOf(expenses, data).amount }
+    if (bar.amount > 0 && !expenses.some(isOwn)) bar.onlyShare = true
+    bars.unshift(bar)
     cursor = previousMonth(cursor)
   }
   return bars
+}
+
+const ONLY_SHARE = 'только ваша доля в тратах, за которые платил другой; своих операций нет'
+
+/** Подпись столбика: что и сколько — и что это не весь расход месяца. */
+export function barTitle(bar: MonthBar, show: (amount: number) => string): string {
+  if (bar.amount <= 0) return `${formatMonth(bar.month)}: записей нет`
+  return `${formatMonth(bar.month)}: ${show(bar.amount)}${bar.onlyShare ? ` — ${ONLY_SHARE}` : ''}`
+}
+
+/** Та же оговорка под графиком: на телефоне подписи столбика не видно. Таких столбиков нет — null. */
+export function onlyShareNote(bars: readonly MonthBar[]): string | null {
+  const months = bars.filter((each) => each.onlyShare).map((each) => formatMonth(each.month))
+  return months.length === 0 ? null : `${months.join(', ')} — ${ONLY_SHARE}`
 }
 
 /**

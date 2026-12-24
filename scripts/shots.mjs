@@ -144,6 +144,11 @@ const SCREENS = [
   // Регулярные в валюте (Р-89): одна оплачена долларами, другая — рублями; годовая — долей в нужном доходе.
   { name: 'paidforeign', path: '/entries', title: 'Операции', prepare: openPaidForeign, crop: foldOf('Регулярные'), writes: true, widths: [320, 390] },
   { name: 'needforeign', path: '/', title: 'Месяц', prepare: openNeedForeign, crop: blockOf('Какой доход мне нужен'), writes: true, widths: [320, 390] },
+  // Месяц записан итогом, а платил друг (Р-90): «записан периодом», доля отдельно; столбик из одной доли
+  // назван под графиком; «Можно тратить» называет дни, записанные итогом.
+  { name: 'sharemonth', path: '/', title: 'Месяц', prepare: openShareMonth, crop: blockOf('Из чего это вышло'), writes: true, widths: [320, 390] },
+  { name: 'sharebars', path: '/', title: 'Месяц', prepare: makeShareMonth, crop: blockOf('Расход по месяцам'), writes: true, widths: [320, 390] },
+  { name: 'sharespend', path: '/', title: 'Месяц', prepare: makeShareMonth, crop: foldOf('Можно тратить до конца месяца'), writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -1029,6 +1034,72 @@ async function openTotal() {
     press('доход', 'Изменить');
   })()`)
   await waitFor(`document.querySelector('.form')`, 'форма итога')
+}
+
+/** Значение поля формы — выражением, которое его находит. */
+async function fillField(field, value) {
+  await run(`(() => {
+    const field = ${field};
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await settle()
+}
+
+/**
+ * Май, которого в демо нет (Р-90): расход — одним итогом, а ужин оплатил Боря.
+ * Второй итог — пять дней сентября. Остаётся на «Месяце» нынешнего месяца.
+ */
+let shareMade = false
+async function makeShareMonth() {
+  if (shareMade) return
+  await moveTo('/books', 'Счета и категории')
+  await pressText('Завести счёт')
+  await settle()
+  await type('Банк или «Наличные»', 'Прежняя таблица')
+  await pressText('Завести')
+  await settle()
+
+  await moveTo('/entries', 'Операции')
+  for (const [from, to, amount] of [['2026-05-01', '2026-05-31', '45000'], ['2026-09-03', '2026-09-07', '7000']]) {
+    await pressText('Внести')
+    await settle()
+    await pick('Что вносим', 'Итог за период')
+    await pick('Вид итога', 'Расход')
+    await pick('Счёт', 'Прежняя таблица')
+    await fillField(`document.querySelectorAll('.form input[type="date"]')[0]`, from)
+    await fillField(`document.querySelectorAll('.form input[type="date"]')[1]`, to)
+    await type('1234,56', amount)
+    await pressText('Записать')
+    await waitFor(`!document.querySelector('.form')`, 'итог записан')
+    await settle()
+  }
+
+  await moveTo('/debts', 'Долги')
+  await run(`[...document.querySelectorAll('a[href*="#/debts/"]')].find((el) => el.textContent.trim() === 'Боря, Вера').click()`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === 'Боря, Вера'`, 'комната')
+  await settle()
+  await unfoldAll()
+  await pressText('Добавить трату')
+  await settle()
+  await type('За что платили', 'Ужин')
+  await pick('Кто заплатил', 'Боря')
+  await fillField(`document.querySelector('.form input[inputmode="decimal"]')`, '3000')
+  await fillField(`document.querySelector('.form input[type="date"]')`, '2026-05-16')
+  await pressText('Добавить')
+  await waitFor(`!document.querySelector('.form')`, 'трата записана')
+  shareMade = true
+  await moveTo('/', 'Месяц')
+}
+
+/** Май на «Месяце»: «записан периодом» и доля отдельно. */
+async function openShareMonth() {
+  await makeShareMonth()
+  for (let back = 0; back < 4; back++) {
+    await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+    await settle()
+  }
+  await waitFor(`${blockOf('Из чего это вышло')}?.textContent.includes('записан периодом, а не операциями; ваша доля')`, 'доля отдельно')
 }
 
 /** Раскрывает все блоки: внутри раскрытого бывают свои, поэтому в несколько проходов. */

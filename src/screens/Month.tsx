@@ -45,13 +45,16 @@ import { useSpecials } from '../modules/ledger/useSpecials.ts'
 import { specialProblem, specialTitle, specialToWrite } from '../modules/ledger/specials.ts'
 import {
   againstUsual,
+  barTitle,
   basisWords,
+  BY_PERIOD,
   deltaWords,
   isEmptySum,
   monthlyExpenses,
   monthReport,
   monthSpecials,
   observations,
+  onlyShareNote,
   growthByCategory,
   growthOf,
   GROWTH_MIN,
@@ -63,6 +66,7 @@ import {
   ratesToAsk,
   rateWords,
   savingsRate,
+  sharesApart,
   spanBasis,
   spanWords,
   usualMonth,
@@ -285,6 +289,7 @@ function Report({
   const byCategory = growthByCategory(data, month, { without: rare })
   const over = overUsual(data, month, { today: now, through: recorded?.day ?? null })
   const bars = monthlyExpenses(data, month, BARS)
+  const shareNote = onlyShareNote(bars)
   const specials = monthSpecials(data, month)
   // Сколько ещё можно потратить (Р-84) — только у текущего месяца.
   const spend = spendable({ data, waiting, report, goal, today: now, through: recorded?.day ?? null })
@@ -395,8 +400,10 @@ function Report({
           <SpecialLine report={report} parts={specials} show={show} />
         </ul>
         <p className="basis">
-          {isEmptySum(report.expense) && report.savedProblem === 'covered'
-            ? 'расход этого месяца записан периодом, а не операциями'
+          {report.byPeriod
+            ? [`расход этого месяца ${BY_PERIOD}`, sharesApart(report.expense, show)]
+                .filter((each) => each !== null)
+                .join('; ')
             : basis(report.expense, 'расход')}
           {report.transfers > 0 &&
             `; переводов между своими счетами — ${report.transfers}, они не расход и не доход`}
@@ -497,13 +504,14 @@ function Report({
               items={bars.map((bar): BarItem => ({
                 value: bar.amount > 0 ? bar.amount : null,
                 label: MONTHS_SHORT[Number(bar.month.slice(5, 7)) - 1] ?? bar.month,
-                title: `${formatMonth(bar.month)}: ${bar.amount > 0 ? show(bar.amount) : 'записей нет'}`,
+                title: barTitle(bar, show),
                 muted: bar.amount === 0,
               }))}
               label="Расход по месяцам"
               tickText={show}
               peakText={show}
             />
+            {shareNote !== null && <p className="basis">{shareNote}</p>}
             <p className="basis">
               итоги периодов в столбики не входят: по месяцам они не дробятся
             </p>
@@ -1530,11 +1538,12 @@ function OverUsualBlock({
 
 /**
  * Расход строкой. Своих операций нет, а месяц покрыт периодом — ноль здесь
- * читался бы как «не тратил», хотя правда в том, что расход записан иначе
- * (Р-07: число без основания хуже, чем его отсутствие).
+ * читался бы как «не тратил», а доля в чужой трате — как весь расход (Р-90),
+ * хотя правда в том, что расход записан иначе (Р-07: число без основания
+ * хуже, чем его отсутствие).
  */
 function spent(report: MonthReport, amount: number, show: (amount: number) => string) {
-  if (isEmptySum(report.expense) && report.savedProblem === 'covered') {
+  if (report.byPeriod) {
     return <span className="muted">записан периодом</span>
   }
   return show(amount)

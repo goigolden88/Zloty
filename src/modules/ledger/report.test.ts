@@ -369,6 +369,40 @@ describe('долги в отчёте (Р-31)', () => {
     expect(flat(monthReportText(input(spent)))).not.toContain('За вас платили другие')
   })
 
+  it('месяц записан итогом — доля не выдаётся за его расход (Р-90)', () => {
+    const total = entry({ kind: 'expense', amount: 4500000, period: { from: '2026-09-01', to: '2026-09-30' } })
+    const text = (entries: Entry[], shares: number) => {
+      const data: MonthData = {
+        entries,
+        currencies: [RUB],
+        rates: [],
+        base: 'RUB',
+        friendShares: Array.from({ length: shares }, (_, n) => ({
+          id: `f-${n}`,
+          kind: 'expense',
+          paidByOther: true,
+          date: '2026-09-12',
+          money: { amount: 100000, currency: 'RUB' },
+        })),
+      }
+      return flat(monthReportText(input(entries, { report: monthReport(data, '2026-09') })))
+    }
+    const one = text([total], 1)
+    expect(one).toContain(
+      '- Расход этого месяца записан периодом, а не операциями; ваша доля в 1 трате, за которую платил другой, — 1 000,00 ₽, она в «Долгах»\n',
+    )
+    expect(one).toContain('- За вас платили другие: 1 000,00 ₽ по 1 трате — долг за них в «Долгах»\n')
+    expect(one).not.toContain('- Расход:')
+
+    const none = text([total], 0)
+    expect(none).toContain('- Расход этого месяца записан периодом, а не операциями\n')
+    expect(none).not.toContain('по 0 операциям')
+
+    const own = text([total, ...spent], 1)
+    expect(own).toContain('- Расход: 4 000,00 ₽ по 1 операции и 1 трате, за которую платил другой')
+    expect(own).toContain('— в расходе, долг за них в «Долгах»')
+  })
+
   it('долг на конец месяца назван обеими сторонами', () => {
     const text = flat(
       monthReportText(
