@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
 import { lastDayOn } from '../modules/ledger/entries.ts'
+import type { Recalled } from '../modules/ledger/import.ts'
 import { active } from '../modules/ledger/ledger.ts'
-import { importPrompt, planImport, type Data } from '../registry.ts'
+import { OTHER_CATEGORY, payeeKey, UNSORTED_INCOME } from '../modules/ledger/payee.ts'
+import { importPrompt, planImport, recalledText, type Data } from '../registry.ts'
 import { formatDate, type DateStr } from '../shared/core/dates.ts'
 import { ImportRecords } from '../shared/screens/ImportRecords.tsx'
+import { Fold } from '../shared/ui/Fold.tsx'
 
 /**
  * Импорт выписок и учёта — единственная дверь в данные извне (Р-09).
@@ -18,6 +21,7 @@ import { ImportRecords } from '../shared/screens/ImportRecords.tsx'
 export function Import() {
   const [data, setData] = useState<Data | null>(null)
   const [error, setError] = useState('')
+  const [recalled, setRecalled] = useState<readonly Recalled[]>([])
 
   const load = useCallback(async () => {
     try {
@@ -49,12 +53,54 @@ export function Import() {
       </header>
 
       <ImportRecords
-        planImport={planImport}
+        planImport={(text, was: Data, context) => {
+          const plan = planImport(text, was, context)
+          setRecalled(plan.recalled)
+          return plan
+        }}
         importPrompt={(day: DateStr) => importPrompt(data, day, appAddress())}
         intro={<Intro data={data} />}
-        onChanged={load}
+        onChanged={async () => {
+          setRecalled([])
+          await load()
+        }}
       />
+      <RecalledBlock list={recalled} />
     </>
+  )
+}
+
+/**
+ * Что импорт разнёс по памяти о получателях (Р-81): число стоит в сводке
+ * строкой «получатели», а по получателям раскрывается здесь — сводка ядра
+ * показывает только строки. Видно, пока видна сводка (`styles.css`).
+ */
+function RecalledBlock({ list }: { list: readonly Recalled[] }) {
+  if (list.length === 0) return null
+  const groups = new Map<string, { payee: string; category: string; count: number }>()
+  for (const { payee, category } of list) {
+    const id = `${payeeKey(payee) ?? payee}→${category}`
+    const group = groups.get(id) ?? { payee, category, count: 0 }
+    group.count += 1
+    groups.set(id, group)
+  }
+  const rows = [...groups.values()].sort((a, b) => b.count - a.count || a.payee.localeCompare(b.payee, 'ru'))
+
+  return (
+    <div className="recalled">
+      <Fold id="import:recalled" title={recalledText(list.length)} sub folded>
+        <p className="muted">
+          Файл отнёс их в «{OTHER_CATEGORY}» или «{UNSORTED_INCOME}», а этих получателей вы уже раскладывали.
+        </p>
+        <ul className="plain">
+          {rows.map((each) => (
+            <li key={`${each.payee}→${each.category}`}>
+              <b>{each.payee}</b> <span className="muted">· {each.count} · в «{each.category}»</span>
+            </li>
+          ))}
+        </ul>
+      </Fold>
+    </div>
   )
 }
 

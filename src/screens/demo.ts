@@ -6,7 +6,8 @@
  * поездка особым периодом; в долгах — разовый долг с частичным возвратом
  * и комната с событием, тратами и переводом; чеки магазинов на операции
  * «Продуктов» двух прошлых месяцев (Р-63) и чек кафе, разделённый на троих
- * (Р-68). Даты — от `day`, так демо всегда живое.
+ * (Р-68); два получателя в «Прочем» — для «Разобрать» (Р-81). Даты —
+ * от `day`, так демо всегда живое.
  *
  * Ядро кладёт эти записи в свою базу `zloty-demo` при её создании;
  * синхронизации у неё нет. Репозиторий публичный — ничего настоящего.
@@ -23,6 +24,7 @@
 
 import { addDays, addMonths, lastDayOf, monthOf, type DateStr } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
+import { OTHER_CATEGORY } from '../modules/ledger/payee.ts'
 import { GOODS_CATEGORIES, OTHER_GOODS, starterGoodsId } from '../modules/receipts/goods.ts'
 import { receiptTitle } from '../summary/receipt-links.ts'
 import { receiptShares } from '../summary/receipt-split.ts'
@@ -93,6 +95,21 @@ const EXPENSES: readonly Line[] = [
   { dom: 27, category: 'Продукты', rubles: 3700 },
 ]
 
+/**
+ * Для «Разобрать» (Р-81): строки выписки с получателем, по номеру прошлого
+ * месяца. Аптеку уже относили в «Здоровье» — её категория подскажется сама;
+ * мастерскую человек видит впервые.
+ */
+const BY_PAYEE: readonly { at: number; dom: number; category: string; rubles: number; bankText: string }[] = [
+  { at: 0, dom: 15, category: 'Здоровье', rubles: 640, bankText: 'АПТЕКА ПОДОРОЖНИК 640.00 RUB' },
+  { at: 1, dom: 4, category: 'Здоровье', rubles: 385, bankText: 'АПТЕКА ПОДОРОЖНИК 385.00 RUB' },
+  { at: 1, dom: 26, category: OTHER_CATEGORY, rubles: 720, bankText: 'АПТЕКА ПОДОРОЖНИК 720.00 RUB' },
+  { at: 2, dom: 15, category: OTHER_CATEGORY, rubles: 450, bankText: 'АПТЕКА ПОДОРОЖНИК 450.00 RUB' },
+  { at: 0, dom: 21, category: OTHER_CATEGORY, rubles: 1200, bankText: 'ИП МАСТЕРОВ 1200.00 RUB' },
+  { at: 1, dom: 19, category: OTHER_CATEGORY, rubles: 900, bankText: 'ИП МАСТЕРОВ 900.00 RUB' },
+  { at: 2, dom: 21, category: OTHER_CATEGORY, rubles: 1500, bankText: 'ИП МАСТЕРОВ 1500.00 RUB' },
+]
+
 /** Множитель трат по месяцам, от давнего к текущему: жизнь, а не таблица. */
 const SPREAD = [0.94, 1.08, 0.97, 1.03]
 
@@ -151,7 +168,7 @@ export function demo(day: DateStr): DemoData {
   const accounts = [bank, cash, broker]
 
   const categories: Category[] = [
-    ...['Жильё', 'Продукты', 'Транспорт', 'Связь', 'Кафе', 'Здоровье', 'Отдых'].map(
+    ...['Жильё', 'Продукты', 'Транспорт', 'Связь', 'Кафе', 'Здоровье', 'Отдых', OTHER_CATEGORY].map(
       (name, order): Category => ({ ...base(), name, side: 'expense', order }),
     ),
     ...['Зарплата', 'Подработка'].map((name, order): Category => ({ ...base(), name, side: 'income', order })),
@@ -210,6 +227,10 @@ export function demo(day: DateStr): DemoData {
     // Перевод между своими счетами: не расход и не доход (Р-12).
     put({ kind: 'transfer', accountId: bank.id, toAccountId: cash.id, money: rub(5000), date: dateIn(month, 6) })
   })
+
+  for (const { at, dom, category, rubles, bankText } of BY_PAYEE) {
+    put({ kind: 'expense', accountId: bank.id, money: rub(rubles), date: dateIn(months[at] ?? first, dom), categoryId: categoryId(category), bankText })
+  }
 
   // Поездка позапрошлого месяца — особый период (Р-55): её траты особые
   // сами, без пометки, и в обычный месяц не идут.

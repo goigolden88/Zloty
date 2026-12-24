@@ -276,6 +276,58 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* «Разобрать» (Р-81): под именем группы — выбор во всю ширину и кнопки под
+   ним. Описание банка бывает сплошным кодом и переносится где придётся. */
+.sort-item {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sort-item > .line__main {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sort-actions {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.sort-actions select {
+  width: 100%;
+}
+
+.sort-actions p {
+  margin: 0;
+}
+
+/* Сделанное с «Вернуть» — строкой на месте разобранной группы. */
+.sort-done {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.sort-done > .line__main {
+  flex-basis: 12rem;
+  min-width: 0;
+}
+
+/* «Разнесены как раньше» — под сводкой импорта и только вместе с ней: сводка —
+   экран ядра, и отменённую она сама не объявляет. */
+.import:not(:has(> .import__plan)) + .recalled {
+  display: none;
+}
+
+.recalled {
+  margin-top: 12px;
+}
+
 /* Линия цен (`screens/LineChart.tsx`): оси и подписи — классами столбиков
    ядра, свои здесь только ломаная и точки. */
 .line-chart__path {

@@ -43,8 +43,12 @@ import type { Account, Category, Currency, Entry, Rate, Recurring, StoreRecord }
 import { findCurrency, formatMoney, parseAmount, suggestDecimals } from '../money/money.ts'
 import { arrivalCurrency, arrivedAmount } from './entries.ts'
 import { createAccount, createCategory, createCurrency, findByName, sortedCurrencies } from './ledger.ts'
+import { isUnsorted, OTHER_CATEGORY, payeeMemory, payeeName, UNSORTED_INCOME } from './payee.ts'
 
 type Plan = ImportPlan<StoreRecord>
+
+/** Запись, которую файл отнёс в «Прочее», а память — в категорию её получателя (Р-81). */
+export type Recalled = { entryId: string; payee: string; category: string }
 
 /** Что разделам нужно из базы. С надгробиями: по ним видно, какие id заняты. */
 export type LedgerImportData = {
@@ -65,10 +69,13 @@ export const ACCOUNT_FORMS: [string, string, string] = ['счёт', 'счёта'
 /** Склонение итогов периода — тех, что уходят надгробием, когда их заменяют операции. */
 export const TOTAL_FORMS: [string, string, string] = ['итог периода', 'итога периода', 'итогов периода']
 
+/** Склонение категорий: реестр убирает из счёта «Прочее», оставшееся пустым (Р-81). */
+export const CATEGORY_FORMS: [string, string, string] = ['категория', 'категории', 'категорий']
+
 const FORMS = {
   currency: ['валюта', 'валюты', 'валют'] as [string, string, string],
   account: ACCOUNT_FORMS,
-  category: ['категория', 'категории', 'категорий'] as [string, string, string],
+  category: CATEGORY_FORMS,
   entry: ENTRY_FORMS,
   rate: ['курс', 'курса', 'курсов'] as [string, string, string],
   /** «у 1 перевода», «у 2 переводов» — родительный. */
@@ -374,8 +381,8 @@ export const entriesImportSpec: ImportSpec = {
     '  - внесение и снятие наличных — это "transfer" со счётом «Наличные» с одной стороны, а не доход и не расход;\n' +
     '  - перевод другому человеку — это "expense" с категорией, а не "transfer". Перевод между своими ' +
     'счетами — только когда обе стороны мои;\n' +
-    '  - пополнение, у которого отправитель не назван вовсе, — "income" с категорией «Неразобранные ' +
-    'поступления». Не выдумывай ни источник, ни перевод: я разберу это сам, а категория покажет, что ' +
+    `  - пополнение, у которого отправитель не назван вовсе, — "income" с категорией «${UNSORTED_INCOME}». ` +
+    'Не выдумывай ни источник, ни перевод: я разберу это сам, а категория покажет, что ' +
     'именно надо разобрать.\n' +
     'Направление перевода. У "transfer" "account" — это счёт, ОТКУДА деньги ушли, а "toAccount" — ' +
     'куда пришли. Это главная ошибка, которую здесь легко сделать: читая выписку банка, хочется ' +
@@ -391,7 +398,8 @@ export const entriesImportSpec: ImportSpec = {
     '"date" — дата операции, ГГГГ-ММ-ДД. Обязательна, кроме итога за период',
     '"time" — время, ЧЧ:ММ, если оно есть в выписке. Оно помогает отличить две одинаковые операции',
     '"category" — название категории. Обязательна у "expense" и "income"; у "transfer" её не бывает. ' +
-      'Недостающая заведётся. Не понял, что за продавец, — пиши «Прочее», но поле не бросай пустым: ' +
+      `Недостающая заведётся. Не понял, что за продавец, — пиши «${OTHER_CATEGORY}», ` +
+      'но поле не бросай пустым: ' +
       'запись без категории не загрузится вовсе',
     '"toAccount" — у "transfer" счёт, КУДА пришли деньги, если он мой и понятен из описания. ' +
       'Вместе с "account" (откуда) он и задаёт направление',
@@ -447,10 +455,23 @@ type Draft = {
   exact: string | null
 }
 
-export function importEntries(raw: unknown, data: LedgerImportData, ctx: ImportContext): Plan {
+/**
+ * `recalled` — что разнесла память (Р-81): только из новых записей, повторы
+ * в неё не попадают. Реестр называет их в сводке, когда сверка решит, какие
+ * записи загрузятся.
+ */
+export function importEntries(
+  raw: unknown,
+  data: LedgerImportData,
+  ctx: ImportContext,
+): Plan & { recalled: Recalled[] } {
   const section = entriesImportSpec.section
   const { records, issues } = recordsOf(section, raw)
   const issue = (title: string, reason: string) => issues.push({ section, title, reason })
+
+  // Память — по операциям базы, а не файла: что в нём разложено, решил ИИ.
+  const memory = payeeMemory(data.entries, data.categories)
+  const recalled: Recalled[] = []
 
   const categories = [...data.categories]
   const createdCategories: Category[] = []
@@ -510,7 +531,15 @@ export function importEntries(raw: unknown, data: LedgerImportData, ctx: ImportC
       const name = textOf(record.category)
       if (name) {
         const side = kind === 'income' ? 'income' : 'expense'
-        const known = findByName(categories.filter((each) => each.side === side), name)
+        // Вместо «Прочего» — категория получателя, если он известен. Искать
+        // надо до заведения категории: иначе «Прочее» завелось бы пустым.
+        // Конкретную категорию файла и вид движения память не меняет (Р-19).
+        const bankText = textOf(record.bankText) ?? undefined
+        const remembered = !entry.period && isUnsorted(name) ? memory.recall(side, bankText) : null
+        const known = remembered ?? findByName(categories.filter((each) => each.side === side), name)
+        if (remembered) {
+          recalled.push({ entryId: entry.id, payee: payeeName(bankText) ?? '', category: remembered.name })
+        }
         if (known) {
           entry.categoryId = known.id
         } else {
@@ -623,6 +652,12 @@ export function importEntries(raw: unknown, data: LedgerImportData, ctx: ImportC
     created.push({ ...draft.entry, ext })
   }
 
+  // «Прочее», заведённое ради одних повторов, не нужно: память могла разнести
+  // их в прошлый раз, а теперь — нет, и завелась бы пустая категория (Р-81).
+  const used = new Set(created.map((each) => each.categoryId))
+  const newCategories = createdCategories.filter((each) => !isUnsorted(each.name) || used.has(each.id))
+  const fresh = new Set(created.map((each) => each.id))
+
   // Записи загрузятся — это не отказ, а то, на что стоит посмотреть (Я-07 ядра).
   const notes =
     rounded > 0
@@ -636,10 +671,17 @@ export function importEntries(raw: unknown, data: LedgerImportData, ctx: ImportC
       : []
   const added = [
     { count: created.length, forms: FORMS.entry },
-    { count: createdCategories.length, forms: FORMS.category },
+    { count: newCategories.length, forms: FORMS.category },
   ].filter((each) => each.count > 0)
 
-  return { writes: { entries: created, categories: createdCategories }, added, skipped, issues, notes }
+  return {
+    writes: { entries: created, categories: newCategories },
+    added,
+    skipped,
+    issues,
+    notes,
+    recalled: recalled.filter((each) => fresh.has(each.entryId)),
+  }
 }
 
 function kindOf(value: unknown): Entry['kind'] | null {
@@ -715,7 +757,7 @@ function baseKey(accountId: string, entry: Entry): string {
 
 /**
  * Что приложение знает и говорит беседе: свои справочники, то, как уже
- * разложены самые частые описания, и по каждому счёту — дату последней
+ * разложены самые частые получатели, и по каждому счёту — дату последней
  * операции (Р-12, пп. 5, 8).
  */
 export function ledgerPromptNotes(data: LedgerImportData, lastDays: Map<string, string | null>): string {
@@ -771,7 +813,7 @@ export function ledgerPromptNotes(data: LedgerImportData, lastDays: Map<string, 
 
   const samples = promptSamples(data)
   if (samples.length > 0) {
-    lines.push('', 'Так я уже раскладывал самые частые описания — держись этого:')
+    lines.push('', 'Так я уже раскладывал самых частых получателей — держись этого:')
     for (const sample of samples) {
       lines.push(`  - «${sample.text}» → ${sample.category}${sample.special ? ', и это особая трата' : ''}`)
     }
@@ -793,42 +835,29 @@ export function ledgerPromptNotes(data: LedgerImportData, lastDays: Map<string, 
   return lines.join('\n')
 }
 
-/** Сколько разобранных описаний показывать беседе. Больше — промпт раздувается, толку не прибавляется. */
+/** Сколько разобранных получателей показывать беседе.Больше — промпт раздувается, толку не прибавляется. */
 export const PROMPT_SAMPLES = 20
 
 type Sample = { text: string; category: string; special: boolean }
 
 /**
- * Самые частые описания выписок с тем, в какую категорию они уже разложены
- * (Р-12, п. 8). Справочника правил не заводится: та же раскладка уже лежит
- * в загруженных операциях.
+ * Самые частые получатели с тем, в какую категорию они уже разложены
+ * (Р-12, п. 8; Р-81), — по одной строке на получателя: сумма внутри
+ * описания иначе делала бы каждое новым. «Прочее» и спорные сюда не идут:
+ * образец обязан говорить, как надо.
+ *
+ * «Особая» — суждение человека, а не свойство продавца: поездки, техника,
+ * лечение у каждого свои. Взять его неоткуда, кроме как из того, что он
+ * уже отметил сам, — и тогда беседа перестаёт спрашивать об этом заново.
+ * Считается голосованием: один получатель бывает и особым, и обычным,
+ * а промпт, сказавший о нём сразу и то и другое, хуже молчания.
  */
 export function promptSamples(data: LedgerImportData, limit: number = PROMPT_SAMPLES): Sample[] {
-  const names = new Map(data.categories.filter((each) => !each.deleted).map((each) => [each.id, each.name]))
-  const counts = new Map<string, { text: string; category: string; count: number; special: number }>()
-
-  // «Особая» — суждение человека, а не свойство продавца: поездки, техника,
-  // лечение у каждого свои. Взять его неоткуда, кроме как из того, что он
-  // уже отметил сам, — и тогда беседа перестаёт спрашивать об этом заново.
-  //
-  // Пометка не входит в ключ, а считается голосованием: одно и то же
-  // описание бывает и особым, и обычным, а промпт, сказавший о нём сразу
-  // и то и другое, хуже молчания.
-  for (const entry of data.entries) {
-    if (entry.deleted || !entry.bankText || !entry.categoryId) continue
-    const category = names.get(entry.categoryId)
-    if (!category) continue
-    const key = `${entry.bankText.trim().toLocaleLowerCase('ru')}→${category}`
-    const was = counts.get(key) ?? { text: entry.bankText.trim(), category, count: 0, special: 0 }
-    was.count += 1
-    if (entry.special === true) was.special += 1
-    counts.set(key, was)
-  }
-
-  return [...counts.values()]
-    .sort((a, b) => b.count - a.count || a.text.localeCompare(b.text, 'ru'))
+  return payeeMemory(data.entries, data.categories)
+    .payees.flatMap(({ name, category, count, special }) => (category ? [{ name, category, count, special }] : []))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'))
     .slice(0, limit)
-    .map(({ text, category, count, special }) => ({ text, category, special: special * 2 > count }))
+    .map(({ name, category, count, special }) => ({ text: name, category: category.name, special: special * 2 > count }))
 }
 
 // ─── Замена итога периода операциями (Р-02) ────────────────────────────────

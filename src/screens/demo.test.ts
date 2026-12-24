@@ -13,6 +13,7 @@ import { linkNote } from '../summary/links.ts'
 import { monthData } from '../summary/month-data.ts'
 import { splitOf } from '../summary/receipt-split.ts'
 import { ownShares } from '../summary/shares.ts'
+import { sortOut } from '../summary/sort-out.ts'
 import { demo } from './demo.ts'
 
 /**
@@ -182,6 +183,18 @@ describe('демо «Злотых»', () => {
       const { amounts } = ownShares(data.entries, data, data.receipts)
       expect([...amounts]).toEqual([[cafe.id, { amount: splits[0]?.mine, currency: 'RUB' }]])
       expect(linkNote(cafe, data, data.currencies, data.receipts)).toMatch(/^своя доля .+ · по чеку$/)
+    }
+  })
+
+  it('«Разобрать»: две группы, у одной категория уже подсказана (Р-81)', () => {
+    for (const day of [DAY, '2026-12-01', '2027-03-31']) {
+      const data = demo(day)
+      const { groups, loose, transfers, count } = sortOut({ ...data, base: 'RUB', day })
+      expect(groups.map((each) => [each.name, each.entries.length, each.known?.name]), day).toEqual([
+        ['ИП МАСТЕРОВ', 3, undefined],
+        ['АПТЕКА ПОДОРОЖНИК', 2, 'Здоровье'],
+      ])
+      expect([loose.length, transfers.length, count]).toEqual([0, 0, 5])
     }
   })
 

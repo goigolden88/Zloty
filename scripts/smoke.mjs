@@ -2971,6 +2971,8 @@ async function scenario(profile) {
 
   await accountCheckScenario()
 
+  await sortOutScenario()
+
   await demoScenario()
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
@@ -4412,6 +4414,92 @@ async function accountCheckScenario() {
   await unfoldBlock()
   const known = await accountText()
   check('с суммой сверка считает её: пришло 100, на деле меньше на 100', has(known, 'разница 100,00'), known)
+}
+
+/**
+ * «Разобрать» и память о получателе (Р-81): две операции одного получателя
+ * приехали в «Прочее» — группа на «Операциях», «Отнести все», «Вернуть»
+ * и снова «Отнести все»; следующая выписка с ним ложится уже в категорию.
+ * Даты — в апреле: там у прогона других записей нет.
+ */
+async function sortOutScenario() {
+  const flat = (text) => String(text).replace(/\s+/g, ' ')
+  const statement = (day, rows) => ({
+    format: 'zloty-import',
+    version: 1,
+    entries: rows.map(([bankText, amount]) => ({ kind: 'expense', account: 'Синий банк', amount, date: day, category: 'Прочее', bankText })),
+    checks: [{ account: 'Синий банк', from: day, to: day, income: 0, expense: rows.reduce((sum, [, amount]) => sum + amount, 0) }],
+  })
+  const examine = async (file) => {
+    await go('/import')
+    await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify(file))});`)
+    await sleep(300)
+    await act(`byText('button', 'Разобрать').click();`)
+    await sleep(700)
+    return flat(await screen())
+  }
+  const load = async () => {
+    await act(`startsWith('button', 'Загрузить ').click();`)
+    await sleep(900)
+  }
+  const block = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Разобрать')?.closest('section')`
+  const group = `[...(${block}?.querySelectorAll('.sort-item') ?? [])].find((el) => el.querySelector('b')?.textContent === 'Салон Прогон')`
+  /** Сколько операций ждёт — из заголовка; блока нет — ноль. */
+  const waiting = async () => Number(/(\d+) операци/.exec(flat(await run(`${block}?.querySelector('.fold__summary')?.textContent ?? ''`)))?.[1] ?? 0)
+  const open = async () => {
+    await go('/entries')
+    await act(`const head = ${block}?.querySelector('.fold__btn'); if (head?.getAttribute('aria-expanded') === 'false') head.click();`)
+    await sleep(500)
+  }
+  const press = async (label, times = 1) => {
+    await act(`
+      const button = [...${block}.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)});
+      for (let at = 0; at < ${times}; at++) button.click();
+    `)
+    await sleep(900)
+  }
+  const choose = async () => {
+    await act(`
+      const select = ${group}.querySelector('select');
+      set(select, [...select.options].find((el) => el.textContent.trim() === 'Еда').value);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    `)
+    await sleep(300)
+  }
+
+  await open()
+  const before = await waiting()
+  const first = await examine(statement('2026-04-10', [['САЛОН ПРОГОН 500.00 RUB', 500], ['Салон Прогон 700.00 RUB', 700]]))
+  check('незнакомый получатель — в сводке ничего не «разнесено» (Р-81)', has(first, 'Добавится') && !has(first, 'как раньше'), first.match(/Добавится.{0,60}/)?.[0])
+  await load()
+
+  await open()
+  const text = flat(await run(`${group}?.textContent ?? ''`))
+  check('«Разобрать»: группа получателя, сколько операций и на сколько', (await waiting()) === before + 2 && /2 операции · 1 200,00/.test(text), text)
+  await choose()
+  // Два тапа подряд — раньше перерисовки: пачка пишется один раз (Р-60).
+  await press('Отнести все 2', 2)
+  const sorted = flat(await run(`${block}?.textContent ?? ''`))
+  check(
+    '«Отнести все» — группа пропала, блок уменьшился, сказано, сколько и куда',
+    !(await run(`Boolean(${group})`)) && (await waiting()) === before && has(sorted, 'Отнесены 2 операции в категорию «Еда»') && !has(sorted, 'Не тронуто'),
+    sorted.slice(-160),
+  )
+  await press('Вернуть')
+  check('«Вернуть» — группа снова ждёт', (await waiting()) === before + 2 && (await run(`Boolean(${group})`)) === true, String(await waiting()))
+  await choose()
+  await press('Отнести все 2')
+
+  const second = await examine(statement('2026-04-20', [['САЛОН ПРОГОН 900.00 RUB', 900]]))
+  check('новая выписка: «1 операция разнесена как раньше», новой категории нет', has(second, 'получатели: 1 операция разнесена как раньше') && !/Добавится:[^.]*категори/.test(second), second.match(/Добавится.{0,160}/)?.[0])
+  await act(`startsWith('.recalled .fold__btn', '1 операция').click();`)
+  await sleep(300)
+  const rows = flat(await run(`document.querySelector('.recalled').innerText`))
+  check('и раскрывается по получателям', has(rows, 'САЛОН ПРОГОН · 1 · в «Еда»'), rows)
+  await load()
+  check('после записи список разнесённых не висит', !(await run(`Boolean(document.querySelector('.recalled')?.offsetParent)`)))
+  await open()
+  check('получатель — уже в категории: ждущих не прибавилось', (await waiting()) === before, String(await waiting()))
 }
 
 // ─── Прогон ────────────────────────────────────────────────────────────────

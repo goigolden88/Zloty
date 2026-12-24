@@ -96,6 +96,8 @@ const SCREENS = [
   { name: 'checks', path: '/capital', title: 'Капитал', prepare: () => openFold('Сверка с записями'), crop: foldOf('Сверка с записями'), widths: [320, 390] },
   // Перевод между валютами: «Сколько пришло» (Р-79). Не записывается.
   { name: 'toamount', path: '/entries', title: 'Операции', prepare: openToAmount, crop: `document.querySelector('.form')`, widths: [320, 390] },
+  // «Разобрать» (Р-81): два получателя в «Прочем», у аптеки категория уже подсказана. Не записывается.
+  { name: 'sortout', path: '/entries', title: 'Операции', prepare: openSortOut, crop: foldOf('Разобрать'), widths: [320, 390] },
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
@@ -116,6 +118,9 @@ const SCREENS = [
   { name: 'entriestotal', path: '/entries', title: 'Операции', prepare: openTotal, writes: true, widths: [320, 390] },
   // Траты в валюте без курса (Р-73): «Подтянуть курсы» под «В итог не вошло». Снимок — блок «Из чего это вышло».
   { name: 'tripmonth', path: '/', title: 'Месяц', prepare: openTrip, crop: `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Из чего это вышло')`, writes: true, widths: [320, 390] },
+  // Аптека отнесена — строка с «Вернуть»; «Это мой счёт» у второй группы; ниже — операция без получателя
+  // и перевод без второго счёта: обе внесены руками.
+  { name: 'sortdone', path: '/entries', title: 'Операции', prepare: openSorted, crop: foldOf('Разобрать'), writes: true, widths: [320, 390] },
   // Перевод другу (Р-75): операция, похожая на него, на «Месяце»; удаление траты друга и закрытой комнаты с такой тратой.
   { name: 'monthlink', path: '/', title: 'Месяц', prepare: openTransferHint, crop: `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Из чего это вышло')`, writes: true, widths: [320, 390] },
   { name: 'roomdropspend', path: '/debts', title: 'Долги', prepare: openDropFriendSpend, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith('Аренда беседки'))`, writes: true, widths: [320, 390] },
@@ -593,6 +598,43 @@ async function openWaitingOffer() {
 async function openFold(title) {
   await waitFor(foldOf(title), `раздел «${title}»`)
   await run(`${foldOf(title)}.querySelector('.fold__btn[aria-expanded="false"]')?.click()`)
+  await settle()
+}
+
+/** «Разобрать» с раскрытыми операциями первой группы. */
+async function openSortOut() {
+  await openFold('Разобрать')
+  await pressText('Показать')
+  await settle()
+}
+
+/** Что останется после «Отнести все»: возврат, перевод на свой счёт и списки по одной. */
+let sortMade = false
+async function openSorted() {
+  if (!sortMade) {
+    for (const [what, field, value] of [['Расход', 'Категория', 'Прочее'], ['Перевод', 'Куда', '— второй счёт не указан']]) {
+      await pressText('Внести')
+      await settle()
+      await pick('Что вносим', what)
+      await pick(field, value)
+      await type('1234,56', '700')
+      await pressText('Записать')
+      await waitFor(`!document.querySelector('.form')`, 'записано')
+      await settle()
+    }
+    sortMade = true
+  }
+  await openFold('Разобрать')
+  // Вход второго вида — после записи первого: аптеки в списке уже нет, возврата — тоже.
+  if (await run(`[...document.querySelectorAll('.sort-item b')].some((el) => el.textContent.startsWith('АПТЕКА'))`)) {
+    await openFold('Второй счёт не указан')
+    await run(`(() => {
+      const row = [...document.querySelectorAll('.sort-item')].find((el) => el.querySelector('b').textContent.startsWith('АПТЕКА'));
+      [...row.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith('Отнести')).click();
+    })()`)
+    await waitFor(`document.querySelector('.sort-done .btn')`, '«Вернуть»')
+  }
+  await pressText('Это мой счёт')
   await settle()
 }
 
