@@ -1090,6 +1090,11 @@ async function scenario(profile) {
     line(july, 'посчитать нельзя'),
   )
   check(
+    '«Можно тратить» — только у текущего месяца, у прошлого блока нет',
+    has(month, 'Можно тратить до конца месяца') && !has(july, 'Можно тратить до конца месяца'),
+    line(july, 'Можно тратить'),
+  )
+  check(
     'пустой график не рисуется: он показывал бы деление в одну копейку',
     has(july, 'Рисовать нечего'),
     line(july, 'Рисовать нечего'),
@@ -1479,6 +1484,43 @@ async function scenario(profile) {
   await go('/')
   await sleep(700)
   const waiting = await screen()
+  // ── «Можно тратить до конца месяца» (Р-84): строки складываются в число
+  //    заголовка, дата — по отставшей выписке, доход дважды не считается:
+  //    «Кэшбэк» уже пришёл без отметки, и «Стипендия» той же категории —
+  //    не прибавлена, а названа.
+  const spend = await run(`
+    (() => {
+      const block = [...document.querySelectorAll('.fold__btn')]
+        .find((el) => el.textContent.trim() === 'Можно тратить до конца месяца')?.closest('section');
+      if (!block) return null;
+      const number = (text) =>
+        Math.round(Number(text.replace('−', '-').replace(/[^\\d,-]/g, '').replace(',', '.')) * 100);
+      return {
+        head: number(block.querySelector('.fold__summary').textContent),
+        rows: [...block.querySelectorAll('li.line')].map((el) => number(el.lastElementChild.textContent)),
+        text: block.textContent.replace(/\\u00a0/g, ' '),
+      };
+    })()
+  `)
+  check('на «Месяце» есть «Можно тратить до конца месяца»', spend !== null)
+  check(
+    'и строки складываются в число заголовка',
+    firstOfMonth || (spend?.rows.length >= 3 && spend.rows.reduce((all, each) => all + each, 0) === spend.head),
+    `заголовок ${spend?.head}, строки ${spend?.rows.join(' ')}`,
+  )
+  check(
+    'число названо по данным отставшей выписки, незаписанные дни — тоже',
+    firstOfMonth ||
+      (has(spend?.text ?? '', 'по данным на 10.09.2026 — по счёту «Зелёный банк»') &&
+        has(spend?.text ?? '', 'траты по выписке с 11.09 сюда ещё не вошли')),
+    spend?.text,
+  )
+  check(
+    'доход, который мог уже прийти, не прибавлен, а назван',
+    firstOfMonth || has(spend?.text ?? '', 'Доход «Стипендия» 25 000,00 ₽ не прибавлен: возможно, уже пришёл'),
+    spend?.text,
+  )
+
   // ── «Какой доход мне нужен» (Р-07, Р-27): каждое слагаемое названо.
   //    Снимок снят после заведения шаблонов: до них доли быть не может.
   check('есть блок «Какой доход мне нужен»', has(waiting, 'Какой доход мне нужен'), line(waiting, 'Какой доход'))
