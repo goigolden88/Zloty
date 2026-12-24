@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Entry, Receipt, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
-import { isHeld, receiptEntries, roomLinks as linksOf } from './room-links.ts'
+import { isHeld, receiptEntries, roomLinks as linksOf, untieHelps } from './room-links.ts'
 
 /** Число ручных связей: чеков в этих проверках нет. */
 const roomLinks = (roomId: string, entries: Entry[], base: DebtsData) => linksOf(roomId, entries, base, []).all
@@ -129,6 +129,16 @@ describe('комнату держит своя доля, посчитанная 
     expect(links).toEqual({ all: 1, byReceipt: 0 })
     expect(isHeld(links)).toBe(true)
   })
+
+  it('держат и доля, и связанный перевод — снять связь не советуем: комнату это не освободит', () => {
+    const linked = [entry(['tr-1'])]
+    const both = linksOf('room-1', linked, debts({ people, roomSpends: [byFriend] }), [])
+    expect(both).toEqual({ all: 1, byReceipt: 0, friends: { count: 1, amount: 50000 } })
+    expect(untieHelps(both)).toBe(false)
+    // Держат одни связанные операции — совет прежний; не держит никто — советовать нечего.
+    expect(untieHelps(linksOf('room-1', linked, debts({ people }), []))).toBe(true)
+    expect(untieHelps(linksOf('room-1', [], debts({ people }), []))).toBe(false)
+  })
 })
 
 describe('связи комнаты через разделённый чек (Р-69)', () => {
@@ -150,6 +160,11 @@ describe('связи комнаты через разделённый чек (Р
   it('держит комнату, как ручная, и названа отдельно', () => {
     expect(linksOf('room-1', [paid, entry(['tr-1'])], debts(), [receipt()])).toEqual({ all: 2, byReceipt: 1 })
     expect(linksOf('room-2', [paid], debts(), [receipt()])).toEqual({ all: 0, byReceipt: 0 })
+  })
+
+  it('держит и чек — снять ручную связь не советуем, сколько бы их ни было', () => {
+    expect(untieHelps(linksOf('room-1', [paid, entry(['tr-1'])], debts(), [receipt()]))).toBe(false)
+    expect(untieHelps(linksOf('room-1', [paid], debts(), [receipt()]))).toBe(false)
   })
 
   it('операции у чека нет, чек или операция удалены — комната свободна', () => {

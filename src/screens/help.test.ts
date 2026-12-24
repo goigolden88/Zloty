@@ -21,6 +21,13 @@ function typedNumbers(source: string): string[] {
     .map((line) => line.trim())
 }
 
+describe('справка «Регулярные»', () => {
+  it('говорит, что завести можно и из «Нашёл сам» на «Операциях»', () => {
+    const section = /<Fold id="help:recurring"[\s\S]*?<\/Fold>/.exec(help)?.[0].replace(/\s+/g, ' ')
+    expect(section).toContain('Завести можно и из «Нашёл сам» на «Операциях»')
+  })
+})
+
 describe('справка и приветствие — числа только из констант', () => {
   it.each([
     ['Help.tsx', help],

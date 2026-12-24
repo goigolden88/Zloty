@@ -119,6 +119,48 @@ describe('черновик строки (Р-39)', () => {
   })
 })
 
+describe('погашенная кредитка остаётся отложенным платежом (Р-83)', () => {
+  const day = '2026-10-23'
+  const paid = [...balances, balance('bank', '2026-09-01', 1000000, 'на счёте'), balance('bank', '2026-09-01', 0, 'кредитка')]
+  /** Кредитка в «Новом снимке» по таким снимкам. */
+  const card = (list: Balance[]) => row('bank', draftRow(accounts, list, currencies, day)).parts.find((each) => each.part === 'кредитка')
+
+  it('ноль после долга — поле «к возврату» с нулём, и сколько бы нулей ни было подряд', () => {
+    const zero = { part: 'кредитка', value: '0', was: '0', deferred: true }
+    expect(card(paid)).toEqual(zero)
+    expect(card([...paid, balance('bank', '2026-10-01', 0, 'кредитка')])).toEqual(zero)
+  })
+
+  it('новый долг вычитается, нетронутый ноль остаётся нулём без минуса, прежние снимки — как были', () => {
+    const bank = row('bank', draftRow(accounts, paid, currencies, day))
+    const owed = { ...bank, parts: bank.parts.map((each) => (each.part === 'кредитка' ? { ...each, value: '2500' } : each)) }
+    expect(rowTotal(owed, currencies[0]!)).toBe(750000)
+    const written = rowWrites([owed], { ...data, balances: paid }, day, ctx)
+    expect(written.put.map((each) => each.amount)).toEqual([1000000, -250000])
+    expect(written.removed).toEqual([])
+    const same = rowWrites([bank], { ...data, balances: paid }, day, ctx).put[1]
+    expect(Object.is(same?.amount, 0)).toBe(true)
+  })
+
+  it('последняя ненулевая сумма — своя, а не к возврату: часть обычная', () => {
+    const list = [...balances, balance('bank', '2026-09-01', 5000, 'кредитка'), balance('bank', '2026-10-01', 0, 'кредитка')]
+    expect(card(list)?.deferred).toBe(false)
+  })
+
+  it('долга не было никогда, он в другой части, на другом счёте, удалён или позже — часть обычная', () => {
+    const zero = balance('bank', '2026-09-01', 0, 'кредитка')
+    for (const other of [
+      [],
+      [balance('bank', '2026-08-01', -300000, 'рассрочка')],
+      [balance('new', '2026-08-01', -300000, 'кредитка')],
+      [{ ...balance('bank', '2026-08-01', -300000, 'кредитка'), deleted: true as const }],
+      [balance('bank', '2026-12-01', -300000, 'кредитка')],
+    ]) {
+      expect(card([...other, zero])?.deferred).toBe(false)
+    }
+  })
+})
+
 describe('запись строки', () => {
   const rows = draftRow(accounts, balances, currencies, '2026-09-23')
 

@@ -21,6 +21,7 @@ import { draftOf, editEntry, type EntryData } from '../modules/ledger/entries.ts
 import { isUnsorted, payeeKey, payeeMemory, payeeName } from '../modules/ledger/payee.ts'
 import { findCurrency } from '../modules/money/money.ts'
 import { findPath } from '../modules/money/rates.ts'
+import { plural } from '../shared/core/dates.ts'
 
 // ─── Что разбирать ─────────────────────────────────────────────────────────
 
@@ -161,6 +162,39 @@ export function tiedBy(entry: Entry, withReceipt: ReadonlySet<string>): string |
   if (entry.refs && entry.refs.length > 0) return 'связана с тратой комнаты или долгом'
   if (entry.recurringId) return 'внесена по регулярной'
   return null
+}
+
+/**
+ * Что сказать под выбором своего счёта до записи: он в другой валюте, и второй
+ * суммы операция не знает (Р-79). Запись это не запрещает. Валюта та же, счёт
+ * не выбран или все операции переводом и так не станут — null.
+ *
+ * У поступления выбранный счёт — «откуда»: неизвестно, сколько ушло, и таким
+ * переводом его не записать (`intoTransfer`).
+ */
+export function currencyNote(
+  entries: readonly Entry[],
+  account: Account | undefined,
+  withReceipt: ReadonlySet<string>,
+): string | null {
+  if (!account) return null
+  const other = entries.filter(
+    (each) =>
+      each.money.currency !== account.currency &&
+      each.accountId !== account.id &&
+      (each.kind === 'transfer' || tiedBy(each, withReceipt) === null),
+  )
+  const first = other[0]
+  if (!first) return null
+
+  const count = other.length
+  const which =
+    count < entries.length ? ` у ${count} ${plural(count, ['операции', 'операций', 'операций'])} из ${entries.length}` : ''
+  return first.kind === 'income'
+    ? `Счёт в другой валюте (${account.currency}): сколько с него ушло${which}, неизвестно, и переводом поступление не станет. ` +
+        'Впишите сумму через «Изменить» у операции.'
+    : `Счёт в другой валюте (${account.currency}): сколько на него пришло${which}, неизвестно. ` +
+        'Впишите «Сколько пришло» через «Изменить» у операции.'
 }
 
 // ─── Записать пачкой ───────────────────────────────────────────────────────

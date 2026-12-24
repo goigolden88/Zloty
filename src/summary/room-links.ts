@@ -35,6 +35,15 @@ export function isHeld(links: RoomLinks): boolean {
   return links.all > 0 || links.friends !== undefined
 }
 
+/**
+ * Советовать ли «снимите связь в операциях»: только когда комнату держат одни
+ * связанные операции. Держит ещё и своя доля или разделённый чек — снятая
+ * связь комнату не освободит, а перевод снова посчитается вторым расходом.
+ */
+export function untieHelps(links: RoomLinks): boolean {
+  return links.all > 0 && links.byReceipt === 0 && links.friends === undefined
+}
+
 /** Операции и доли, которые держат комнату. */
 export function roomLinks(
   roomId: string,

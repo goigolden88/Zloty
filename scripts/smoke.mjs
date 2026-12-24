@@ -2365,6 +2365,7 @@ async function scenario(profile) {
     has(refused, 'Связана с 1 операцией учёта — удалить нельзя'),
     line(refused, 'Связана'),
   )
+  check('держат одни операции — совет снять связь есть', has(refused, 'Сначала снимите связь в операциях'), line(refused, 'Связана'))
   check('и подтверждения удаления у неё нет', !has(refused, 'Да, удалить'), line(refused, 'Да, удалить'))
 
   // Лето возвращается открытым: дальше по прогону она нужна как была.
@@ -2663,6 +2664,27 @@ async function scenario(profile) {
   await act(`byText('button', 'Записать снимок').click();`)
   await sleep(900)
   check('сумма внесена обратно — капитал прежний', (await netNow()) === netBefore, `было ${netBefore}, стало ${await netNow()}`)
+
+  // Погашенная кредитка (Р-83): ноль, в следующем снимке — снова «Отложенный
+  // платёж», и новый долг вычитается. Долг прежний — капитал возвращается.
+  const CARD = `[...document.querySelectorAll('.snapshot-row')].find((row) => row.textContent.includes('Синий банк'))?.querySelectorAll('.row')[1]`
+  const writeCard = async (value) => {
+    await act(`set(${CARD}.querySelector('input[inputmode="decimal"]'), '${value}');`)
+    await sleep(300)
+    await act(`byText('button', 'Записать снимок').click();`)
+    await sleep(900)
+  }
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  await writeCard('0')
+  const netPaid = await netNow()
+  check('кредитка погашена — капитал больше на 5 000 ₽', Math.round((netPaid - netBefore) * 100) === 500000, `было ${netBefore}, стало ${netPaid}`)
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  const cardText = String(await run(`${CARD}?.textContent ?? ''`))
+  check('погашенная кредитка — всё ещё «Отложенный платёж», «К возврату»', has(cardText, 'Отложенный платёж') && has(cardText, 'К возврату'), cardText)
+  await writeCard('5000')
+  check('новый долг вычтен из капитала, а не прибавлен', (await netNow()) === netBefore, `было ${netBefore}, стало ${await netNow()}`)
 
   // Заметка к дате — руками.
   await act(`set(document.querySelector('.block textarea'), 'прогон: заметка руками');`)
@@ -3878,6 +3900,11 @@ async function friendPaidScenario({ narrow, flat, receipt, month, expense, inCar
     ) && !kept.includes('Да, удалить'),
     kept.slice(-300),
   )
+  check(
+    'держит ещё и доля — снять связь перевода не советует: вышел бы второй расход',
+    kept.includes('Связана с 2 операциями учёта — удалить нельзя') && !kept.includes('Сначала снимите связь'),
+    kept.slice(-400),
+  )
   check('отказ на 360 px — без прокрутки вбок', (await sideways()) === 0, String(await sideways()))
   await roomSwitch('Открыть')
   await openRoom()
@@ -4524,6 +4551,30 @@ async function sortOutScenario() {
   await open()
   const text = flat(await run(`${group}?.textContent ?? ''`))
   check('«Разобрать»: группа получателя, сколько операций и на сколько', (await waiting()) === before + 2 && /2 операции · 1 200,00/.test(text), text)
+
+  // «Это мой счёт» с валютным счётом: до записи сказано, какой суммы не хватает. Не записывается.
+  await act(`[...${group}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Это мой счёт').click();`)
+  await sleep(300)
+  const ownAccount = async (name) => {
+    await act(`
+      const select = ${group}.querySelector('select');
+      set(select, [...select.options].find((el) => el.textContent.trim() === ${JSON.stringify(name)}).value);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    `)
+    await sleep(300)
+    const button = `[...${group}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Сделать переводами')`
+    return { text: flat(await run(`${group}.textContent`)), ready: await run(`${button}.disabled === false`) }
+  }
+  const foreign = await ownAccount('Наличные ₪')
+  check(
+    'счёт в другой валюте — «впишите „Сколько пришло“» до записи, кнопка доступна',
+    has(foreign.text, 'Счёт в другой валюте (ILS)') && has(foreign.text, 'Впишите «Сколько пришло» через «Изменить» у операции') && foreign.ready === true,
+    foreign.text.slice(-300),
+  )
+  check('счёт в той же валюте — строки нет', !has((await ownAccount('Наличные')).text, 'в другой валюте'))
+  await act(`[...${group}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Отмена').click();`)
+  await sleep(300)
+
   await choose()
   // Два тапа подряд — раньше перерисовки: пачка пишется один раз (Р-60).
   await press('Отнести все 2', 2)
