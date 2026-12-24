@@ -42,6 +42,7 @@ import { feedItems } from '../registry.ts'
 import { useFeed } from '../shared/screens/useFeed.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import { Found } from './Found.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
 import { SortOut } from './SortOut.tsx'
 
@@ -177,6 +178,11 @@ export function Entries() {
           ) : (
             <>
               <RecurringBlock ledger={ledger.data} entries={entries.all} month={month} />
+
+              {/* Без чеков и особых периодов поиск предложил бы лишнее — ждём их. */}
+              {specials.status === 'ready' && receipts.status === 'ready' && (
+                <Found ledger={ledger.data} entries={entries.all} specials={specials.all} receipts={receipts.all} />
+              )}
 
               <Periods list={shown.periods} ledger={ledger.data} onEdit={setEditing} />
 

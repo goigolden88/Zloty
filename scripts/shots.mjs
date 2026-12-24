@@ -98,6 +98,9 @@ const SCREENS = [
   { name: 'toamount', path: '/entries', title: 'Операции', prepare: openToAmount, crop: `document.querySelector('.form')`, widths: [320, 390] },
   // «Разобрать» (Р-81): два получателя в «Прочем», у аптеки категория уже подсказана. Не записывается.
   { name: 'sortout', path: '/entries', title: 'Операции', prepare: openSortOut, crop: foldOf('Разобрать'), widths: [320, 390] },
+  // «Нашёл сам» (Р-82): «Связь» подорожала, «Звукотека» похожа на подписку. Второй — занятое название: отказ.
+  { name: 'found', path: '/entries', title: 'Операции', prepare: () => openFold('Нашёл сам'), crop: foldOf('Нашёл сам'), widths: [320, 390] },
+  { name: 'foundtaken', path: '/entries', title: 'Операции', prepare: openFoundTaken, crop: foldOf('Нашёл сам'), widths: [320, 390] },
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
@@ -606,6 +609,19 @@ async function openSortOut() {
   await openFold('Разобрать')
   await pressText('Показать')
   await settle()
+}
+
+/** «Завести» с названием, которое уже занято: отказ под полем. Не записывается. */
+async function openFoundTaken() {
+  await openFold('Нашёл сам')
+  await run(`(() => {
+    const field = ${foldOf('Нашёл сам')}.querySelector('input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Связь');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await settle()
+  await pressText('Завести')
+  await waitFor(`${foldOf('Нашёл сам')}.querySelector('.error')`, 'отказ')
 }
 
 /** Что останется после «Отнести все»: возврат, перевод на свой счёт и списки по одной. */

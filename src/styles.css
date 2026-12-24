@@ -276,8 +276,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* «Разобрать» (Р-81): под именем группы — выбор во всю ширину и кнопки под
-   ним. Описание банка бывает сплошным кодом и переносится где придётся. */
+/* «Разобрать» (Р-81) и «Нашёл сам» (Р-82): под именем — выбор или поле во всю
+   ширину и кнопки под ним.Описание банка бывает сплошным кодом и переносится где придётся. */
 .sort-item {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line);
@@ -298,7 +298,8 @@
   overflow-wrap: anywhere;
 }
 
-.sort-actions select {
+.sort-actions select,
+.sort-actions .field input {
   width: 100%;
 }
 
