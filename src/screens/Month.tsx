@@ -79,6 +79,7 @@ import {
   type Sum,
   type Usual,
 } from '../modules/ledger/month.ts'
+import { spendable } from '../modules/ledger/spendable.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { RATE_SOURCE } from '../modules/money/currency-api.ts'
 import { RATE_MAX_AGE_DAYS } from '../modules/money/rates.ts'
@@ -94,7 +95,9 @@ import { useFirstRun } from '../shared/screens/useFirstRun.ts'
 import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
 import { Basket } from './Basket.tsx'
 import { FetchRates } from './FetchRates.tsx'
+import { MissingNote } from './MissingNote.tsx'
 import { freshDebts, ReceiptSplit } from './ReceiptSplit.tsx'
+import { SpendableBlock } from './SpendableBlock.tsx'
 import { Welcome } from './Welcome.tsx'
 
 /** Сколько месяцев показывают столбики. */
@@ -281,6 +284,8 @@ function Report({
   const over = overUsual(data, month, { today: now, through: recorded?.day ?? null })
   const bars = monthlyExpenses(data, month, BARS)
   const specials = monthSpecials(data, month)
+  // Сколько ещё можно потратить (Р-84) — только у текущего месяца.
+  const spend = spendable({ data, waiting, report, goal, today: now, through: recorded?.day ?? null })
 
   const show = (amount: number) =>
     formatMoney({ amount, currency: data.base }, findCurrency(data.currencies, data.base))
@@ -339,6 +344,20 @@ function Report({
         <WaitingIncome data={waiting} month={month} running={report.running} show={own} names={names} />
       </div>
 
+      {spend !== null && (
+        <SpendableBlock
+          spend={spend}
+          report={report}
+          goal={goal}
+          recorded={recorded}
+          paused={paused}
+          now={now}
+          base={data.base}
+          show={show}
+          own={own}
+        />
+      )}
+
       <div className="block">
         <h2>Из чего это вышло</h2>
         <ul className="plain">
@@ -370,11 +389,17 @@ function Report({
           show={own}
         />
         <MissingNote list={[...report.income.missing, ...report.expense.missing]} />
-        {/* Кнопка одна на экран: курсов не хватает и обычному месяцу с
-            необходимым доходом ниже — они спрашиваются вместе. */}
+        {/* Кнопка одна на экран: курсов не хватает и «Можно тратить» выше,
+            и обычному месяцу с необходимым доходом ниже — они спрашиваются вместе. */}
         <MissingRates
           key={month}
-          list={[...report.income.missing, ...report.expense.missing, ...seen.missing, ...(need?.missing ?? [])]}
+          list={[
+            ...report.income.missing,
+            ...report.expense.missing,
+            ...(spend?.left.missing ?? []),
+            ...seen.missing,
+            ...(need?.missing ?? []),
+          ]}
           base={data.base}
           now={now}
         />
@@ -1525,13 +1550,6 @@ function usualBasis(months: number, periods: number): string {
 
 function percent(share: number): string {
   return `${Math.round(share * 100)}%`
-}
-
-/** Чего не хватило, чтобы сумма вошла в итог. Молчать об этом нельзя (Р-04). */
-function MissingNote({ list }: { list: readonly Missing[] }) {
-  if (list.length === 0) return null
-  const lines = list.map((each) => `${each.currency} на ${formatDate(each.date)}${each.count > 1 ? ` (${each.count})` : ''}`)
-  return <p className="error">В итог не вошло: нет курса {lines.join(', ')}.</p>
 }
 
 /** Сколько дат называть поимённо; больше — первой и последней. */

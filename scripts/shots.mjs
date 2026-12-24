@@ -67,6 +67,8 @@ function blockOf(title) {
 const SCREENS = [
   // В сентябре демо — трата, за которую платил другой (Р-74): видна в основании расхода.
   { name: 'month', path: '/', title: 'Месяц', widths: [320, 360, 390] },
+  // «Можно тратить до конца месяца» (Р-84): доход записан, цель — 20%, выписок в демо нет.
+  { name: 'monthspend', path: '/', title: 'Месяц', crop: foldOf('Можно тратить до конца месяца'), widths: [320, 360, 390] },
   // Обычно к этому дню — по датам прошлых месяцев (Р-76): сравнение с основанием и отклонения по категориям.
   { name: 'monthusual', path: '/', title: 'Месяц', crop: blockOf('Обычный месяц'), widths: [320, 360, 390] },
   { name: 'monthover', path: '/', title: 'Месяц', crop: blockOf('Вышло за обычное'), widths: [320, 360, 390] },
@@ -131,6 +133,8 @@ const SCREENS = [
   { name: 'monthlink', path: '/', title: 'Месяц', prepare: openTransferHint, crop: `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Из чего это вышло')`, writes: true, widths: [320, 390] },
   { name: 'roomdropspend', path: '/debts', title: 'Долги', prepare: openDropFriendSpend, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith('Аренда беседки'))`, writes: true, widths: [320, 390] },
   { name: 'roomclosed', path: '/debts', title: 'Долги', prepare: openKeptRoom, crop: `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Удаление').closest('section')`, writes: true, widths: [320, 390] },
+  // «Можно тратить» со всеми строками (Р-84): ждут доход и два платежа, один доход не прибавлен — мог уже прийти.
+  { name: 'spendwait', path: '/', title: 'Месяц', prepare: openSpendWait, crop: foldOf('Можно тратить до конца месяца'), writes: true, widths: [320, 360, 390] },
   // Погашенная кредитка (Р-83): прошлый снимок — ноль, поле — снова «Отложенный платёж», вписан новый долг.
   { name: 'paidcard', path: '/capital', title: 'Капитал', prepare: openPaidCard, crop: `document.querySelector('.snapshot-row')`, writes: true, widths: [320, 390] },
 ]
@@ -497,6 +501,40 @@ async function openPaidCard() {
   }
   await waitFor(`document.querySelector('.snapshot-row').textContent.includes('К возврату')`, 'поле погашенной кредитки')
   await owe('3000')
+}
+
+/**
+ * Регулярные, которых ждут (Р-84): «Стипендия» — своей доходной категорией,
+ * «Аванс» — «Зарплатой», которая в демо уже пришла без отметки, и два платежа.
+ */
+let spendMade = false
+async function openSpendWait() {
+  if (!spendMade) {
+    await moveTo('/books', 'Счета и категории')
+    await unfoldAll()
+    await type('Зарплата, кэшбэк', 'Стипендия')
+    await settle()
+    await run(`document.querySelector('input[placeholder="Зарплата, кэшбэк"]').closest('.row').querySelector('.btn').click()`)
+    await settle()
+    for (const [name, category, amount] of [
+      ['Стипендия', 'Стипендия', '12000'],
+      ['Аванс', 'Зарплата', '60000'],
+      ['Интернет', 'Связь', '700'],
+      ['Аренда гаража', 'Жильё', '4500'],
+    ]) {
+      await pressText('Завести регулярную')
+      await settle()
+      await type('Связь', name)
+      await pick('Категория', category)
+      await type('1234,56', amount)
+      await pressText('Завести')
+      await waitFor(`!document.querySelector('input[placeholder="1234,56"]')`, 'регулярная заведена')
+      await settle()
+    }
+    spendMade = true
+    await moveTo('/', 'Месяц')
+  }
+  await waitFor(`${foldOf('Можно тратить')}?.textContent.includes('не прибавлен')`, 'ждущий доход')
 }
 
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */
