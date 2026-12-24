@@ -3,9 +3,8 @@ import { SYNCED_STORES, type Account, type Category, type Currency, type Entry }
 import { askPeriod } from '../shared/core/ask.ts'
 import { formatPeriod } from '../shared/core/dates.ts'
 import { ASK_REPORT_PROMPT } from '../modules/ledger/report.ts'
-import type { Data } from '../registry.ts'
-import { ASK_QUESTIONS, askMarkdown } from './ask.ts'
-
+import { markdownExport, type Data } from '../registry.ts'
+import { ASK_QUESTIONS, ASK_UNKNOWN, askMarkdown } from './ask.ts'
 /** Счета, суммы и описания выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
 const DAY = '2026-09-20'
@@ -58,12 +57,48 @@ describe('данные «Спросить ИИ»', () => {
   it('пусто — «Записей нет»', () => {
     expect(askMarkdown(data([entry({ date: '2026-08-01' })]), DAY, week)).toContain('_Записей нет._')
   })
+
+  it('за операциями — динамика и капитал (Р-80)', () => {
+    const text = askMarkdown(data([entry({})]), DAY, week)
+    const at = ['## Учёт', '\n\n## Динамика по месяцам', '\n\n## Капитал'].map((each) => text.indexOf(each))
+    expect(at.every((each) => each >= 0)).toBe(true)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+  })
+
+  it('«Выгрузка для чтения» — прежняя: новых разделов в ней нет', () => {
+    const text = markdownExport(data([entry({})]), DAY, null)
+    expect(text).not.toContain('Динамика по месяцам')
+    expect(text).not.toContain('## Капитал')
+  })
+
+  it('пустая база — текст собирается', () => {
+    const empty = { ...data([]), accounts: [], categories: [], currencies: [] }
+    const text = askMarkdown(empty, DAY, week)
+    expect(text).toContain('Месяцев с записями нет.')
+    expect(text).toContain('Снимков капитала нет.')
+  })
+})
+
+describe('оговорка «чего приложение не знает»', () => {
+  it('долги и капитал — итогами, а не «не входят»; «Не объяснено» — не обязательно пропажа', () => {
+    expect(ASK_UNKNOWN).not.toContain('не входят')
+    expect(ASK_UNKNOWN).toContain('долги и капитал — только итогами')
+    expect(ASK_UNKNOWN).toContain('не обязательно пропажа')
+  })
 })
 
 describe('вопросы «Спросить ИИ»', () => {
-  it('два, id разные', () => {
-    expect(ASK_QUESTIONS).toHaveLength(2)
-    expect(new Set(ASK_QUESTIONS.map((each) => each.id)).size).toBe(2)
+  it('три, id разные', () => {
+    expect(ASK_QUESTIONS).toHaveLength(3)
+    expect(new Set(ASK_QUESTIONS.map((each) => each.id)).size).toBe(3)
+  })
+
+  it('«Почему изменился капитал» — по раскладке, без пересчёта, с большой строки', () => {
+    const question = ASK_QUESTIONS[2]
+    expect(question?.label).toBe('Почему изменился капитал')
+    for (const part of ['с самой большой строки', 'Ничего не пересчитывай', 'что мне проверить']) {
+      expect(question?.text).toContain(part)
+    }
   })
 
   it('«Что улучшить» — вопрос отчёта, переложенный на период', () => {
