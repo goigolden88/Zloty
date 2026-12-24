@@ -142,7 +142,7 @@ export type FriendShare = {
 }
 
 /** То, что складывается в поток месяца: операция или доля в чужой трате. */
-type Flow = Pick<Entry, 'id' | 'kind' | 'money' | 'date' | 'period' | 'categoryId' | 'recurringId' | 'special'> & {
+export type Flow = Pick<Entry, 'id' | 'kind' | 'money' | 'date' | 'period' | 'categoryId' | 'recurringId' | 'special'> & {
   paidByOther?: true
 }
 
@@ -225,11 +225,12 @@ export function flowOf(entry: Flow, data: MonthData): Money {
  * она не входит и курса не требует. Перевод между своими счетами доли
  * не имеет вовсе — он считается числом, а не суммой.
  */
-function inFlow(entry: Entry, data: MonthData): boolean {
+export function inFlow(entry: Entry, data: MonthData): boolean {
   return entry.kind === 'transfer' || data.shares?.get(entry.id)?.amount !== 0
 }
 
-function sumOf(entries: readonly Flow[], data: MonthData): Sum {
+/** Сумма потока в базовой валюте, с основанием. Одна на месяц и на год (`src/summary/year.ts`). */
+export function sumOf(entries: readonly Flow[], data: MonthData): Sum {
   const missing = new Map<string, Missing>()
   const friends = { amount: 0, count: 0 }
   let amount = 0
@@ -265,7 +266,7 @@ function sumOf(entries: readonly Flow[], data: MonthData): Sum {
  * не дробятся; операции с долей ноль — тоже (`inFlow`). Отбор один на все
  * расчёты: иначе месяц из одних возвратов стал бы где-то месяцем с нулём.
  */
-function operationsOf(data: MonthData, month: string): Entry[] {
+export function operationsOf(data: MonthData, month: string): Entry[] {
   return data.entries.filter((each) => !each.deleted && each.date?.startsWith(`${month}-`) && inFlow(each, data))
 }
 
@@ -279,7 +280,7 @@ function friendsOf(data: MonthData, month: string): FriendShare[] {
  * записан ли месяц вообще, решает `operationsOf`: доля за месяц, где учёт
  * ещё не вёлся, — не месяц трат, и обычное она занизила бы (Р-74).
  */
-function flowsOf(data: MonthData, month: string): Flow[] {
+export function flowsOf(data: MonthData, month: string): Flow[] {
   return [...operationsOf(data, month), ...friendsOf(data, month)]
 }
 
@@ -591,12 +592,31 @@ export type SavingsRate =
  * «−1016% дохода» — число честное и с основанием, но нечитаемое: доля
  * от неполного дохода говорит о данных, а не о человеке. Деньги читаются
  * всегда, поэтому за пределом доля уступает место сумме и кратности.
+ *
+ * Отчёт — месяца или нескольких месяцев вместе («Год в деньгах», Р-86).
  */
-export function savingsRate(report: MonthReport, limit: number = SAVINGS_TIMES_LIMIT): SavingsRate {
+export function savingsRate(
+  report: Pick<MonthReport, 'income' | 'expense' | 'saved'>,
+  limit: number = SAVINGS_TIMES_LIMIT,
+): SavingsRate {
   if (report.saved === null || report.income.amount <= 0) return { kind: 'none' }
   const times = report.expense.amount / report.income.amount
   if (times <= limit) return { kind: 'share', share: report.saved / report.income.amount }
   return { kind: 'times', times, short: report.expense.amount - report.income.amount }
+}
+
+/**
+ * Норма сбережений словами, которые читаются (Р-23).
+ *
+ * Доля от неполного дохода уходит в сотни процентов и говорит о данных,
+ * а не о месяце. Деньги читаются всегда.
+ */
+export function rateWords(rate: SavingsRate): string {
+  if (rate.kind === 'none') return 'доход нулевой, доля не считается'
+  if (rate.kind === 'share') return `${Math.round(rate.share * 100)}% дохода`
+  // Сумму нехватки не повторяем: она и есть «отложено» строкой выше.
+  const times = Math.round(rate.times)
+  return `расход больше дохода в ${times} ${plural(times, ['раз', 'раза', 'раз'])}`
 }
 
 // ─── Обычный месяц ─────────────────────────────────────────────────────────
