@@ -1,10 +1,20 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
 import type { Account, Currency, Note, Rate } from '../app/model.ts'
 import { capitalDates, staleOf, type Holding } from '../modules/capital/capital.ts'
 import { createNote, noteProblem, notesOn, updateNote } from '../modules/capital/notes.ts'
-import { draftRow, rowWrites, unchanged, withDeferred, type RowDraft } from '../modules/capital/row.ts'
+import {
+  draftRow,
+  erased,
+  rowWrites,
+  unchanged,
+  wasShown,
+  withDeferred,
+  type PartDraft,
+  type RowDraft,
+  type RowProblem,
+} from '../modules/capital/row.ts'
 import { useCapital } from '../modules/capital/useCapital.ts'
 import { useDebts } from '../modules/debts/useDebts.ts'
 import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
@@ -762,11 +772,17 @@ function SnapshotForm({
 }) {
   const [date, setDate] = useState(today())
   const [rows, setRows] = useState<RowDraft[]>(() => draftRow(accounts, balances, currencies, today()))
-  const [problems, setProblems] = useState<{ accountId: string; reason: string }[]>([])
+  const [problems, setProblems] = useState<RowProblem[]>([])
   const { busy, once } = useOnce()
 
-  const change = (accountId: string, next: RowDraft) =>
-    setRows((was) => was.map((row) => (row.accountId === accountId ? next : row)))
+  // Счёт поправили — отказ по нему устарел: новый скажет следующая запись.
+  const change = (next: RowDraft) => {
+    setRows((was) => was.map((row) => (row.accountId === next.accountId ? next : row)))
+    setProblems((was) => was.filter((each) => each.accountId !== next.accountId))
+  }
+
+  const changePart = (row: RowDraft, index: number, fields: Partial<PartDraft>) =>
+    change({ ...row, parts: row.parts.map((each, at) => (at === index ? { ...each, ...fields } : each)) })
 
   // Прежние снимки даты — из базы, а не с экрана (Р-60): строка, записанная
   // вторым тапом до обновления экрана, легла бы рядом и удвоила капитал.
@@ -782,14 +798,19 @@ function SnapshotForm({
     }).catch((error: unknown) => setProblems([{ accountId: '', reason: notSaved(error) }]))
   }
 
-  const nameOf = (id: string) => accounts.find((each) => each.id === id)?.name ?? ''
+  /** О чём отказ: «Наличные: », «Синий банк, „карта“: »; не про счёт — пусто. */
+  const whereOf = ({ accountId, part }: RowProblem) => {
+    const name = accounts.find((each) => each.id === accountId)?.name
+    if (!name) return ''
+    return part ? `${name}, «${part}»: ` : `${name}: `
+  }
 
   return (
     <div className="block form">
       <h2>Новый снимок</h2>
       <p className="muted">
         Сколько лежит на каждом счёте на дату. Поля заполнены прошлыми значениями — поменяйте то, что изменилось.
-        Пустое поле — снимка нет, а не ноль. Снимок на дату, где он уже есть, заменит прежний.
+        Стёрли сумму — приложение спросит: как было или ноль. Снимок на дату, где он уже есть, заменит прежний.
       </p>
       <label className="field">
         Дата
@@ -819,40 +840,42 @@ function SnapshotForm({
               </div>
             </div>
             {row.parts.map((part, index) => (
-              <div key={index} className="row row--wrap">
-                {(row.parts.length > 1 || part.deferred) && (
+              <Fragment key={index}>
+                <div className="row row--wrap">
+                  {(row.parts.length > 1 || part.deferred) && (
+                    <label className="field">
+                      {part.deferred ? 'Отложенный платёж' : 'Часть'}
+                      <input
+                        value={part.part}
+                        size={12}
+                        onChange={(event) => changePart(row, index, { part: event.target.value })}
+                      />
+                    </label>
+                  )}
                   <label className="field">
-                    {part.deferred ? 'Отложенный платёж' : 'Часть'}
+                    {part.deferred ? `К возврату, ${unit}` : unit}
                     <input
-                      value={part.part}
-                      size={12}
-                      onChange={(event) =>
-                        change(row.accountId, {
-                          ...row,
-                          parts: row.parts.map((each, at) => (at === index ? { ...each, part: event.target.value } : each)),
-                        })
-                      }
+                      inputMode="decimal"
+                      value={part.value}
+                      placeholder={erased(part) ? '' : 'нет снимка'}
+                      onChange={(event) => changePart(row, index, { value: event.target.value })}
                     />
                   </label>
+                </div>
+                {erased(part) && (
+                  <div className="row row--wrap" role="group" aria-label="Пусто — как было или ноль?">
+                    <button type="button" className="btn" onClick={() => changePart(row, index, { value: part.was })}>
+                      Как было — {wasShown(part)}
+                    </button>
+                    <button type="button" className="btn" onClick={() => changePart(row, index, { value: '0' })}>
+                      Ноль
+                    </button>
+                  </div>
                 )}
-                <label className="field">
-                  {part.deferred ? `К возврату, ${unit}` : unit}
-                  <input
-                    inputMode="decimal"
-                    value={part.value}
-                    placeholder="нет снимка"
-                    onChange={(event) =>
-                      change(row.accountId, {
-                        ...row,
-                        parts: row.parts.map((each, at) => (at === index ? { ...each, value: event.target.value } : each)),
-                      })
-                    }
-                  />
-                </label>
-              </div>
+              </Fragment>
             ))}
             {!row.parts.some((each) => each.deferred) && (
-              <button type="button" className="btn" onClick={() => change(row.accountId, withDeferred(row))}>
+              <button type="button" className="btn" onClick={() => change(withDeferred(row))}>
                 + отложенный платёж (кредитка)
               </button>
             )}
@@ -862,7 +885,7 @@ function SnapshotForm({
 
       {problems.map((each, index) => (
         <p key={index} className="error">
-          {each.accountId ? `${nameOf(each.accountId)}: ` : ''}
+          {whereOf(each)}
           {each.reason}
         </p>
       ))}

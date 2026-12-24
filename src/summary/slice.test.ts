@@ -87,7 +87,7 @@ describe('срез итогов — отрезки', () => {
   })
 
   it('месяц календарный, даже если в профиле указан другой первый день', () => {
-    // periodStartDay не читает ни один расчёт (Р-50, п. 4) — срез тоже.
+    // periodStartDay остался в старых записях, его не читает никто (Р-50, п. 4; Р-78).
     const body = summary(data(), DAY)
     expect(period(body, RUNNING)).toMatchObject({ from: '2026-09-01', to: '2026-09-30' })
     expect(period(body, PAST)).toMatchObject({ from: '2026-08-01', to: '2026-08-31' })

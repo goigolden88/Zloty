@@ -130,7 +130,7 @@ export type Profile = Base & {
   baseCurrency: CurrencyCode
   /** Вторая валюта капитала. */
   showCurrency?: CurrencyCode
-  /** 1 — календарный месяц; иное — свой отчётный период, экран позже. */
+  /** Не используется: месяц — календарный (Р-78). Лежит в старых записях и копиях. */
   periodStartDay?: number
   /** Цель нормы сбережений, доля: 0.2 — «откладывать 20%». */
   savingsGoal?: number

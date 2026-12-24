@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Balance, Currency } from '../../app/model.ts'
 import { latestOf } from './capital.ts'
-import { DEFERRED_PART, draftRow, MAIN_PART, rowWrites, unchanged, withDeferred, type RowDraft } from './row.ts'
+import {
+  DEFERRED_PART,
+  draftRow,
+  erased,
+  MAIN_PART,
+  rowWrites,
+  unchanged,
+  wasShown,
+  withDeferred,
+  type RowDraft,
+} from './row.ts'
 
 /** Счета и суммы выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
@@ -91,7 +101,7 @@ describe('черновик строки (Р-39)', () => {
 describe('запись строки', () => {
   const rows = draftRow(accounts, balances, currencies, '2026-09-23')
 
-  it('пишет заполненные счета на одну дату; пустой — пропуск, а не ноль', () => {
+  it('пишет заполненные счета на одну дату; счёт без снимков и суммы — пропуск, а не ноль', () => {
     const result = rowWrites(rows, data, '2026-09-23', ctx)
     expect(result.problems).toEqual([])
     expect(new Set(result.put.map((each) => each.date))).toEqual(new Set(['2026-09-23']))
@@ -137,6 +147,101 @@ describe('запись строки', () => {
 
   it('дата не ГГГГ-ММ-ДД — отказ', () => {
     expect(rowWrites(rows, data, '23.09.2026', ctx).problems[0]?.reason).toContain('ГГГГ-ММ-ДД')
+  })
+})
+
+describe('стёртая сумма — вопрос: как было или ноль (Р-78)', () => {
+  const day = '2026-09-23'
+  const rows = draftRow(accounts, balances, currencies, day)
+  const ASK = 'пусто — как было или ноль?'
+
+  /** Строка счёта, где в поле под номером `index` вписано `value`. */
+  function typed(from: RowDraft, index: number, value: string): RowDraft {
+    return { ...from, parts: from.parts.map((each, at) => (at === index ? { ...each, value } : each)) }
+  }
+  const instead = (next: RowDraft) => rows.map((each) => (each.accountId === next.accountId ? next : each))
+
+  it('стёрто всё у счёта — не пишется ничего, счёт назван', () => {
+    const result = rowWrites(instead(typed(row('cash', rows), 0, '')), data, day, ctx)
+    expect(result).toEqual({ put: [], removed: [], problems: [{ accountId: 'cash', reason: ASK }] })
+  })
+
+  it('стёрта одна часть из двух — названа она, вторая одна не пишется', () => {
+    const result = rowWrites([typed(row('bank', rows), 0, '')], data, day, ctx)
+    expect(result).toEqual({ put: [], removed: [], problems: [{ accountId: 'bank', part: 'на счёте', reason: ASK }] })
+  })
+
+  it('стёрт отложенный платёж — вопрос тот же', () => {
+    const result = rowWrites([typed(row('bank', rows), 1, '')], data, day, ctx)
+    expect(result).toEqual({ put: [], removed: [], problems: [{ accountId: 'bank', part: 'кредитка', reason: ASK }] })
+  })
+
+  it('стёрты обе части — названы обе; имя стёрто тоже — часть названа по месту', () => {
+    const bank = row('bank', rows)
+    const both = typed(typed(bank, 0, ''), 1, '')
+    expect(rowWrites([both], data, day, ctx).problems.map((each) => each.part)).toEqual(['на счёте', 'кредитка'])
+    const nameless = { ...both, parts: both.parts.map((each) => ({ ...each, part: '' })) }
+    expect(rowWrites([nameless], data, day, ctx).problems.map((each) => each.part)).toEqual(['часть 1', 'отложенный платёж'])
+  })
+
+  it('пробелы — это пусто; «0» и «0,00» — ноль', () => {
+    const cash = row('cash', rows)
+    expect(erased(typed(cash, 0, '   ').parts[0]!)).toBe(true)
+    expect(rowWrites([typed(cash, 0, '  ')], data, day, ctx).problems).toEqual([{ accountId: 'cash', reason: ASK }])
+    for (const zero of ['0', '0,00']) {
+      const result = rowWrites([typed(cash, 0, zero)], data, day, ctx)
+      expect(result.problems).toEqual([])
+      expect(result.put).toMatchObject([{ accountId: 'cash', date: day, amount: 0 }])
+    }
+  })
+
+  it('суммы не было никогда — вопроса нет, и пустое не мешает записать другие', () => {
+    expect(erased(row('new', rows).parts[0]!)).toBe(false)
+    const result = rowWrites([row('new', rows), row('cash', rows)], data, day, ctx)
+    expect(result.problems).toEqual([])
+    expect(result.put.map((each) => each.accountId)).toEqual(['cash'])
+  })
+
+  it('добавленный и незаполненный отложенный платёж просто не пишется', () => {
+    const result = rowWrites([withDeferred(row('cash', rows))], data, day, ctx)
+    expect(result.problems).toEqual([])
+    expect(result.put).toMatchObject([{ accountId: 'cash', part: MAIN_PART, amount: 15000 }])
+  })
+
+  it('стёрли, потом добавили отложенный платёж — вопрос о прежней сумме остался', () => {
+    const result = rowWrites([withDeferred(typed(row('cash', rows), 0, ''))], data, day, ctx)
+    expect(result.problems).toEqual([{ accountId: 'cash', part: MAIN_PART, reason: ASK }])
+  })
+
+  it('«как было» пишет прошлую сумму, у отложенного платежа — с минусом; «ноль» — ноль без минуса', () => {
+    const bank = row('bank', rows)
+    const back = typed(typed(bank, 0, ''), 0, bank.parts[0]!.was)
+    expect(rowWrites([back], data, day, ctx).put.map((each) => each.amount)).toEqual([1000000, -300000])
+    const zero = rowWrites([typed(bank, 1, '0')], data, day, ctx).put[1]
+    expect(Object.is(zero?.amount, 0)).toBe(true)
+  })
+
+  it('прошлая сумма — ноль: вопрос тот же', () => {
+    const zeroed = draftRow(accounts, [balance('cash', '2026-08-01', 0)], currencies, day)
+    const cash = typed(row('cash', zeroed), 0, '')
+    expect(wasShown(cash.parts[0]!)).toBe('0')
+    expect(rowWrites([cash], data, day, ctx).problems).toEqual([{ accountId: 'cash', reason: ASK }])
+  })
+
+  it('снимок на дату, где он уже есть: стёртое не убирает прежний', () => {
+    const today = [...balances, balance('cash', day, 20000)]
+    const cash = typed(row('cash', draftRow(accounts, today, currencies, day)), 0, '')
+    const result = rowWrites([cash], { ...data, balances: today }, day, ctx)
+    expect(result).toEqual({ put: [], removed: [], problems: [{ accountId: 'cash', reason: ASK }] })
+  })
+
+  it('прошлая сумма на кнопке — с пробелами между тысячами и словом о возврате', () => {
+    const shown = (was: string, deferred = false) => wasShown({ part: '', value: '', was, deferred }).replace(/ /g, ' ')
+    expect(shown('6000')).toBe('6 000')
+    expect(shown('1234567,89')).toBe('1 234 567,89')
+    expect(shown('150')).toBe('150')
+    expect(shown('0,00012345')).toBe('0,00012345')
+    expect(shown('12000', true)).toBe('12 000 к возврату')
   })
 })
 

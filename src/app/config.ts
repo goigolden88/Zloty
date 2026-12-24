@@ -90,7 +90,7 @@ export const config: AppConfig<StoreRecord> = {
   },
 
   storeNotes: {
-    profile: 'настройки учёта: валюты, отчётный период, цель',
+    profile: 'настройки учёта: валюты, цель',
     currencies: 'валюты: знаки после запятой и единица показа',
     accounts: 'счета — где лежат деньги',
     categories: 'категории расходов и доходов',

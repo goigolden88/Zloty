@@ -2,10 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Currency, Profile } from '../../app/model.ts'
 import {
   baseCurrencyOf,
-  DEFAULT_PERIOD_START_DAY,
   extraProfiles,
-  MAX_PERIOD_START_DAY,
-  periodStartDay,
   profileProblem,
   profileWrites,
   readProfile,
@@ -124,14 +121,6 @@ describe('проверка настроек', () => {
     expect(profileProblem({ baseCurrency: 'RUB', showCurrency: 'USD' }, CURRENCIES)).toBeNull()
   })
 
-  it('начало периода дальше 28-го не ставится: такого числа может не быть в феврале', () => {
-    expect(profileProblem({ baseCurrency: 'RUB', periodStartDay: MAX_PERIOD_START_DAY }, CURRENCIES)).toBeNull()
-    expect(profileProblem({ baseCurrency: 'RUB', periodStartDay: 29 }, CURRENCIES)).toContain(
-      `от 1 до ${MAX_PERIOD_START_DAY}`,
-    )
-    expect(profileProblem({ baseCurrency: 'RUB', periodStartDay: 0 }, CURRENCIES)).not.toBeNull()
-  })
-
   it('цель — доля, а не проценты: 20 вместо 0,2 не проходит', () => {
     expect(profileProblem({ baseCurrency: 'RUB', savingsGoal: 0.2 }, CURRENCIES)).toBeNull()
     expect(profileProblem({ baseCurrency: 'RUB', savingsGoal: 20 }, CURRENCIES)).toContain('доля дохода')
@@ -146,18 +135,15 @@ describe('запись настроек', () => {
     expect(Object.keys(saved).sort()).toEqual(['baseCurrency', 'id', 'updatedAt'])
   })
 
-  it('календарный месяц не пишется в запись: он и есть значение по умолчанию', () => {
-    const saved = saveProfile(null, { baseCurrency: 'RUB', periodStartDay: DEFAULT_PERIOD_START_DAY })
+  it('старая запись с днём начала месяца читается, а сохранение её число не несёт (Р-78)', () => {
+    const old = profile({ id: 'a', updatedAt: '2026-09-01T00:00:00.000Z', showCurrency: 'USD', savingsGoal: 0.2, periodStartDay: 10 })
+    const read = readProfile([old])
+    expect(read).toMatchObject({ id: 'a', baseCurrency: 'RUB', showCurrency: 'USD', savingsGoal: 0.2 })
+
+    // Черновик — вся прежняя запись, вместе с числом: оно обязано потеряться здесь.
+    const { saved, records } = profileWrites([old], read, { ...old })
+    expect(records).toHaveLength(1)
+    expect(saved).toMatchObject({ id: 'a', baseCurrency: 'RUB', showCurrency: 'USD', savingsGoal: 0.2 })
     expect('periodStartDay' in saved).toBe(false)
-    expect(periodStartDay(saved)).toBe(DEFAULT_PERIOD_START_DAY)
-  })
-
-  it('свой отчётный период пишется и читается', () => {
-    const saved = saveProfile(null, { baseCurrency: 'RUB', periodStartDay: 10 })
-    expect(periodStartDay(saved)).toBe(10)
-  })
-
-  it('настроек нет — месяц календарный', () => {
-    expect(periodStartDay(null)).toBe(DEFAULT_PERIOD_START_DAY)
   })
 })

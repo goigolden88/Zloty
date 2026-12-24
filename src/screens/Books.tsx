@@ -23,14 +23,7 @@ import {
   type CategoryDraft,
   type CurrencyDraft,
 } from '../modules/ledger/ledger.ts'
-import {
-  DEFAULT_PERIOD_START_DAY,
-  profileWrites,
-  MAX_PERIOD_START_DAY,
-  profileProblem,
-  readProfile,
-  type ProfileDraft,
-} from '../modules/ledger/profile.ts'
+import { profileProblem, profileWrites, readProfile, type ProfileDraft } from '../modules/ledger/profile.ts'
 import { recurringProblem, recurringToWrite, type RecurringDraft } from '../modules/ledger/recurring.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount, suggestDecimals } from '../modules/money/money.ts'
@@ -1107,7 +1100,6 @@ function LedgerSettings({ data }: { data: LedgerData }) {
   const currencies = sortedCurrencies(data.currencies)
   const [base, setBase] = useState(current?.baseCurrency ?? '')
   const [show, setShow] = useState(current?.showCurrency ?? '')
-  const [day, setDay] = useState(current?.periodStartDay ?? DEFAULT_PERIOD_START_DAY)
   const [goal, setGoal] = useState(current?.savingsGoal === undefined ? '' : String(current.savingsGoal * 100))
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
@@ -1120,7 +1112,6 @@ function LedgerSettings({ data }: { data: LedgerData }) {
 
     const draft: ProfileDraft = { baseCurrency: base }
     if (show) draft.showCurrency = show
-    if (day !== DEFAULT_PERIOD_START_DAY) draft.periodStartDay = day
     if (percent !== null) draft.savingsGoal = percent / 100
 
     const problem = profileProblem(draft, data.currencies)
@@ -1174,17 +1165,6 @@ function LedgerSettings({ data }: { data: LedgerData }) {
               </option>
             ))}
           </select>
-        </label>
-
-        <label className="field">
-          С какого числа считается месяц
-          <input
-            type="number"
-            value={day}
-            onChange={(event) => setDay(Number(event.target.value))}
-            min={1}
-            max={MAX_PERIOD_START_DAY}
-          />
         </label>
 
         <label className="field">
