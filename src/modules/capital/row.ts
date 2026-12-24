@@ -2,9 +2,10 @@
  * «Новый снимок» — строкой по всем счетам сразу, как строка таблицы (Р-39).
  *
  * Поля заполнены прошлыми значениями: человек меняет то, что изменилось.
- * **Пустое поле — «снимка нет», а не ноль.** У счёта с частями — поле на
- * каждую часть; отложенный платёж вписывается суммой к возврату, а хранится
- * со знаком минус (Р-35).
+ * **Стёртая сумма — вопрос: как было или ноль** (Р-78); без ответа не
+ * пишется ничего. Пустое поле, где суммы и не было, — снимка нет. У счёта
+ * с частями — поле на каждую часть; отложенный платёж вписывается суммой
+ * к возврату, а хранится со знаком минус (Р-35).
  *
  * Сохранить строку на дату, где у счёта уже есть снимок, — значит поправить
  * его: прежние записи этой даты уходят в надгробия, иначе две записи одной
@@ -26,7 +27,7 @@ export type PartDraft = {
   part: string
   /** Как вписано в поле, в единице показа валюты. */
   value: string
-  /** С чего начиналось поле — чтобы показать, что осталось прежним. */
+  /** С чего начиналось поле — показать, что осталось прежним, и вернуть стёртое. Пусто — снимка не было. */
   was: string
   /** Отложенный платёж: в поле — сумма к возврату, в записи — со знаком минус. */
   deferred: boolean
@@ -76,13 +77,41 @@ export function unchanged(row: RowDraft): boolean {
   return row.parts.some((each) => each.value.trim() !== '') && row.parts.every((each) => each.value.trim() === each.was.trim())
 }
 
+/** Сумма была, а поле пустое: как было или ноль — решает человек (Р-78). */
+export function erased(part: PartDraft): boolean {
+  return part.value.trim() === '' && part.was.trim() !== ''
+}
+
+/** Прошлая сумма для кнопки «Как было»: «6 000», «12 000 к возврату». */
+export function wasShown(part: PartDraft): string {
+  const [whole = '', frac] = part.was.trim().split(',')
+  const grouped = whole.replace(/\B(?=(\d{3})+$)/g, ' ')
+  return `${frac ? `${grouped},${frac}` : grouped}${part.deferred ? ' к возврату' : ''}`
+}
+
+export type RowProblem = {
+  accountId: string
+  /** Какая часть счёта; нет — счёт целиком. */
+  part?: string
+  reason: string
+}
+
 export type RowWrites = {
   /** Новые снимки. */
   put: Balance[]
   /** Прежние снимки той же даты у тех же счетов — в надгробия. */
   removed: Balance[]
   /** По какому счёту что не так; есть хоть одна — не пишется ничего. */
-  problems: { accountId: string; reason: string }[]
+  problems: RowProblem[]
+}
+
+/** Как назвать часть в отказе: по имени, а имя стёрто — по месту в строке. */
+function partName(row: RowDraft, index: number): string | undefined {
+  const part = row.parts[index]
+  const name = part?.part.trim()
+  if (name) return name
+  if (part?.deferred) return 'отложенный платёж'
+  return row.parts.length > 1 ? `часть ${index + 1}` : undefined
 }
 
 /** Что записать по строке: снимки заполненных счетов на одну дату. */
@@ -103,6 +132,16 @@ export function rowWrites(
   for (const row of rows) {
     const account = data.accounts.find((each) => each.id === row.accountId && !each.deleted)
     if (!account) continue
+
+    if (row.parts.some(erased)) {
+      row.parts.forEach((each, index) => {
+        if (!erased(each)) return
+        const part = partName(row, index)
+        problems.push({ accountId: account.id, ...(part ? { part } : {}), reason: 'пусто — как было или ноль?' })
+      })
+      continue
+    }
+
     const filled = row.parts.filter((each) => each.value.trim() !== '')
     if (filled.length === 0) continue
 

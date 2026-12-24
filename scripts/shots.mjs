@@ -90,6 +90,8 @@ const SCREENS = [
   { name: 'loanpay', path: '/debts', title: 'Долги', prepare: openLoanPay, crop: `document.querySelector('.line > .row input').closest('li.line')`, widths: [320, 390] },
   { name: 'capital', path: '/capital', title: 'Капитал' },
   { name: 'snapshot', path: '/capital', title: 'Капитал', prepare: openSnapshot, crop: `document.querySelector('.form')`, widths: [320, 390] },
+  // Стёртые суммы (Р-78): «Как было» и «Ноль» под каждым полем и отказ со счетами. Не записывается.
+  { name: 'snapshoterased', path: '/capital', title: 'Капитал', prepare: openErased, crop: `document.querySelector('.form')`, widths: [320, 390] },
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
@@ -413,6 +415,20 @@ async function openLoanPay() {
 async function openSnapshot() {
   await pressText('Новый снимок')
   await waitFor(`document.querySelector('.snapshot-row')`, 'форма снимка')
+}
+
+/** «Новый снимок», где стёрты все суммы, и «Записать снимок» без выбора. */
+async function openErased() {
+  await openSnapshot()
+  await run(`(() => {
+    for (const field of document.querySelectorAll('.snapshot-row input[inputmode="decimal"]')) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  })()`)
+  await settle()
+  await pressText('Записать снимок')
+  await waitFor(`[...document.querySelectorAll('.form .error')].some((el) => el.textContent.includes('как было или ноль?'))`, 'отказ')
 }
 
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */

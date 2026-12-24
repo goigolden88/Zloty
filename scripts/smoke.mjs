@@ -2614,6 +2614,55 @@ async function scenario(profile) {
   check('площадка по новому снимку: 110 $ × 90 = 9 900 ₽', /Площадка[\s\S]{0,80}9 900,00 ₽/.test(capital2), line(capital2, '9 900'))
   check('сравнение с прошлым снимком — числом', has(capital2, 'к 01.09.2026 — было 61 000,00 ₽'), line(capital2, 'к 01.09.2026'))
 
+  // Стёртая сумма (Р-78): вопрос под полем, без ответа не пишется, «Ноль»
+  // уменьшает капитал. Потом сумма возвращается — дальше она нужна.
+  const PLATFORM = `[...document.querySelectorAll('.snapshot-row')].find((row) => row.textContent.includes('Площадка'))`
+  const netNow = async () => {
+    const text = await run(`document.querySelector('.big')?.textContent ?? ''`)
+    return Number(String(text).replace(/[^\d,−-]/g, '').replace('−', '-').replace(',', '.'))
+  }
+  const typePlatform = async (value) => {
+    await act(`set(${PLATFORM}.querySelector('input[inputmode="decimal"]'), '${value}');`)
+    await sleep(300)
+  }
+  const netBefore = await netNow()
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  check('пустого поля, где суммы не было, форма не спрашивает', !has(await screen(), 'Как было —'), '')
+  await typePlatform('')
+  const erasedRow = String(await run(`${PLATFORM}?.textContent ?? ''`))
+  check('стёрли сумму — под полем «Как было — 110» и «Ноль»', has(erasedRow, 'Как было — 110') && has(erasedRow, 'Ноль'), erasedRow)
+  await act(`byText('button', 'Записать снимок').click();`)
+  await sleep(700)
+  const unanswered = await screen()
+  check(
+    'без выбора снимок не пишется, счёт назван',
+    has(unanswered, 'Площадка: пусто — как было или ноль?') && has(unanswered, 'Записать снимок') && (await netNow()) === netBefore,
+    line(unanswered, 'Площадка: '),
+  )
+  await act(`[...${PLATFORM}.querySelectorAll('button')].find((el) => el.textContent.startsWith('Как было')).click();`)
+  await sleep(300)
+  const returned = await run(`${PLATFORM}.querySelector('input[inputmode="decimal"]').value`)
+  const answered = await screen()
+  check(
+    '«Как было» возвращает сумму, вопроса и отказа больше нет',
+    returned === '110' && !has(answered, 'Как было —') && !has(answered, 'Площадка: пусто'),
+    String(returned),
+  )
+  await typePlatform('  ')
+  await act(`[...${PLATFORM}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Ноль').click();`)
+  await sleep(300)
+  await act(`byText('button', 'Записать снимок').click();`)
+  await sleep(900)
+  const netZero = await netNow()
+  check('«Ноль» записан: капитал меньше на 9 900 ₽', Math.round((netBefore - netZero) * 100) === 990000, `было ${netBefore}, стало ${netZero}`)
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  await typePlatform('110')
+  await act(`byText('button', 'Записать снимок').click();`)
+  await sleep(900)
+  check('сумма внесена обратно — капитал прежний', (await netNow()) === netBefore, `было ${netBefore}, стало ${await netNow()}`)
+
   // Заметка к дате — руками.
   await act(`set(document.querySelector('.block textarea'), 'прогон: заметка руками');`)
   await sleep(200)
@@ -2638,10 +2687,33 @@ async function scenario(profile) {
   await act(`byText('button', 'Отмена').click();`)
   await sleep(300)
 
+  // День начала месяца убран (Р-78): старая запись с числом читается, а
+  // сохранение ниже его уносит. Число кладётся в базу как у прежней версии.
+  const profileRecord = (change = '') =>
+    run(`(async () => {
+      const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+      const store = base.transaction('profile', 'readwrite').objectStore('profile');
+      const all = await new Promise((done) => { const ask = store.getAll(); ask.onsuccess = () => done(ask.result); });
+      const record = all.find((each) => !each.deleted);
+      ${change}
+      base.close();
+      return record;
+    })()`)
+  await profileRecord(`record.periodStartDay = 10; await new Promise((done) => { store.put(record).onsuccess = done; });`)
+  const oldProfile = await profileRecord()
+  await go('/')
+  await go('/books')
+
   // Вторая валюта капитала: курс в основании называется так, как внесён, —
   // «90 RUB за USD», а не перевёрнутым «0,011111 USD за RUB».
   await act(`if (!document.body.innerText.includes('Вторая валюта капитала')) startsWith('.fold__btn', 'Настройки учёта').click();`)
   await sleep(400)
+  const settingsBlock = await screen()
+  check(
+    'в «Настройках учёта» нет «С какого числа считается месяц», остальное на месте',
+    !has(settingsBlock, 'С какого числа') && has(settingsBlock, 'В какой валюте считать итоги') && has(settingsBlock, 'Сколько хочу откладывать'),
+    line(settingsBlock, 'С какого числа'),
+  )
   await act(`
     const second = [...document.querySelectorAll('label')].find((el) => el.textContent.includes('Вторая валюта капитала')).querySelector('select');
     set(second, 'USD');
@@ -2653,6 +2725,12 @@ async function scenario(profile) {
     [...block.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Сохранить').click();
   `)
   await sleep(700)
+  const newProfile = await profileRecord()
+  check(
+    'сохранение настроек уносит прежний день начала месяца, запись та же',
+    oldProfile?.periodStartDay === 10 && newProfile?.id === oldProfile.id && newProfile.showCurrency === 'USD' && !('periodStartDay' in newProfile),
+    JSON.stringify(newProfile),
+  )
   await go('/capital')
   await sleep(500)
   const capital4 = (await screen()).replace(/ /g, ' ')

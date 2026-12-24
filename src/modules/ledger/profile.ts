@@ -1,6 +1,7 @@
 /**
  * Настройки учёта — одна запись `profile` (Р-12, п. 9): базовая валюта,
- * вторая валюта показа, начало отчётного периода, цель нормы сбережений.
+ * вторая валюта показа, цель нормы сбережений. Месяц везде календарный;
+ * `periodStartDay` старых записей не читается и при сохранении уходит (Р-78).
  *
  * Почему не настройки устройства ядра: те не синхронизируются — в них лежит
  * токен. Базовая валюта — свойство данных, а не телефона: на втором
@@ -18,12 +19,6 @@ import { nowIso } from '../../shared/core/dates.ts'
 import { ulid } from '../../shared/core/id.ts'
 import type { Currency, CurrencyCode, Profile } from '../../app/model.ts'
 import { sortedCurrencies } from './ledger.ts'
-
-/** Календарный месяц: отчётный период начинается первым числом. */
-export const DEFAULT_PERIOD_START_DAY = 1
-
-/** Дальше 28-го начало периода не ставится: в феврале такого числа может не быть. */
-export const MAX_PERIOD_START_DAY = 28
 
 /**
  * Настройки учёта из хранилища.
@@ -97,7 +92,6 @@ export function baseCurrencyOf(
 export type ProfileDraft = {
   baseCurrency: CurrencyCode
   showCurrency?: CurrencyCode
-  periodStartDay?: number
   savingsGoal?: number
 }
 
@@ -112,13 +106,6 @@ export function profileProblem(
   if (draft.showCurrency && !known(draft.showCurrency)) return `валюты ${draft.showCurrency} нет в справочнике`
   if (draft.showCurrency && draft.showCurrency === draft.baseCurrency) {
     return 'вторая валюта совпадает с основной — тогда её просто нет'
-  }
-
-  const day = draft.periodStartDay
-  if (day !== undefined) {
-    if (!Number.isInteger(day) || day < 1 || day > MAX_PERIOD_START_DAY) {
-      return `день начала периода бывает от 1 до ${MAX_PERIOD_START_DAY}`
-    }
   }
 
   const goal = draft.savingsGoal
@@ -139,9 +126,6 @@ export function saveProfile(current: Profile | null, draft: ProfileDraft): Profi
     baseCurrency: draft.baseCurrency,
   }
   if (draft.showCurrency) profile.showCurrency = draft.showCurrency
-  if (draft.periodStartDay !== undefined && draft.periodStartDay !== DEFAULT_PERIOD_START_DAY) {
-    profile.periodStartDay = draft.periodStartDay
-  }
   if (draft.savingsGoal !== undefined) profile.savingsGoal = draft.savingsGoal
   return profile
 }
@@ -162,9 +146,4 @@ export function profileWrites(
   const saved = saveProfile(current, draft)
   const others = list.filter((each) => !each.deleted && each.id !== saved.id)
   return { saved, records: [saved, ...others.map((each) => ({ ...each, deleted: true }))] }
-}
-
-/** С какого числа считается месяц. Настройки нет — календарный. */
-export function periodStartDay(profile: Profile | null): number {
-  return profile?.periodStartDay ?? DEFAULT_PERIOD_START_DAY
 }
