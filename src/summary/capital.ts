@@ -29,7 +29,8 @@ export type FullCapital = Capital & {
 
 export type FullData = CapitalData & { debts: DebtsData; show?: CurrencyCode }
 
-function toBase(money: Money, day: string, data: FullData, missing: Missing[]): number {
+/** Сумма в базовой по курсу на день; курса нет — ноль, и нехватка записана в `missing`. */
+export function toBase(money: Money, day: string, data: CapitalData, missing: Missing[]): number {
   if (money.amount === 0 || money.currency === data.base) return money.amount
   const from = findCurrency(data.currencies, money.currency)
   const to = findCurrency(data.currencies, data.base)

@@ -1597,11 +1597,12 @@ async function scenario(profile) {
   await waitFor(`[...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Скопировать' && !el.disabled)`, 10_000)
   const aiScreen = await screen()
   check(
-    'значок «Спросить ИИ» ведёт на #/ai: два вопроса и чипы периода — Я-50 «FamilyCore»',
+    'значок «Спросить ИИ» ведёт на #/ai: три вопроса и чипы периода — Я-50 «FamilyCore»',
     aiOpened &&
       has(aiScreen, 'Спросить ИИ') &&
       has(aiScreen, 'Что улучшить') &&
       has(aiScreen, 'Куда уходят деньги') &&
+      has(aiScreen, 'Почему изменился капитал') &&
       has(aiScreen, 'Свой вопрос') &&
       has(aiScreen, '7 дней') &&
       has(aiScreen, 'Квартал'),
@@ -3977,6 +3978,31 @@ async function demoScenario() {
       !has(capital, 'нет курса') &&
       !has(capital, 'без снимка'),
     line(capital, 'Северный банк'),
+  )
+
+  // «Почему изменился капитал» (Р-80): третий вопрос, в тексте — динамика и раскладка.
+  await go('/ai')
+  await waitFor(`[...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Скопировать' && !el.disabled)`, 10_000)
+  await run(`(() => {
+    window.__copied = null;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => { window.__copied = text; return Promise.resolve(); } } });
+  })()`)
+  await act(`[...document.querySelectorAll('[aria-label="Вопрос"] button')][2].click();`)
+  await sleep(300)
+  await act(`byText('button', 'Скопировать').click();`)
+  await sleep(600)
+  const why = String(await run('window.__copied')).replace(/[  ]/g, ' ')
+  check(
+    'демо: «Спросить ИИ» → третий вопрос — в тексте «Динамика по месяцам» и «Капитал» с раскладкой (Р-80)',
+    why.startsWith('Объясни, почему изменился мой капитал') &&
+      why.indexOf('## Учёт') < why.indexOf('## Динамика по месяцам') &&
+      why.indexOf('## Динамика по месяцам') < why.indexOf('## Капитал') &&
+      /\| ещё идёт, по \d\d\.\d\d;/.test(why) &&
+      /- Курс и цена валют, USD: [+−]/.test(why) &&
+      /- Свои деньги: /.test(why) &&
+      /- Не объяснено записями: −350,00 ₽/.test(why) &&
+      /«Наличные», .+: разница 350,00 ₽/.test(why),
+    line(why, 'изменение '),
   )
 
   await go('/debts')

@@ -95,6 +95,58 @@ export function checkAccount(data: CheckData, account: Account, date: string, ac
   return { account, date, previous, actual, answer: answerOf(data.entries, account, previous, date, actual) }
 }
 
+/** Записанное по счёту за срок, в его валюте: операции целиком, без долей. */
+export type AccountFlow = {
+  /** Записи срока: операции, переводы и итоги периодов, целиком попавшие в него. */
+  entries: Entry[]
+  income: number
+  expense: number
+  /** Переводы между своими счетами: сюда и отсюда. */
+  arrived: number
+  sent: number
+  /** Итоги за период, заходящие за край срока: в суммы не вошли. */
+  crossing: Entry[]
+  /** Переводы сюда без «сколько пришло»: в `arrived` не вошли. */
+  unknown: Entry[]
+}
+
+/**
+ * Записи счёта после дня `after` и по день `through` включительно: снимок —
+ * конец своего дня. Одна функция у сверки и у раскладки капитала
+ * (`capital-change.ts`), чтобы они не разошлись.
+ */
+export function flowBetween(entries: readonly Entry[], account: Account, after: string, through: string): AccountFlow {
+  const flow: AccountFlow = { entries: [], income: 0, expense: 0, arrived: 0, sent: 0, crossing: [], unknown: [] }
+
+  for (const each of entries) {
+    if (each.deleted) continue
+    const own = each.accountId === account.id
+    if (!own && !(each.kind === 'transfer' && each.toAccountId === account.id)) continue
+
+    if (each.period) {
+      if (each.period.to <= after || each.period.from > through) continue
+      if (each.period.from <= after || each.period.to > through) {
+        flow.crossing.push(each)
+        continue
+      }
+    } else if (!each.date || each.date <= after || each.date > through) {
+      continue
+    }
+
+    flow.entries.push(each)
+    if (own) {
+      if (each.kind === 'income') flow.income += each.money.amount
+      else if (each.kind === 'expense') flow.expense += each.money.amount
+      else flow.sent += each.money.amount
+      continue
+    }
+    const arrived = arrivedAmount(each, account.currency)
+    if (arrived === null) flow.unknown.push(each)
+    else flow.arrived += arrived
+  }
+  return flow
+}
+
 function answerOf(
   entries: readonly Entry[],
   account: Account,
@@ -106,44 +158,19 @@ function answerOf(
     return { kind: 'statement', through: account.loadedThrough }
   }
 
-  const own = entries.filter(
-    (each) =>
-      !each.deleted && (each.accountId === account.id || (each.kind === 'transfer' && each.toAccountId === account.id)),
-  )
+  const flow = flowBetween(entries, account, previous.date, date)
+  if (flow.crossing.length > 0) return { kind: 'period' }
+  if (flow.unknown.length > 0) return { kind: 'unknown', entries: flow.unknown }
 
-  const inside: Entry[] = []
-  for (const each of own) {
-    if (each.period) {
-      if (each.period.to <= previous.date || each.period.from > date) continue
-      if (each.period.from <= previous.date || each.period.to > date) return { kind: 'period' }
-      inside.push(each)
-    } else if (each.date && each.date > previous.date && each.date <= date) {
-      inside.push(each)
-    }
-  }
-
-  let came = 0
-  let left = 0
-  const unknown: Entry[] = []
-  for (const each of inside) {
-    if (each.accountId === account.id) {
-      if (each.kind === 'income') came += each.money.amount
-      else left += each.money.amount
-      continue
-    }
-    const arrived = arrivedAmount(each, account.currency)
-    if (arrived === null) unknown.push(each)
-    else came += arrived
-  }
-  if (unknown.length > 0) return { kind: 'unknown', entries: unknown }
-
+  const came = flow.income + flow.arrived
+  const left = flow.expense + flow.sent
   const expected = previous.amount + came - left
   return {
     kind: 'counted',
     came,
     left,
     expected,
-    count: inside.length,
+    count: flow.entries.length,
     difference: actual === null ? null : actual - expected,
   }
 }
