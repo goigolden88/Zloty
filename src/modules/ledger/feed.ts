@@ -70,6 +70,7 @@ function detailOf(entry: Entry, data: FeedData): string {
 
   if (entry.toAccountId) parts.push(`→ ${accountName(data, entry.toAccountId)}`)
   else if (entry.kind === 'transfer') parts.push('второй счёт не указан')
+  if (entry.toMoney) parts.push(`пришло ${formatMoney(entry.toMoney, findCurrency(data.currencies, entry.toMoney.currency))}`)
 
   const special = specialNote(entry, data.specials)
   if (special) parts.push(special)

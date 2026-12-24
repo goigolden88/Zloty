@@ -602,6 +602,63 @@ describe('сверка выписки (Р-16)', () => {
   })
 })
 
+describe('перевод между валютами: «сколько пришло» (Р-79)', () => {
+  const USD: Currency = { ...RUB, id: 'cur-usd', code: 'USD', name: 'Доллар' }
+  const DOLLARS: Account = { ...BANK, id: 'acc-usd', name: 'Доллары', currency: 'USD', order: 2 }
+  const data = (entries: Entry[] = []) => base({ currencies: [RUB, USD], accounts: [BANK, CASH, DOLLARS], entries })
+  const line = { kind: 'transfer', account: 'Синий банк', toAccount: 'Доллары', amount: 9000, date: '2026-09-14', bankText: 'Обмен' }
+  const statement = { account: 'Доллары', from: '2026-09-01', to: '2026-09-30', opening: 0, closing: 100 }
+  const load = (record: object, all = data()) => importEntries([record], all, context())
+  const verify = (entries: Entry[], stated: object = statement, all = data()) =>
+    applyChecks(importChecks([stated], all).checks, entries, all)
+
+  it('файл приносит его в валюте второго счёта', () => {
+    const plan = load({ ...line, toAmount: 100 })
+    expect(plan.writes.entries?.[0]).toMatchObject({
+      money: { amount: 900000, currency: 'RUB' },
+      toMoney: { amount: 10000, currency: 'USD' },
+    })
+    expect(plan.issues).toEqual([])
+  })
+
+  it('валюты одинаковые — названное не берётся; лишние знаки названы, кривое — отказ', () => {
+    expect(load({ ...line, toAccount: 'Наличные', toAmount: 9000 }).writes.entries?.[0]).not.toHaveProperty('toMoney')
+    expect(load({ ...line, toAmount: '100.005' }).notes?.[0]?.text).toContain('сумма округлена')
+    const bad = load({ ...line, toAmount: 'сто' })
+    expect(bad.writes.entries ?? []).toHaveLength(0)
+    expect(bad.issues[0]?.reason).toContain('toAmount')
+  })
+
+  it('9 000 ₽ → 100 $: с полем выписка второго счёта сходится', () => {
+    const made = load({ ...line, toAmount: 100 }).writes.entries ?? []
+    const result = verify(made)
+    expect(result.issues).toEqual([])
+    expect(result.kept).toHaveLength(1)
+    expect(result.loaded).toEqual([{ accountId: DOLLARS.id, through: '2026-09-30' }])
+  })
+
+  it('без поля — отказ, и сказано про перевод, а не про пропущенные строки', () => {
+    const made = load(line).writes.entries ?? []
+    const result = verify(made)
+    expect(result.kept).toHaveLength(0)
+    const reason = result.issues.find((each) => each.title === 'Доллары')?.reason ?? ''
+    expect(reason).toContain('у 1 перевода из другой валюты не указано, сколько пришло')
+    expect(reason).toContain('не хватает 100,00')
+    expect(reason).not.toContain('skippedIn')
+    expect(reason).not.toContain('не все строки')
+  })
+
+  it('остальное сошлось без него — всё равно отказ: допуск не слабее прежнего', () => {
+    const result = verify(load(line).writes.entries ?? [], { ...statement, closing: 0 })
+    expect(result.loaded).toEqual([])
+    expect(result.issues[0]?.reason).toContain('сколько пришло')
+  })
+
+  it('промпт просит это поле', () => {
+    expect(entriesImportSpec.fields.some((each) => each.startsWith('"toAmount"'))).toBe(true)
+  })
+})
+
 describe('промпт сам говорит, как разбирать несколько выписок (Р-16)', () => {
   it('велит разбирать по одной и класть в один файл', () => {
     const notes = ledgerPromptNotes(base(), new Map())

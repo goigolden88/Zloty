@@ -6,6 +6,7 @@ import {
   draftRow,
   erased,
   MAIN_PART,
+  rowTotal,
   rowWrites,
   unchanged,
   wasShown,
@@ -58,6 +59,26 @@ function row(id: string, rows: RowDraft[]): RowDraft {
   if (!found) throw new Error(`нет строки ${id}`)
   return found
 }
+
+describe('сколько вписано на счёт (Р-79)', () => {
+  const RUB = currencies[0]
+  const BTC = currencies[2]
+  if (!RUB || !BTC) throw new Error('нет валют')
+  const part = (value: string, over: Partial<RowDraft['parts'][number]> = {}) => ({ part: '', value, was: '', deferred: false, ...over })
+
+  it('сумма частей, отложенный платёж — с минусом, пустая новая часть не мешает', () => {
+    const parts = [part('100', { part: 'карта' }), part('20,5', { part: 'вклад' }), part('30', { part: 'кредитка', deferred: true }), part('')]
+    expect(rowTotal({ accountId: 'bank', parts }, RUB)).toBe(9050)
+    expect(rowTotal({ accountId: 'wallet', parts: [part('12,5')] }, BTC)).toBe(1250000)
+  })
+
+  it('пусто, стёрто без ответа или не сумма — неизвестно, а не ноль', () => {
+    for (const parts of [[part('')], [part('', { was: '100' })], [part('5'), part('', { was: '1' })], [part('сто')]]) {
+      expect(rowTotal({ accountId: 'bank', parts }, RUB)).toBeNull()
+    }
+    expect(rowTotal({ accountId: 'bank', parts: [part('0', { was: '100' })] }, RUB)).toBe(0)
+  })
+})
 
 describe('черновик строки (Р-39)', () => {
   const rows = draftRow(accounts, balances, currencies, '2026-09-23')

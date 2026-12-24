@@ -92,6 +92,10 @@ const SCREENS = [
   { name: 'snapshot', path: '/capital', title: 'Капитал', prepare: openSnapshot, crop: `document.querySelector('.form')`, widths: [320, 390] },
   // Стёртые суммы (Р-78): «Как было» и «Ноль» под каждым полем и отказ со счетами. Не записывается.
   { name: 'snapshoterased', path: '/capital', title: 'Капитал', prepare: openErased, crop: `document.querySelector('.form')`, widths: [320, 390] },
+  // «Сверка с записями» (Р-79): у наличных разница и «Записать расходом», банк сходится, у брокерского записей нет.
+  { name: 'checks', path: '/capital', title: 'Капитал', prepare: () => openFold('Сверка с записями'), crop: foldOf('Сверка с записями'), widths: [320, 390] },
+  // Перевод между валютами: «Сколько пришло» (Р-79). Не записывается.
+  { name: 'toamount', path: '/entries', title: 'Операции', prepare: openToAmount, crop: `document.querySelector('.form')`, widths: [320, 390] },
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
@@ -415,6 +419,16 @@ async function openLoanPay() {
 async function openSnapshot() {
   await pressText('Новый снимок')
   await waitFor(`document.querySelector('.snapshot-row')`, 'форма снимка')
+}
+
+/** Форма перевода с рублёвого счёта на долларовый: поле «Сколько пришло». */
+async function openToAmount() {
+  await pressText('Внести')
+  await settle()
+  await pick('Что вносим', 'Перевод')
+  await pick('Откуда', 'Северный банк')
+  await pick('Куда', 'Брокерский счёт')
+  await waitFor(`[...document.querySelectorAll('.form label.field')].some((el) => el.textContent.trim().startsWith('Сколько пришло'))`, '«Сколько пришло»')
 }
 
 /** «Новый снимок», где стёрты все суммы, и «Записать снимок» без выбора. */

@@ -41,6 +41,7 @@ import {
 } from '../../shared/core/importing.ts'
 import type { Account, Category, Currency, Entry, Rate, Recurring, StoreRecord } from '../../app/model.ts'
 import { findCurrency, formatMoney, parseAmount, suggestDecimals } from '../money/money.ts'
+import { arrivalCurrency, arrivedAmount } from './entries.ts'
 import { createAccount, createCategory, createCurrency, findByName, sortedCurrencies } from './ledger.ts'
 
 type Plan = ImportPlan<StoreRecord>
@@ -70,6 +71,8 @@ const FORMS = {
   category: ['категория', 'категории', 'категорий'] as [string, string, string],
   entry: ENTRY_FORMS,
   rate: ['курс', 'курса', 'курсов'] as [string, string, string],
+  /** «у 1 перевода», «у 2 переводов» — родительный. */
+  transfer: ['перевода', 'переводов', 'переводов'] as [string, string, string],
 }
 
 // ─── Валюты ────────────────────────────────────────────────────────────────
@@ -392,6 +395,9 @@ export const entriesImportSpec: ImportSpec = {
       'запись без категории не загрузится вовсе',
     '"toAccount" — у "transfer" счёт, КУДА пришли деньги, если он мой и понятен из описания. ' +
       'Вместе с "account" (откуда) он и задаёт направление',
+    '"toAmount" — у "transfer" между счетами в разных валютах: сколько пришло на "toAccount", в его валюте. ' +
+      '"amount" тогда — сколько ушло, в валюте "account". Без этого поля выписка второго счёта не сверится. ' +
+      'Валюты одинаковые — не пиши; пришедшее неизвестно — не пиши и не считай по курсу',
     '"special" — true, если трата особая: техника, поездка, лечение. Не уверен — не пиши',
     '"for" — ГГГГ-ММ, если платёж за другой месяц: «интернет за август»',
     '"bankText" — строка выписки как есть. Пиши её всегда: по ней потом видно, что это было',
@@ -480,7 +486,6 @@ export function importEntries(raw: unknown, data: LedgerImportData, ctx: ImportC
       issue(title, `сумма «${shown(record.amount)}» — не положительное число`)
       continue
     }
-    if (parsed.rounded) rounded += 1
 
     const when = whenOf(record)
     if ('problem' in when) {
@@ -520,6 +525,7 @@ export function importEntries(raw: unknown, data: LedgerImportData, ctx: ImportC
       }
     }
 
+    let toRounded = false
     if (kind === 'transfer') {
       const toName = textOf(record.toAccount)
       const to = toName ? findByName(data.accounts, toName) : null
@@ -528,7 +534,26 @@ export function importEntries(raw: unknown, data: LedgerImportData, ctx: ImportC
         issue(title, 'перевод внутри одного счёта не записывается: остатка он не меняет')
         continue
       }
+
+      // «Сколько пришло» (Р-79) — только между разными валютами: у одинаковых
+      // пришло столько же, и названное файлом не берётся.
+      const code = arrivalCurrency(data.accounts, account.id, to?.id)
+      if (code && !absent(record.toAmount)) {
+        const arrival = findCurrency(data.currencies, code)
+        if (!arrival) {
+          issue(title, `валюты ${code} нет в справочнике`)
+          continue
+        }
+        const came = parseAmount(String(record.toAmount), arrival.decimals)
+        if (!came || came.amount === 0) {
+          issue(title, `сколько пришло («toAmount») «${shown(record.toAmount)}» — не положительное число`)
+          continue
+        }
+        entry.toMoney = { amount: came.amount, currency: code }
+        toRounded = came.rounded
+      }
     }
+    if (parsed.rounded || toRounded) rounded += 1
 
     if (record.special === true && kind === 'expense') entry.special = true
 
@@ -1005,10 +1030,16 @@ function signedAmount(value: unknown, decimals: number): number | null {
   return negative ? -parsed.amount : parsed.amount
 }
 
-/** Приход и расход по счёту за период — по всем записям, где счёт участвует. */
-function turnoverOn(entries: readonly Entry[], check: Check): { income: number; expense: number } {
+/**
+ * Приход и расход по счёту за период — по всем записям, где счёт участвует.
+ *
+ * Перевод сюда из другой валюты — тем, сколько пришло (Р-79). Не указано —
+ * в приход не идёт, а считается в `unknown`: сверка его назовёт.
+ */
+function turnoverOn(entries: readonly Entry[], check: Check): { income: number; expense: number; unknown: number } {
   let income = 0
   let expense = 0
+  let unknown = 0
 
   for (const entry of entries) {
     if (entry.deleted || !entry.date) continue
@@ -1018,11 +1049,13 @@ function turnoverOn(entries: readonly Entry[], check: Check): { income: number; 
       if (entry.kind === 'income') income += entry.money.amount
       else expense += entry.money.amount
     } else if (entry.kind === 'transfer' && entry.toAccountId === check.accountId) {
-      income += entry.money.amount
+      const came = arrivedAmount(entry, check.currency)
+      if (came === null) unknown += 1
+      else income += came
     }
   }
 
-  return { income, expense }
+  return { income, expense, unknown }
 }
 
 /**
@@ -1120,7 +1153,15 @@ export function applyChecks(
       }
     }
 
-    if (wrong.length > 0 && check.skippedIn === 0 && check.skippedOut === 0) {
+    // Приход с неизвестной суммой — отказ, даже если остальное сошлось: числа
+    // выписки её уже содержат, и совпасть без неё они могли только случайно.
+    const unknown = counted.unknown
+    if (unknown > 0) {
+      wrong.unshift(
+        `у ${unknown} ${plural(unknown, FORMS.transfer)} из другой валюты не указано, сколько пришло, — в приход ` +
+          `${unknown === 1 ? 'он не посчитан' : 'они не посчитаны'}`,
+      )
+    } else if (wrong.length > 0 && check.skippedIn === 0 && check.skippedOut === 0) {
       wrong.push(
         'беседа не объявила ничего в "skippedIn" и "skippedOut" — а туда идут и движения между ' +
           'своими договорами внутри банка, и операции, чья дата вне периода выписки. ' +
@@ -1140,7 +1181,10 @@ export function applyChecks(
       title: check.accountName,
       reason:
         `сверка за ${formatDate(check.from)} — ${formatDate(check.to)} не сошлась: ${wrong.join('; ')}. ` +
-        'Ни одна операция этого счёта не загружена: скорее всего, беседа перенесла не все строки выписки',
+        'Ни одна операция этого счёта не загружена: ' +
+        (unknown > 0
+          ? 'назовите пришедшее в файле ("toAmount"), а у перевода, который уже в «Операциях», — в его поле «Сколько пришло»'
+          : 'скорее всего, беседа перенесла не все строки выписки'),
     })
   }
 

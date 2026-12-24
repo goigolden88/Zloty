@@ -91,6 +91,15 @@ export function latestOf(balances: readonly Balance[], accountId: string, day: s
   return balances.filter((each) => !each.deleted && each.accountId === accountId && each.date === date)
 }
 
+/**
+ * Записи одной даты, которые идут в счёт. Записаны и снимок без части,
+ * и части — Р-12 так не велит — берутся части, иначе счёт удвоился бы.
+ */
+export function usedOf(found: readonly Balance[]): readonly Balance[] {
+  const named = found.filter((each) => each.part !== undefined)
+  return named.length > 0 ? named : found
+}
+
 /** Капитал на дату — без долгов. */
 export function capitalOn(data: CapitalData, day: string): Capital {
   const missing = new Map<string, Missing>()
@@ -126,9 +135,8 @@ export function capitalOn(data: CapitalData, day: string): Capital {
       continue
     }
 
-    const named = found.filter((each) => each.part !== undefined)
-    const mixed = named.length > 0 && named.length < found.length
-    const used = named.length > 0 ? named : found
+    const used = usedOf(found)
+    const mixed = used.length < found.length
 
     let held = 0
     let deferred = 0

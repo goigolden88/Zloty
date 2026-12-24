@@ -89,6 +89,22 @@ export function wasShown(part: PartDraft): string {
   return `${frac ? `${grouped},${frac}` : grouped}${part.deferred ? ' к возврату' : ''}`
 }
 
+/**
+ * Сколько на счёте по вписанному: сумма частей, отложенный платёж —
+ * с минусом. Не вписано ничего, стёрто без ответа или не сумма — null.
+ */
+export function rowTotal(row: RowDraft, currency: Currency): number | null {
+  const filled = row.parts.filter((each) => each.value.trim() !== '')
+  if (filled.length === 0 || row.parts.some(erased)) return null
+  let total = 0
+  for (const each of filled) {
+    const parsed = parseShown(each.value, currency)
+    if (!parsed) return null
+    total += each.deferred ? -parsed.amount : parsed.amount
+  }
+  return total
+}
+
 export type RowProblem = {
   accountId: string
   /** Какая часть счёта; нет — счёт целиком. */

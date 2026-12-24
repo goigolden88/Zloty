@@ -12,6 +12,9 @@
  *   повтора (Р-12, п. 4).
  * — **Своё человека** — `categoryId`, `note`, `special`, `recurringId`,
  *   `for`, `refs`: чего на оставшейся нет, берётся со второй.
+ * — **«Сколько пришло»** (`toMoney`, Р-79) — так же, если второй счёт тот же
+ *   или на оставшейся не указан: тогда он переходит вместе с суммой, без
+ *   счёта она ничего не значит. Выписка отправителя пришедшего не знает.
  * — **Вторая** — надгробие с полями как были и `movedTo` на оставшуюся:
  *   `ext` на ней остаётся, и повтор той же выписки её не вернёт — импорт
  *   берёт ключи из базы вместе с надгробиями.
@@ -151,6 +154,15 @@ export function mergeEntries(
   if (second.refs?.length && !kept.refs?.length) {
     keep.refs = [...second.refs]
     carried.push('связь')
+  }
+
+  if (second.toMoney && !kept.toMoney && (!kept.toAccountId || kept.toAccountId === second.toAccountId)) {
+    keep.toMoney = second.toMoney
+    if (!kept.toAccountId && second.toAccountId) {
+      keep.toAccountId = second.toAccountId
+      carried.push('второй счёт')
+    }
+    carried.push('«сколько пришло»')
   }
 
   const moved = (keptPressed ? onOther : onPressed).map((each) => ({ ...each, entryId: kept.id, updatedAt: now }))
