@@ -525,6 +525,12 @@ function CheckRow({ name, children }: { name: string; children: ReactNode }) {
   )
 }
 
+/** «перевод 25.09.2026, 2 500,00 ₽» — датой и ушедшей суммой. */
+function transferText(entry: Entry, currencies: readonly Currency[]): string {
+  const sent = formatMoney(entry.money, findCurrency(currencies, entry.money.currency))
+  return `перевод ${formatDate(entry.date ?? entry.period?.to ?? '')}, ${sent}`
+}
+
 /** Переводы, у которых не хватает «сколько пришло», — ссылками на их форму в «Операциях». */
 function UnknownArrivals({ entries, ledger }: { entries: readonly Entry[]; ledger: LedgerData }) {
   return (
@@ -533,10 +539,7 @@ function UnknownArrivals({ entries, ledger }: { entries: readonly Entry[]; ledge
       {entries.map((each, index) => (
         <Fragment key={each.id}>
           {index > 0 && ', '}
-          <Link to={`/entries?edit=${each.id}`}>
-            перевод {formatDate(each.date ?? each.period?.to ?? '')},{' '}
-            {formatMoney(each.money, findCurrency(ledger.currencies, each.money.currency))}
-          </Link>
+          <Link to={`/entries?edit=${each.id}`}>{transferText(each, ledger.currencies)}</Link>
         </Fragment>
       ))}
     </p>
@@ -992,7 +995,8 @@ function SnapshotForm({
       <p className="muted">
         Сколько лежит на каждом счёте на дату. Поля заполнены прошлыми значениями — поменяйте то, что изменилось.
         Стёрли сумму — приложение спросит: как было или ноль. Снимок на дату, где он уже есть, заменит прежний.
-        Под суммой — сходится ли она с записанными операциями; не сходится — снимок всё равно запишется.
+        Под суммой — сколько должно быть по записям, а впишете новую — сходится ли она с ними; не сходится — снимок
+        всё равно запишется.
       </p>
       <label className="field">
         Дата
@@ -1001,7 +1005,7 @@ function SnapshotForm({
 
       {rows.length === 0 && (
         <p className="error">
-          Счетов для снимка нет — заведите их в <Link to="/books">«Счета и категории»</Link>.
+          Счетов для снимка нет — заведите их в «Счетах и категориях»: знак ≡ вверху экрана.
         </p>
       )}
 
@@ -1010,8 +1014,8 @@ function SnapshotForm({
         const currency = account ? findCurrency(currencies, account.currency) : null
         const unit = currency?.unit?.name ?? account?.currency ?? ''
         const same = unchanged(row)
-        // Сверка с записями — от даты формы и вписанного (Р-79); записать
-        // снимок с разницей можно всегда.
+        // Сверка с записями — от даты формы и вписанного (Р-79), прежняя сумма —
+        // ещё не вписанное (Р-88); записать снимок с разницей можно всегда.
         const check =
           account && currency ? checkAccount({ accounts, entries, balances }, account, date, rowTotal(row, currency)) : null
         return (
@@ -1062,14 +1066,10 @@ function SnapshotForm({
             ))}
             {check && account && (
               <p className="basis">
-                {formText(check, (amount) => money(amount, account, currencies))}
+                {formText(check, (amount) => money(amount, account, currencies), same)}
+                {/* Текстом, а не ссылкой: переход закрыл бы форму вместе с вписанным (Р-88). */}
                 {check.answer.kind === 'unknown' &&
-                  check.answer.entries.map((each) => (
-                    <Fragment key={each.id}>
-                      {' · '}
-                      <Link to={`/entries?edit=${each.id}`}>перевод {formatDate(each.date ?? each.period?.to ?? '')}</Link>
-                    </Fragment>
-                  ))}
+                  ` · ${check.answer.entries.map((each) => transferText(each, currencies)).join(', ')} — впишите после снимка: ссылка — в «Сверке с записями»`}
               </p>
             )}
             {!row.parts.some((each) => each.deferred) && (

@@ -243,13 +243,20 @@ export function answerText({ account, date, answer }: AccountCheck, money: (amou
 
 const expectedText = (expected: number, money: (amount: number) => string) => `по записям должно быть ${money(expected)}`
 
-/** Строка под суммой счёта в «Новом снимке»: сколько должно быть и что с вписанным. */
-export function formText(check: AccountCheck, money: (amount: number) => string): string {
+/**
+ * Строка под суммой счёта в «Новом снимке»: сколько должно быть и что с вписанным.
+ *
+ * `untouched` — в полях счёта прошлые суммы: он ещё не пересчитан, и разница
+ * с записями — не пропажа, о ней ни слова (Р-88).
+ */
+export function formText(check: AccountCheck, money: (amount: number) => string, untouched: boolean): string {
   const { answer } = check
   const text = answerText(check, money)
   // Без единой записи «должно быть» звучало бы упрёком: сравнивать не с чем.
-  if (answer.kind !== 'counted' || answer.difference === null ||(answer.count === 0 && answer.difference !== 0)) return text
-  return `${expectedText(answer.expected, money)} · ${text}`
+  if (answer.kind !== 'counted' || answer.difference === null || (answer.count === 0 && answer.difference !== 0)) return text
+  const expected = expectedText(answer.expected, money)
+  if (untouched && answer.difference !== 0) return expected
+  return `${expected} · ${text}`
 }
 
 /** Можно ли записать разницу операцией: она есть, и выписка её не принесёт. */
