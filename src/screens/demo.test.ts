@@ -6,6 +6,7 @@ import { addMonths, monthOf } from '../shared/core/dates.ts'
 import { capitalOn } from '../modules/capital/capital.ts'
 import { loanState } from '../modules/debts/loans.ts'
 import { spendProblem } from '../modules/debts/split.ts'
+import { findPriceChanges, findSubscriptions } from '../modules/ledger/found.ts'
 import { monthReport } from '../modules/ledger/month.ts'
 import { receiptMismatch } from '../modules/receipts/import.ts'
 import { checksHeadline, lastChecks, mismatched } from '../summary/account-check.ts'
@@ -13,7 +14,7 @@ import { linkNote } from '../summary/links.ts'
 import { monthData } from '../summary/month-data.ts'
 import { splitOf } from '../summary/receipt-split.ts'
 import { ownShares } from '../summary/shares.ts'
-import { sortOut } from '../summary/sort-out.ts'
+import { entriesWithReceipt, sortOut } from '../summary/sort-out.ts'
 import { demo } from './demo.ts'
 
 /**
@@ -195,6 +196,16 @@ describe('демо «Злотых»', () => {
         ['АПТЕКА ПОДОРОЖНИК', 2, 'Здоровье'],
       ])
       expect([loose.length, transfers.length, count]).toEqual([0, 0, 5])
+    }
+  })
+
+  it('«Нашёл сам»: одна подписка и одно подорожание, в какой бы день ни вошли (Р-82)', () => {
+    for (const day of [DAY, '2026-09-25', '2026-12-01', '2026-12-10', '2027-03-31']) {
+      const data = demo(day)
+      const found = findSubscriptions({ ...data, withReceipt: entriesWithReceipt(data.receipts) }, day)
+      expect(found.map((each) => [each.name, each.money.amount, each.twin]), day).toEqual([['ЗВУКОТЕКА', 29900, null]])
+      const prices = findPriceChanges(data, day)
+      expect(prices.map((each) => [each.recurring.name, each.was.amount, each.now.amount]), day).toEqual([['Связь', 65000, 72000]])
     }
   })
 

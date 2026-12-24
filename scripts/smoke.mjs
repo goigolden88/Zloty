@@ -4031,6 +4031,8 @@ async function demoScenario() {
   check('демо: чек кафе разделён — «Моя доля … комната «Боря, Вера»» (Р-68)', /Моя доля .+ из .+ · комната «Боря, Вера»/.test(cafe) && !has(cafe, 'доли изменены'), line(cafe, 'Моя доля'))
   check('демо: операция этого чека — своей долей, «по чеку» (Р-69)', /своя доля .+ · Кафе «Одуванчик», комната «Боря, Вера» · по чеку/.test(cafe), line(cafe, 'по чеку'))
 
+  await foundInDemo()
+
   await go('/settings')
   await sleep(500)
   const settings = await screen()
@@ -4096,6 +4098,52 @@ async function demoScenario() {
     `${asked}; базы: ${bases}`,
   )
   await send('Network.disable')
+}
+
+/**
+ * «Нашёл сам» (Р-82) на демо: «Связь» подорожала — «Обновить сумму»;
+ * «Звукотека» похожа на подписку — «Завести» двумя тапами подряд, и в
+ * справочнике она одна, а в «Регулярных» уже внесена. Сказать больше нечего —
+ * блока нет.
+ */
+async function foundInDemo() {
+  const flat = (text) => String(text).replace(/\s+/g, ' ')
+  const fold = (title) => `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim().startsWith('${title}'))?.closest('section')`
+  const block = fold('Нашёл сам')
+  const text = async (expression) => flat(await run(`${expression}?.innerText ?? ''`))
+
+  await go('/entries')
+  await sleep(500)
+  const first = await text(block)
+  check(
+    'демо: «Нашёл сам» — подписка и подорожание, с числами (Р-82)',
+    /ЗВУКОТЕКА — 299,00 ₽ каждый месяц, [34] раза с [а-я]+/.test(first) &&
+      has(first, 'Связь: было 650,00 ₽, стало 720,00 ₽ — на 840,00 ₽ в год больше'),
+    first,
+  )
+  await act(`byText('button', 'Обновить сумму').click();`)
+  await sleep(700)
+  const second = await text(block)
+  check(
+    '«Обновить сумму» — строки о цене нет, «Регулярные» ждут новую',
+    !has(second, 'Связь') && has(second, 'ЗВУКОТЕКА') && has(await text(fold('Регулярные')), 'Связь · ждём 720,00 ₽'),
+    second,
+  )
+  // Два тапа подряд — раньше перерисовки: шаблон один (Р-60).
+  await act(`const button = byText('button', 'Завести'); button.click(); button.click();`)
+  await sleep(900)
+  check('«Завести» — строка пропала, и блока больше нет', !(await run(`Boolean(${block})`)))
+  // Месяц назад подписка точно списалась: день прогона на это не влияет.
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(500)
+  const known = await text(fold('Регулярные'))
+  check('прошлый месяц: подписка в «Регулярных» уже внесена', /ЗВУКОТЕКА · ждём 299,00 ₽ внесено 299,00 ₽/.test(known), known)
+
+  await go('/books')
+  await act(`unfoldAll(document);`)
+  await sleep(500)
+  const books = flat(await screen())
+  check('и одна в справочнике регулярных', books.split('ЗВУКОТЕКА').length === 2, line(books, 'ЗВУКОТЕКА').slice(0, 60))
 }
 
 /**

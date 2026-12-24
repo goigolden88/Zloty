@@ -6,7 +6,8 @@
  * поездка особым периодом; в долгах — разовый долг с частичным возвратом
  * и комната с событием, тратами и переводом; чеки магазинов на операции
  * «Продуктов» двух прошлых месяцев (Р-63) и чек кафе, разделённый на троих
- * (Р-68); два получателя в «Прочем» — для «Разобрать» (Р-81). Даты —
+ * (Р-68); два получателя в «Прочем» — для «Разобрать» (Р-81); подписка
+ * без регулярной и подорожавшая «Связь» — для «Нашёл сам» (Р-82). Даты —
  * от `day`, так демо всегда живое.
  *
  * Ядро кладёт эти записи в свою базу `zloty-demo` при её создании;
@@ -110,6 +111,13 @@ const BY_PAYEE: readonly { at: number; dom: number; category: string; rubles: nu
   { at: 2, dom: 21, category: OTHER_CATEGORY, rubles: 1500, bankText: 'ИП МАСТЕРОВ 1500.00 RUB' },
 ]
 
+/**
+ * Для «Нашёл сам» (Р-82): подписка, которую ещё не завели регулярной, — каждый
+ * месяц одного числа, — и «Связь», подорожавшая в последнем платеже.
+ */
+const SUBSCRIPTION = { dom: 14, category: 'Отдых', rubles: 299, bankText: 'ЗВУКОТЕКА 299.00 RUB' }
+const PHONE = { dom: 10, rubles: 650, raised: 720 }
+
 /** Множитель трат по месяцам, от давнего к текущему: жизнь, а не таблица. */
 const SPREAD = [0.94, 1.08, 0.97, 1.03]
 
@@ -185,11 +193,14 @@ export function demo(day: DateStr): DemoData {
     name: 'Связь',
     categoryId: categoryId('Связь'),
     accountId: bank.id,
-    expected: rub(650),
+    expected: rub(PHONE.rubles),
     every: { months: 1 },
     from: first,
     order: 0,
   }
+
+  /** Последний месяц, за который «Связь» уже списалась: в нём она и подорожала. */
+  const phonePaid = dateIn(now, PHONE.dom) <= day ? now : addMonths(now, -1)
 
   const entries: Entry[] = []
   const put = (entry: Omit<Entry, 'id' | 'updatedAt'>) => {
@@ -218,11 +229,19 @@ export function demo(day: DateStr): DemoData {
     put({
       kind: 'expense',
       accountId: bank.id,
-      money: phone.expected,
-      date: dateIn(month, 10),
+      money: month === phonePaid ? rub(PHONE.raised) : phone.expected,
+      date: dateIn(month, PHONE.dom),
       categoryId: phone.categoryId,
       recurringId: phone.id,
       for: month,
+    })
+    put({
+      kind: 'expense',
+      accountId: bank.id,
+      money: rub(SUBSCRIPTION.rubles),
+      date: dateIn(month, SUBSCRIPTION.dom),
+      categoryId: categoryId(SUBSCRIPTION.category),
+      bankText: SUBSCRIPTION.bankText,
     })
     // Перевод между своими счетами: не расход и не доход (Р-12).
     put({ kind: 'transfer', accountId: bank.id, toAccountId: cash.id, money: rub(5000), date: dateIn(month, 6) })
