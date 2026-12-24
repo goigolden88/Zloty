@@ -2968,6 +2968,8 @@ async function scenario(profile) {
 
   await tripScenario()
 
+  await accountCheckScenario()
+
   await demoScenario()
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
@@ -4238,6 +4240,152 @@ async function tripScenario() {
   check('операция создана одна и названа', has(made, 'Создано операций: 1'), line(made, 'Создано операций'))
   const after = await month()
   check('чек больше не ждёт, расход вырос на одну операцию', waitingIn(after) === waited && counted(after) === before + 4, `${counted(after)}`)
+}
+
+/**
+ * Сверка счёта между снимками (Р-79) — на наличных поездки (`tripScenario`):
+ * прошлый снимок 1 000 ₪, после него записано 25 и 40 — должно быть 935.
+ * В кошельке 885: форма называет разницу, блок на «Капитале» — тоже, «Записать
+ * расходом» её закрывает. Потом перевод из рублей без «сколько пришло»: сверки
+ * нет, ссылка открывает операцию, с суммой — снова сходится.
+ */
+async function accountCheckScenario() {
+  const flat = (text) => String(text).replace(/\s+/g, ' ')
+  const NAME = 'Наличные ₪'
+  const row = `[...document.querySelectorAll('.snapshot-row')].find((el) => el.querySelector('b')?.textContent === '${NAME}')`
+  const block = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Сверка с записями')?.closest('section')`
+  const account = `[...(${block}?.querySelectorAll('.fold--sub') ?? [])].find((el) => el.querySelector('.fold__btn').textContent.trim() === '${NAME}')`
+  const rowText = async () => flat(await run(`${row}?.textContent ?? ''`))
+  const accountText = async () => flat(await run(`${account}?.textContent ?? ''`))
+  const typeSum = async (value) => {
+    await act(`set(${row}.querySelector('input[inputmode="decimal"]'), '${value}');`)
+    await sleep(300)
+  }
+  const unfoldBlock = async () => {
+    await go('/capital')
+    await act(`const head = ${block}?.querySelector('.fold__btn'); if (head?.getAttribute('aria-expanded') === 'false') head.click();`)
+    await sleep(400)
+  }
+
+  await go('/import')
+  const file = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    balances: [{ account: NAME, date: '2026-09-21', amount: 1000 }],
+  })
+  await act(`set(document.querySelector('.import__text'), ${JSON.stringify(file)});`)
+  await sleep(300)
+  await act(`byText('button', 'Разобрать').click();`)
+  await sleep(700)
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+
+  await go('/capital')
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  await typeSum('935')
+  const exact = await rowText()
+  check('вписано как записано — «сходится с записями» (Р-79)', /по записям должно быть 935,00.* · сходится с записями/.test(exact), exact)
+  await typeSum('885')
+  const short = await rowText()
+  check(
+    'вписано меньше — под суммой «должно быть 935» и «разница 50»',
+    /по записям должно быть 935,00.* · разница 50,00.*: прошло мимо записей/.test(short),
+    short,
+  )
+  await act(`set(document.querySelector('.form input[type="date"]'), '2026-09-22');`)
+  await sleep(300)
+  const earlier = await rowText()
+  check('сменили дату формы — сменился и ответ: 975', has(earlier, 'по записям должно быть 975,00'), earlier)
+  await act(`set(document.querySelector('.form input[type="date"]'), '${TODAY}');`)
+  await sleep(300)
+  await act(`byText('button', 'Записать снимок').click();`)
+  await sleep(900)
+  check('снимок с разницей записан', has(await screen(), `Капитал на ${TODAY_SHOWN}`) && !(await run(`Boolean(${row})`)))
+
+  await unfoldBlock()
+  const headline = flat(await run(`${block}?.querySelector('.fold__summary')?.textContent ?? ''`))
+  check('блок «Сверка с записями» называет, сколько не сошлось', /не сошлось: \d+/.test(headline), headline)
+  const wrong = await accountText()
+  check(
+    'несошедшийся счёт раскрыт: было, ушло, должно быть, на деле и по скольким записям',
+    ['снимок 21.09.2026', '1 000,00', '−65,00', '935,00', '885,00', 'по 2 записям', 'разница 50,00'].every((part) => has(wrong, part)),
+    wrong,
+  )
+  await act(`
+    const select = ${account}.querySelector('select');
+    set(select, [...select.options].find((el) => el.textContent.trim() === 'Транспорт').value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await sleep(300)
+  // Два тапа подряд — раньше перерисовки: вторая операция не заводится.
+  const pressed = await act(`
+    const button = [...${account}.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith('Записать расходом'));
+    button.click();
+    button.click();
+    return button.textContent;
+  `)
+  check('на кнопке — сумма разницы', has(flat(pressed), 'Записать расходом 50,00'), flat(pressed))
+  await waitFor(`${account}?.textContent.includes('сходится с записями')`)
+  const settled = await accountText()
+  check('после записи — «сходится с записями»', has(settled, 'сходится с записями') && !has(settled, 'Записать расходом'), settled)
+
+  await go('/entries')
+  const recorded = await run(`[...document.querySelectorAll('li.line')].filter((el) => el.textContent.includes('разница при сверке')).map((el) => el.textContent).join(' | ')`)
+  check(
+    'разница — в «Операциях» одной тратой, днём снимка',
+    String(recorded).split(' | ').length === 1 && has(flat(recorded), '50,00') && has(flat(recorded), TODAY_SHOWN) && has(flat(recorded), 'расход'),
+    flat(recorded),
+  )
+
+  // Обмен рублей на шекели: поле «Сколько пришло» — только между разными валютами.
+  await act(`byText('button', 'Внести').click();`)
+  await sleep(400)
+  const pick = (label, start) =>
+    act(`
+      const select = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith('${label}')).querySelector('select');
+      set(select, [...select.options].find((el) => el.textContent.trim().startsWith('${start}')).value);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    `)
+  const arrival = `[...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith('Сколько пришло'))`
+  await pick('Что вносим', 'Перевод')
+  await sleep(200)
+  await pick('Откуда', 'Синий банк')
+  await sleep(200)
+  await pick('Куда', 'Наличные')
+  await sleep(200)
+  const sameCurrency = await run(`Boolean(${arrival})`)
+  await pick('Куда', NAME)
+  await sleep(200)
+  check(
+    '«Сколько пришло» — только когда валюты счетов разные, и валюта названа',
+    sameCurrency === false && has(String(await run(`${arrival}?.textContent ?? ''`)), 'Сколько пришло, ILS'),
+  )
+  await act(`set(document.querySelector('.form input[placeholder="1234,56"]'), '2500');`)
+  await sleep(200)
+  await act(`byText('button', 'Записать').click();`)
+  await sleep(900)
+
+  await unfoldBlock()
+  const lost = await accountText()
+  check('пришедшее не указано — сверить нельзя, и сказано почему', has(lost, 'сверить нельзя: у 1 перевода не указано, сколько пришло'), lost)
+  await act(`const head = ${account}.querySelector('.fold__btn'); if (head.getAttribute('aria-expanded') === 'false') head.click();`)
+  await sleep(300)
+  await act(`${account}.querySelector('a[href*="/entries?edit="]').click();`)
+  await waitFor(`Boolean(${arrival})`)
+  check(
+    'ссылка открывает этот перевод на правку',
+    (await run(`document.querySelector('.form input[placeholder="1234,56"]')?.value`)) === '2500' && (await run('location.hash')) === '#/entries',
+    String(await run('location.hash')),
+  )
+  await act(`set(${arrival}.querySelector('input'), '100');`)
+  await sleep(200)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(900)
+  check('в строке перевода — сколько пришло', has(await screen(), 'пришло 100,00'), line(await screen(), 'пришло'))
+  await unfoldBlock()
+  const known = await accountText()
+  check('с суммой сверка считает её: пришло 100, на деле меньше на 100', has(known, 'разница 100,00'), known)
 }
 
 // ─── Прогон ────────────────────────────────────────────────────────────────

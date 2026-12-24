@@ -8,6 +8,7 @@ import { loanState } from '../modules/debts/loans.ts'
 import { spendProblem } from '../modules/debts/split.ts'
 import { monthReport } from '../modules/ledger/month.ts'
 import { receiptMismatch } from '../modules/receipts/import.ts'
+import { checksHeadline, lastChecks, mismatched } from '../summary/account-check.ts'
 import { linkNote } from '../summary/links.ts'
 import { monthData } from '../summary/month-data.ts'
 import { splitOf } from '../summary/receipt-split.ts'
@@ -119,6 +120,19 @@ describe('демо «Злотых»', () => {
       const capital = capitalOn({ ...data, base: 'RUB' }, date)
       expect(capital.missing).toEqual([])
       expect(capital.without).toEqual([])
+    }
+  })
+
+  it('сверка с записями: не сошлись одни наличные, банк сходится (Р-79)', () => {
+    for (const day of [DAY, '2026-09-25', '2026-12-01', '2027-03-31']) {
+      const data = demo(day)
+      const list = lastChecks(data)
+      const nameOf = (each: (typeof list)[number]) => each.account.name
+      expect(list.filter(mismatched).map(nameOf), day).toEqual(['Наличные'])
+      const bank = list.find((each) => each.account.name === 'Северный банк')
+      expect(bank?.answer, day).toMatchObject({ kind: 'counted', difference: 0 })
+      expect(checksHeadline(list)).toBe('не сошлось: 1')
+      expect(data.balances.every((each) => each.amount > 0)).toBe(true)
     }
   })
 

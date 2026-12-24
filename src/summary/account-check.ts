@@ -220,7 +220,8 @@ const expectedText = (expected: number, money: (amount: number) => string) => `�
 export function formText(check: AccountCheck, money: (amount: number) => string): string {
   const { answer } = check
   const text = answerText(check, money)
-  if (answer.kind !== 'counted' || answer.difference === null) return text
+  // Без единой записи «должно быть» звучало бы упрёком: сравнивать не с чем.
+  if (answer.kind !== 'counted' || answer.difference === null ||(answer.count === 0 && answer.difference !== 0)) return text
   return `${expectedText(answer.expected, money)} · ${text}`
 }
 

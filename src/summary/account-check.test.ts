@@ -190,6 +190,7 @@ describe('когда ответа нет — почему', () => {
   it('записей нет, а остаток изменился — без слов о пропаже, но записать разницу можно', () => {
     const made = check([], 900)
     expect(text(made)).toBe('записей за это время нет')
+    expect(formText(made, money)).toBe('записей за это время нет')
     expect(mismatched(made)).toBe(false)
     expect(recordable(made)).toBe(true)
   })

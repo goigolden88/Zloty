@@ -77,6 +77,8 @@ const INCOME: readonly Line[] = [
 ]
 
 const EXPENSES: readonly Line[] = [
+  // Первого числа — чтобы у наличных были записи и тогда, когда в демо вошли первого.
+  { dom: 1, category: 'Транспорт', rubles: 240, account: 'cash' },
   { dom: 2, category: 'Жильё', rubles: 35000 },
   { dom: 3, category: 'Продукты', rubles: 4200 },
   { dom: 5, category: 'Транспорт', rubles: 2500 },
@@ -94,12 +96,15 @@ const EXPENSES: readonly Line[] = [
 /** Множитель трат по месяцам, от давнего к текущему: жизнь, а не таблица. */
 const SPREAD = [0.94, 1.08, 0.97, 1.03]
 
-/** Остатки на конец прошлых месяцев и на день входа: рубли, рубли, доллары. */
-const HELD = {
-  bank: [210000, 236000, 262000, 281000],
-  cash: [15000, 18000, 12000, 14000],
-  broker: [4000, 4150, 4080, 4420],
-}
+/**
+ * Остатки в рублях на первый снимок; дальше они сходятся с операциями
+ * (Р-79), кроме наличных на день входа: там не хватает `CASH_GAP`.
+ */
+const FIRST_HELD = { bank: 210000, cash: 15000 }
+const CASH_GAP = 350
+
+/** Брокерский счёт на конец прошлых месяцев и на день входа, в долларах: операций у него нет. */
+const BROKER_HELD = [4000, 4150, 4080, 4420]
 
 /** Курс доллара на те же даты — выдуманный. */
 const USD_RUB = [92.4, 90.8, 93.1, 91.6]
@@ -220,10 +225,26 @@ export function demo(day: DateStr): DemoData {
   const snapshotDates = [...months.slice(0, -1).map(lastDayOf), day]
   const balances: Balance[] = []
   const rates: Rate[] = []
+  /** Сколько операции прибавили счёту после прошлого снимка и по этот день. */
+  const flow = (accountId: string, after: string, through: string) =>
+    entries.reduce((sum, each) => {
+      if (!each.date || each.date <= after || each.date > through) return sum
+      if (each.toAccountId === accountId) return sum + each.money.amount
+      if (each.accountId !== accountId) return sum
+      return each.kind === 'income' ? sum + each.money.amount : sum - each.money.amount
+    }, 0)
+  let bankHeld = kop(FIRST_HELD.bank)
+  let cashHeld = kop(FIRST_HELD.cash)
   snapshotDates.forEach((date, index) => {
-    balances.push({ ...base(), accountId: bank.id, date, amount: kop(HELD.bank[index] ?? 0) })
-    balances.push({ ...base(), accountId: cash.id, date, amount: kop(HELD.cash[index] ?? 0) })
-    balances.push({ ...base(), accountId: broker.id, date, amount: kop(HELD.broker[index] ?? 0) })
+    const previous = snapshotDates[index - 1]
+    if (previous) {
+      bankHeld += flow(bank.id, previous, date)
+      cashHeld += flow(cash.id, previous, date)
+    }
+    const gap = date === day ? kop(CASH_GAP) : 0
+    balances.push({ ...base(), accountId: bank.id, date, amount: bankHeld })
+    balances.push({ ...base(), accountId: cash.id, date, amount: cashHeld - gap })
+    balances.push({ ...base(), accountId: broker.id, date, amount: kop(BROKER_HELD[index] ?? 0) })
     rates.push({ ...base(), date, from: SECOND, to: BASE, rate: USD_RUB[index] ?? 1, source: 'manual' })
   })
 
