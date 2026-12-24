@@ -316,6 +316,23 @@ describe('числа долгов для отчёта месяца (Р-31)', () 
     })
   })
 
+  it('долг и чужая доля без курса — названы; своя трата целиком курса не просит', () => {
+    const dollars: Room = { ...room, currency: 'USD' }
+    const card = entry({ kind: 'expense', amount: 0, date: '2026-09-12', refs: ['spend-1'] })
+    const abroad: Entry = { ...card, money: { amount: 300000, currency: 'USD' } }
+    const shared = debtsForReport({ month: '2026-09', entries: [abroad], debts: debts({ rooms: [dollars] }), data })
+    expect(shared.cut).toEqual({ amount: 0, entries: 0 })
+    expect(shared.owedToMe).toBe(0)
+    expect(shared.missing).toEqual([
+      { currency: 'USD', date: '2026-09-12', count: 1 },
+      { currency: 'USD', date: '2026-09-30', count: 1 },
+    ])
+
+    const mine: RoomSpend = { ...spend, split: [{ personId: ANYA }] }
+    const alone = debts({ rooms: [dollars], roomSpends: [mine] })
+    expect(debtsForReport({ month: '2026-09', entries: [abroad], debts: alone, data }).missing).toEqual([])
+  })
+
   it('трату оплатили на стыке месяцев — каждый месяц вычитает свою часть доли', () => {
     const august = entry({ kind: 'expense', amount: 150000, date: '2026-08-31', refs: ['spend-1'] })
     const september = entry({ kind: 'expense', amount: 150000, date: '2026-09-01', refs: ['spend-1'] })

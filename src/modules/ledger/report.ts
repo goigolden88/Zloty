@@ -40,7 +40,7 @@ import {
   type Usual,
 } from './month.ts'
 import type { Need } from './need.ts'
-import type { Due } from './recurring.ts'
+import { paidWords, type Due } from './recurring.ts'
 
 /** Всё, что показывает «Месяц», — ровно то же идёт в отчёт. */
 export type ReportInput = {
@@ -72,6 +72,8 @@ export type ReportInput = {
     broken: number
     mixed: number
     noSelf: boolean
+    /** Чужие доли и долги на конец месяца, которым не хватило курса (Р-04). */
+    missing: readonly Missing[]
   }
   due: readonly Due[]
   names: ReadonlyMap<string, string>
@@ -137,7 +139,7 @@ export function monthReportText(input: ReportInput): string {
   lines.push(...needPart(input, show))
   lines.push(...growthPart(input, show))
   lines.push(...overPart(input, show))
-  lines.push(...duePart(input, show))
+  lines.push(...duePart(input))
   lines.push(...unknownPart(input))
 
   lines.push('## Вопрос', '', REPORT_PROMPT, '')
@@ -393,7 +395,7 @@ function overPart(input: ReportInput, show: Show): string[] {
   return [...out, '']
 }
 
-function duePart(input: ReportInput, show: Show): string[] {
+function duePart(input: ReportInput): string[] {
   if (input.due.length === 0) return []
 
   const out = ['## Регулярные', '']
@@ -401,7 +403,7 @@ function duePart(input: ReportInput, show: Show): string[] {
     const paid = one.entries.length > 0
     out.push(
       `- ${one.recurring.name}: ждали ${own(input, one.recurring.expected)}, ` +
-        (paid ? `внесено ${show(one.paid)}` : 'не внесено'),
+        (paid ? paidWords(one, (money) => own(input, money)) : 'не внесено'),
     )
   }
   return [...out, '']
@@ -459,6 +461,12 @@ function unknownPart(input: ReportInput): string[] {
   }
   for (const each of input.debts ? [...input.debts.moved.came.missing, ...input.debts.moved.went.missing] : []) {
     out.push(`- В возвраты и долги не вошло ${each.count}: нет курса ${each.currency} на ${formatDate(each.date)}`)
+  }
+  for (const each of input.debts?.missing ?? []) {
+    out.push(
+      `- В «за компанию» и долги на конец месяца не вошло ${each.count}:` +
+        ` нет курса ${each.currency} на ${formatDate(each.date)}`,
+    )
   }
 
   if (input.need !== null && input.need.uncleanedPeriods > 0) {

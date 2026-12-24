@@ -141,6 +141,9 @@ const SCREENS = [
   { name: 'paidcard', path: '/capital', title: 'Капитал', prepare: openPaidCard, crop: `document.querySelector('.snapshot-row')`, writes: true, widths: [320, 390] },
   // Сверка в форме (Р-88): наличные вписаны — ответ с разницей; у брокерского перевод без «Сколько пришло» — текстом.
   { name: 'typedsnapshot', path: '/capital', title: 'Капитал', prepare: openTypedSnapshot, crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
+  // Регулярные в валюте (Р-89): одна оплачена долларами, другая — рублями; годовая — долей в нужном доходе.
+  { name: 'paidforeign', path: '/entries', title: 'Операции', prepare: openPaidForeign, crop: foldOf('Регулярные'), writes: true, widths: [320, 390] },
+  { name: 'needforeign', path: '/', title: 'Месяц', prepare: openNeedForeign, crop: blockOf('Какой доход мне нужен'), writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -561,6 +564,72 @@ async function openSpendWait() {
     await moveTo('/', 'Месяц')
   }
   await waitFor(`${foldOf('Можно тратить')}?.textContent.includes('не прибавлен')`, 'ждущий доход')
+}
+
+/**
+ * Регулярные в долларах (Р-89): «Облако» внесено долларами, «Хостинг» — рублями
+ * (заведён на рублёвый счёт, внесён и переведён на долларовый), «Домен» — раз в год.
+ */
+let foreignMade = false
+async function makeForeign() {
+  if (foreignMade) return
+  const fill = async (account, amount, button) => {
+    await pick('Счёт', account)
+    await type('1234,56', amount)
+    await pressText(button)
+    await waitFor(`!document.querySelector('input[placeholder="1234,56"]')`, 'регулярная записана')
+    await settle()
+  }
+  await moveTo('/books', 'Счета и категории')
+  await unfoldAll()
+  for (const [name, account, amount, months] of [
+    ['Облако', 'Брокерский счёт', '5', 1],
+    ['Хостинг', 'Северный банк', '4500', 1],
+    ['Домен', 'Брокерский счёт', '120', 12],
+  ]) {
+    await pressText('Завести регулярную')
+    await settle()
+    await type('Связь', name)
+    await pick('Категория', 'Связь')
+    await run(`(() => {
+      const field = document.querySelector('.form input[type="number"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '${months}');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await fill(account, amount, 'Завести')
+  }
+  await moveTo('/entries', 'Операции')
+  await openFold('Регулярные')
+  for (const name of ['Облако', 'Хостинг']) {
+    const row = `[...${foldOf('Регулярные')}.querySelectorAll('li.line')].find((el) => el.querySelector('b')?.textContent === '${name}')`
+    await run(`${row}.querySelector('.btn').click()`)
+    await waitFor(`${row}.textContent.includes('внесено')`, `«${name}» внесена`)
+    await settle()
+  }
+  await moveTo('/books', 'Счета и категории')
+  await unfoldAll()
+  await run(`(() => {
+    const row = [...document.querySelectorAll('li.line')].find((el) => el.querySelector('b')?.textContent === 'Хостинг');
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click();
+  })()`)
+  await settle()
+  await fill('Брокерский счёт', '50', 'Сохранить')
+  foreignMade = true
+}
+
+/** «Регулярные»: внесённое — со знаком своей валюты, другая валюта с ожидаемым не сравнивается. */
+async function openPaidForeign() {
+  await makeForeign()
+  await moveTo('/entries', 'Операции')
+  await openFold('Регулярные')
+  await waitFor(`${foldOf('Регулярные')}.textContent.includes('в другой валюте, с ожидаемым не сравнивается')`, 'другая валюта')
+}
+
+/** «Какой доход мне нужен» с долей годовой регулярной в долларах — по сегодняшнему курсу. */
+async function openNeedForeign() {
+  await makeForeign()
+  await moveTo('/', 'Месяц')
+  await waitFor(`${blockOf('Какой доход мне нужен')}?.textContent.includes('реже раза в месяц')`, 'доля годовой')
 }
 
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */
