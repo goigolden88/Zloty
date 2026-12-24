@@ -4738,6 +4738,7 @@ async function tripScenario() {
 /**
  * Сверка счёта между снимками (Р-79) — на наличных поездки (`tripScenario`):
  * прошлый снимок 1 000 ₪, после него записано 25 и 40 — должно быть 935.
+ * Пока в поле прошлая сумма, форма говорит только «должно быть» (Р-88).
  * В кошельке 885: форма называет разницу, блок на «Капитале» — тоже, «Записать
  * расходом» её закрывает. Потом перевод из рублей без «сколько пришло»: сверки
  * нет, ссылка открывает операцию, с суммой — снова сходится.
@@ -4776,6 +4777,15 @@ async function accountCheckScenario() {
   await go('/capital')
   await act(`byText('button', 'Новый снимок').click();`)
   await sleep(500)
+  const before = await rowText()
+  check(
+    'ещё не вписано — только «должно быть 935», без упрёка (Р-88)',
+    has(before, 'по записям должно быть 935,00') && !has(before, 'больше записанного') && !has(before, 'не внесён'),
+    before,
+  )
+  await typeSum('990')
+  const more = await rowText()
+  check('вписали сумму — ответ есть: больше на 55', /по записям должно быть 935,00.* · больше записанного на 55,00/.test(more), more)
   await typeSum('935')
   const exact = await rowText()
   check('вписано как записано — «сходится с записями» (Р-79)', /по записям должно быть 935,00.* · сходится с записями/.test(exact), exact)
@@ -4862,6 +4872,19 @@ async function accountCheckScenario() {
   await unfoldBlock()
   const lost = await accountText()
   check('пришедшее не указано — сверить нельзя, и сказано почему', has(lost, 'сверить нельзя: у 1 перевода не указано, сколько пришло'), lost)
+  // В форме тот же перевод — текстом: ссылка увела бы от вписанного (Р-88).
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  const named = await rowText()
+  check(
+    'в форме снимка перевод назван датой и суммой, ссылок в ней нет',
+    has(named, `перевод ${TODAY_SHOWN}, 2 500,00`) &&
+      has(named, 'впишите после снимка: ссылка — в «Сверке с записями»') &&
+      (await run(`${row}.closest('.form').querySelectorAll('a').length`)) === 0,
+    named,
+  )
+  await act(`byText('button', 'Отмена').click();`)
+  await sleep(300)
   await act(`const head = ${account}.querySelector('.fold__btn'); if (head.getAttribute('aria-expanded') === 'false') head.click();`)
   await sleep(300)
   await act(`${account}.querySelector('a[href*="/entries?edit="]').click();`)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Balance, Currency, Entry } from '../app/model.ts'
+import { draftRow, rowTotal, unchanged } from '../modules/capital/row.ts'
 import { formatMoney } from '../modules/money/money.ts'
 import {
   answerText,
@@ -86,7 +87,7 @@ describe('сколько должно быть (Р-79)', () => {
     expect(made.answer).toEqual({ kind: 'counted', came: 0, left: 64000, expected: 36000, count: 2, difference: -5000 })
     expect(made.previous).toEqual({ date: WAS, amount: 100000 })
     expect(text(made)).toBe(`разница ${money(5000)}: прошло мимо записей`)
-    expect(formText(made, money)).toBe(`по записям должно быть ${money(36000)} · разница ${money(5000)}: прошло мимо записей`)
+    expect(formText(made, money, false)).toBe(`по записям должно быть ${money(36000)} · разница ${money(5000)}: прошло мимо записей`)
     expect(mismatched(made)).toBe(true)
   })
 
@@ -94,7 +95,7 @@ describe('сколько должно быть (Р-79)', () => {
     const entries = [entry(640, '2026-12-12')]
     expect(text(check(entries, 410))).toBe(`больше записанного на ${money(5000)}: доход или перевод не внесён`)
     expect(text(check(entries, 360))).toBe('сходится с записями')
-    expect(formText(check(entries, null), money)).toBe(`по записям должно быть ${money(36000)}`)
+    expect(formText(check(entries, null), money, false)).toBe(`по записям должно быть ${money(36000)}`)
   })
 
   it('снимок — конец своего дня: день прошлого не входит, день нового входит', () => {
@@ -190,7 +191,7 @@ describe('когда ответа нет — почему', () => {
   it('записей нет, а остаток изменился — без слов о пропаже, но записать разницу можно', () => {
     const made = check([], 900)
     expect(text(made)).toBe('записей за это время нет')
-    expect(formText(made, money)).toBe('записей за это время нет')
+    expect(formText(made, money, false)).toBe('записей за это время нет')
     expect(mismatched(made)).toBe(false)
     expect(recordable(made)).toBe(true)
   })
@@ -225,6 +226,61 @@ describe('когда ответа нет — почему', () => {
       expect(checkAccount(data, { ...BANK, ...over }, NOW, 0)).toBeNull()
     }
     expect(checkAccount(data, BANK, '', 0)).toBeNull()
+  })
+})
+
+describe('строка в «Новом снимке»: прежняя сумма — ещё не пересчитано (Р-88)', () => {
+  const ILS = currencies[1]
+  if (!ILS) throw new Error('нет валюты')
+  const spent = [entry(640, '2026-12-12')]
+  const whole = [balance(CASH.id, WAS, 1000)]
+  const should = `по записям должно быть ${money(36000)}`
+
+  /** Что под суммой наличных, когда в поля вписано `typed`; null — поле не тронуто. */
+  function line(entries: Entry[], balances: Balance[], typed: (string | null)[] = [], date = NOW): string {
+    const row = draftRow([CASH], balances, currencies, NOW)[0]
+    if (!row || !ILS) throw new Error('нет строки')
+    const parts = row.parts.map((each, at) => ({ ...each, value: typed[at] ?? each.value }))
+    const now = { ...row, parts }
+    const made = checkAccount({ accounts, entries, balances }, CASH, date, rowTotal(now, ILS))
+    if (!made) throw new Error('счёт не сверяется')
+    return formText(made, money, unchanged(now))
+  }
+
+  it('ничего не вписано, а записи говорят другое — только сколько должно быть', () => {
+    expect(line(spent, whole)).toBe(should)
+    // Вписал другое и вернул прошлую сумму — снова «ещё не вписано».
+    expect(line(spent, whole, ['1000'])).toBe(should)
+  })
+
+  it('вписано — ответ: сходится или разница', () => {
+    expect(line(spent, whole, ['360'])).toBe(`${should} · сходится с записями`)
+    expect(line(spent, whole, ['300'])).toBe(`${should} · разница ${money(6000)}: прошло мимо записей`)
+    expect(line(spent, whole, ['400'])).toBe(`${should} · больше записанного на ${money(4000)}: доход или перевод не внесён`)
+  })
+
+  it('прежнее и с записями сходится — так и сказано', () => {
+    const even = [entry(100, '2026-12-12'), entry(100, '2026-12-13', { kind: 'income' })]
+    expect(line(even, whole)).toBe(`по записям должно быть ${money(100000)} · сходится с записями`)
+  })
+
+  it('счёт с частями: изменена одна — счёт пересчитан, ответ с разницей', () => {
+    const parts = [balance(CASH.id, WAS, 700, { part: 'кошелёк' }), balance(CASH.id, WAS, 300, { part: 'копилка' })]
+    expect(line(spent, parts)).toBe(should)
+    expect(line(spent, parts, ['50'])).toBe(`${should} · разница ${money(1000)}: прошло мимо записей`)
+  })
+
+  it('отложенный платёж без изменений — тоже ещё не вписано', () => {
+    const card = [balance(CASH.id, WAS, 1200, { part: 'на счёте' }), balance(CASH.id, WAS, -200, { part: 'кредитка' })]
+    expect(line(spent, card)).toBe(should)
+    expect(line(spent, card, ['560'])).toBe(`${should} · сходится с записями`)
+  })
+
+  it('ответа нет — прежние слова и у нетронутой суммы', () => {
+    expect(line(spent, [balance(CASH.id, NOW, 1000)])).toBe('сверять не с чем: это первый снимок')
+    // Дату увели к старому снимку: в поле — сумма позднего, а записей за срок нет.
+    const two = [balance(CASH.id, '2026-12-01', 900), ...whole]
+    expect(line([], two, [], '2026-12-05')).toBe('записей за это время нет')
   })
 })
 

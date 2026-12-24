@@ -139,6 +139,8 @@ const SCREENS = [
   { name: 'spendwait', path: '/', title: 'Месяц', prepare: openSpendWait, crop: foldOf('Можно тратить до конца месяца'), writes: true, widths: [320, 360, 390] },
   // Погашенная кредитка (Р-83): прошлый снимок — ноль, поле — снова «Отложенный платёж», вписан новый долг.
   { name: 'paidcard', path: '/capital', title: 'Капитал', prepare: openPaidCard, crop: `document.querySelector('.snapshot-row')`, writes: true, widths: [320, 390] },
+  // Сверка в форме (Р-88): наличные вписаны — ответ с разницей; у брокерского перевод без «Сколько пришло» — текстом.
+  { name: 'typedsnapshot', path: '/capital', title: 'Капитал', prepare: openTypedSnapshot, crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -448,6 +450,28 @@ async function openToAmount() {
   await pick('Откуда', 'Северный банк')
   await pick('Куда', 'Брокерский счёт')
   await waitFor(`[...document.querySelectorAll('.form label.field')].some((el) => el.textContent.trim().startsWith('Сколько пришло'))`, '«Сколько пришло»')
+}
+
+/** «Новый снимок» с вписанными наличными и переводом на брокерский без «Сколько пришло». Снимок не записывается. */
+let arrivalLost = false
+async function openTypedSnapshot() {
+  if (!arrivalLost) {
+    await moveTo('/entries', 'Операции')
+    await openToAmount()
+    await type('1234,56', '9000')
+    await pressText('Записать')
+    await waitFor(`!document.querySelector('.form')`, 'перевод записан')
+    arrivalLost = true
+    await moveTo('/capital', 'Капитал')
+  }
+  await openSnapshot()
+  await run(`(() => {
+    const row = [...document.querySelectorAll('.snapshot-row')].find((el) => el.querySelector('b')?.textContent === 'Наличные');
+    const field = row.querySelector('input[inputmode="decimal"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '3000');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await waitFor(`document.querySelector('.form').textContent.includes('впишите после снимка')`, 'перевод текстом')
 }
 
 /** «Новый снимок», где стёрты все суммы, и «Записать снимок» без выбора. */
