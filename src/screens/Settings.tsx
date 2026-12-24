@@ -11,11 +11,19 @@ import { download } from '../shared/ui/deliver.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { InstallNote } from '../shared/ui/Install.tsx'
 import { ReportBug } from '../shared/ui/Report.tsx'
+import { ReminderSettings } from '../shared/ui/ReminderSettings.tsx'
 import { SyncSettings } from '../shared/ui/SyncSettings.tsx'
+import { DELETED_SOFT, deletedRows } from '../deleted.ts'
 import { reminders } from '../notify.ts'
-import { REMIND_FROM_DAY, RECURRING_FROM_DAY } from '../modules/ledger/remind.ts'
-import type { RemindResult, ReminderStatus, ReminderWindow, Wake } from '../shared/notify.ts'
+import {
+  MONTH_RING_DAYS,
+  RECURRING_FROM_DAY,
+  RECURRING_RING_DAYS,
+  REMIND_FROM_DAY,
+  ringDaysText,
+} from '../modules/ledger/remind.ts'
 import { useSyncStatus } from '../shared/ui/useSync.ts'
+import { RecentlyDeleted } from '../shared/screens/RecentlyDeleted.tsx'
 import { ChangeList } from '../shared/screens/WhatsNew.tsx'
 
 /** Когда с этого устройства в последний раз забирали копию. Настройка устройства, не данных. */
@@ -55,10 +63,10 @@ function describe(error: unknown): string {
  * Настройки разделами, свёрнутыми: в них заходят за чем-то одним, и экран
  * читается как оглавление. Устройство — «Трапезы» и «Дневников».
  *
- * Разделов пять: «Синхронизация», «Копия данных», «Напоминания»,
- * «Демо-данные» и «О приложении». Напоминания появились вместе с тем, о чём
- * напоминать (Этап 1, п. 9): месяц, который не внесён, и регулярные, которых
- * ещё нет. В демо «Синхронизации» нет — её прячет ядро.
+ * Разделов шесть: «Синхронизация», «Копия данных», «Напоминания», «Недавно
+ * удалённое» (Я-54 «FamilyCore»), «Демо-данные» и «О приложении». Напоминания —
+ * раздел ядра (Р-77); своё — о чём напоминать: месяц, который не внесён,
+ * и регулярные, которых ещё нет. В демо «Синхронизации» нет — её прячет ядро.
  */
 export function Settings() {
   const [state, setState] = useState<State>({ status: 'loading' })
@@ -90,7 +98,9 @@ export function Settings() {
 
       <Backup onChanged={load} />
 
-      <Reminders />
+      <ReminderSettings reminders={reminders} about={REMIND_ABOUT} />
+
+      <RecentlyDeleted rows={deletedRows} soft={DELETED_SOFT} />
 
       {/* Демо-данные (Я-44 «FamilyCore»): вход в любой момент, в демо — выход. */}
       <DemoSettings />
@@ -234,224 +244,14 @@ function Backup({ onChanged }: { onChanged: () => Promise<void> }) {
 // ─── Напоминания ───────────────────────────────────────────────────────────
 
 /**
- * Что происходит сейчас — по состоянию, которое отдаёт ядро. Текст свой:
- * он про деньги, а не про еду или задачи.
+ * О чём и когда напоминает приложение — раздел ядра показывает это всегда,
+ * и пока выключено тоже. Числа — из правил, по которым оно и зовёт.
  */
-const REMINDER_TEXT: Record<ReminderStatus, string> = {
-  unsupported:
-    'Этот браузер не умеет напоминать, когда приложение закрыто. Напоминания работают ' +
-    'в Chrome на Android у установленного приложения.',
-  denied: 'Уведомления для этого сайта запрещены в настройках браузера. Разрешить их можно только там.',
-  off: 'Приложение напомнит, когда прошлый месяц не внесён или когда этого месяца ждут регулярные. Даже закрытое.',
-  'not-installed':
-    'Уведомления разрешены, но фоновую проверку браузер не дал. Так бывает, когда приложение ' +
-    'открыто во вкладке, а не установлено иконкой.',
-  on: 'Включено. Браузер проверяет примерно раз в сутки, точное время выбирает сам.',
-}
-
-const REMINDER_SUMMARY: Record<ReminderStatus, string> = {
-  unsupported: 'браузер не умеет',
-  denied: 'запрещены',
-  off: 'выключены',
-  'not-installed': 'выключены',
-  on: 'включены',
-}
-
-const CHECK_TEXT: Record<RemindResult | 'denied' | 'unsupported', string> = {
-  shown: 'Уведомление показано.',
-  quiet: 'Уведомление показано без звука.',
-  nothing:
-    'Напоминать не о чем — месяц внесён и регулярные записаны. Пришло пустое уведомление, ' +
-    'чтобы было видно, что они доходят.',
-  already: 'Сегодня уже напоминало.',
-  failed: 'Показать уведомление не вышло.',
-  denied: 'Уведомления запрещены — показать нечего.',
-  unsupported: REMINDER_TEXT.unsupported,
-}
-
-const WAKE_TEXT: Record<RemindResult, string> = {
-  shown: 'показано со звуком',
-  quiet: 'показано без звука — вне окна',
-  nothing: 'напоминать было не о чем',
-  already: 'сегодня уже напоминало',
-  failed: 'показать не вышло',
-}
-
-/**
- * Напоминания включаются кнопкой, а не сами: разрешение на уведомления
- * браузер спрашивает только по действию человека. «Проверить сейчас» —
- * чтобы не ждать сутки, прежде чем узнать, работает ли.
- */
-function Reminders() {
-  const [status, setStatus] = useState<ReminderStatus | null>(null)
-  const [hours, setHours] = useState<ReminderWindow | null>(null)
-  const [wakes, setWakes] = useState<Wake[] | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [note, setNote] = useState('')
-
-  useEffect(() => {
-    void reminders
-      .reminderStatus()
-      .then(setStatus)
-      .catch(() => setStatus('unsupported'))
-    void reminders.readWindow().then(setHours)
-    void reminders
-      .readWakes()
-      .then(setWakes)
-      .catch(() => setWakes([]))
-  }, [])
-
-  async function pickHours(next: ReminderWindow) {
-    setHours(next)
-    await reminders.saveWindow(next)
-  }
-
-  async function act(action: () => Promise<void>) {
-    setBusy(true)
-    setNote('')
-    try {
-      await action()
-    } catch (failure) {
-      setNote(describe(failure))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const summary =
-    status === null
-      ? undefined
-      : status === 'on' && hours
-        ? `включены, ${hours.from}–${hours.to}`
-        : REMINDER_SUMMARY[status]
-  const usable = status !== null && status !== 'unsupported' && status !== 'denied'
-
-  return (
-    <Fold id="settings:reminders" title="Напоминания" summary={summary} folded>
-      {status !== null && (
-        <>
-          <p className="muted">{REMINDER_TEXT[status]}</p>
-
-          <ul>
-            <li>
-              <b>Месяц не внесён</b> — если за прошлый месяц нет ни одной записи. С{' '}
-              {REMIND_FROM_DAY}-го числа, не раньше: выписка формируется не мгновенно.
-            </li>
-            <li>
-              <b>Регулярные</b> — если этого месяца ждут платежи, которых ещё нет. С{' '}
-              {RECURRING_FROM_DAY}-го числа.
-            </li>
-          </ul>
-
-          <div className="row row--wrap">
-            {(status === 'off' || status === 'not-installed') && (
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={() => void act(async () => setStatus(await reminders.enableReminders()))}
-              >
-                Включить напоминания
-              </button>
-            )}
-            {status === 'on' && (
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={() =>
-                  void act(async () => {
-                    await reminders.disableReminders()
-                    setStatus('off')
-                  })
-                }
-              >
-                Выключить
-              </button>
-            )}
-            {usable && (
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={() => void act(async () => setNote(CHECK_TEXT[await reminders.checkReminder()]))}
-              >
-                Проверить сейчас
-              </button>
-            )}
-          </div>
-
-          {note && <p className="muted">{note}</p>}
-
-          {usable && hours && (
-            <>
-              <div className="row row--wrap">
-                <HourField label="Со звуком с" value={hours.from} onPick={(from) => void pickHours({ ...hours, from })} />
-                <HourField label="до" value={hours.to} onPick={(to) => void pickHours({ ...hours, to })} />
-              </div>
-              <p className="muted">
-                Вне этих часов уведомление приходит без звука и ждёт в шторке. Часы — по времени этого
-                устройства.
-              </p>
-            </>
-          )}
-
-          {usable && <WakeLog wakes={wakes} />}
-        </>
-      )}
-    </Fold>
-  )
-}
-
-const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
-
-function HourField({ label, value, onPick }: { label: string; value: number; onPick: (hour: number) => void }) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      <select value={value} onChange={(event) => onPick(Number(event.target.value))}>
-        {HOURS.map((hour) => (
-          <option key={hour} value={hour}>{`${hour}:00`}</option>
-        ))}
-      </select>
-    </label>
-  )
-}
-
-function wakeTime(at: string): string {
-  return new Date(at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-}
-
-/**
- * Журнал фоновых проверок: будит ли их браузер вообще и чем они кончаются.
- * Без него «ни разу не пришло само» — три неразличимых случая: не будил;
- * будил, но напоминать было не о чем; будил, но сегодня уже было.
- */
-function WakeLog({ wakes }: { wakes: Wake[] | null }) {
-  if (wakes === null) return null
-
-  const last = wakes[0]
-  if (!last) return <p className="muted">Фоновая проверка на этом устройстве ещё ни разу не просыпалась.</p>
-
-  return (
-    <>
-      <p className="muted">
-        Фоновая проверка последний раз: {wakeTime(last.at)} — {WAKE_TEXT[last.result]}.
-      </p>
-      {wakes.length > 1 && (
-        <Fold id="settings:reminders:wakes" title="Все пробуждения" summary={wakes.length} sub folded>
-          <ul className="plain">
-            {wakes.map((wake) => (
-              <li key={wake.at} className="muted">
-                {wakeTime(wake.at)} — {WAKE_TEXT[wake.result]}
-              </li>
-            ))}
-          </ul>
-        </Fold>
-      )}
-    </>
-  )
-}
+const REMIND_ABOUT = [
+  `Месяц не внесён — если за прошлый месяц нет ни одной записи: с ${REMIND_FROM_DAY}-го числа, не раньше, выписка формируется не мгновенно.`,
+  `Регулярные платежи — если этого месяца ждут те, которых ещё нет: с ${RECURRING_FROM_DAY}-го числа.`,
+  `Когда выбран час, зовёт не каждый день: о месяце — ${ringDaysText(MONTH_RING_DAYS)}, о платежах — ${ringDaysText(RECURRING_RING_DAYS)}.`,
+].join(' ')
 
 /**
  * Длинное — подгруппами, свёрнутыми: нужное раскрывается само, остальное

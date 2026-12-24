@@ -1,3 +1,6 @@
 [submodule "src/shared"]
 	path = src/shared
 	url = https://github.com/goigolden88/FamilyCore.git
+[submodule "zvonok"]
+	path = zvonok
+	url = https://github.com/goigolden88/Zvonok.git

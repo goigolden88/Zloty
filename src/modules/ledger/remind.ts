@@ -32,6 +32,16 @@ export const REMIND_FROM_DAY = 3
 /** С какого числа напоминать о регулярных этого месяца. */
 export const RECURRING_FROM_DAY = 10
 
+/** Последний зов месяца, когда напоминает звонок. */
+const LAST_RING_DAY = 20
+
+/**
+ * По каким числам звать, когда включён звонок (Р-77): он приходит точно в свой
+ * день, и повторять одно и то же каждый день незачем.
+ */
+export const MONTH_RING_DAYS: readonly number[] = [REMIND_FROM_DAY, RECURRING_FROM_DAY, LAST_RING_DAY]
+export const RECURRING_RING_DAYS: readonly number[] = [RECURRING_FROM_DAY, LAST_RING_DAY]
+
 /** Текст уведомления — или null, если напоминать не о чем. */
 export type Notice = { title: string; body: string } | null
 
@@ -95,6 +105,24 @@ export function missingMonth(entries: readonly Entry[], day: string): string | n
 export function waitingRecurring(data: RecurringData, day: string): Due[] {
   if (dayNumber(day) < RECURRING_FROM_DAY) return []
   return waitingIn(data, monthOf(day))
+}
+
+/**
+ * Звать ли в этот день — поверх правил выше, а не внутри них: ими же считается
+ * срез (Р-50), и он от звонка не зависит. Без звонка — каждый день, пока повод
+ * в силе: браузер будит когда захочет и нужное число может пропустить (Р-77).
+ */
+export function callsOn(day: string, ringing: boolean, ringDays: readonly number[]): boolean {
+  return !ringing || ringDays.includes(dayNumber(day))
+}
+
+/**
+ * Числа словами — «3-го, 10-го и 20-го» — для «Настроек» и справки. Дефис
+ * неразрывный: на узком экране строка иначе рвётся на «10-» и «го».
+ */
+export function ringDaysText(ringDays: readonly number[]): string {
+  const names = ringDays.map((each) => `${each}‑го`)
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} и ${names.at(-1)}` : names.join('')
 }
 
 /** «Пора внести месяц» — текст к правилу `missingMonth`. */
