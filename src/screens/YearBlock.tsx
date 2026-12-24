@@ -164,8 +164,8 @@ function Year({
   )
 }
 
-/** Раздел года: название и число в одной строке, основание — под ними во всю ширину. */
-function Part({ title, value, children }: { title: string; value?: ReactNode; children: ReactNode }) {
+/** Раздел года: название и число в одной строке, основание — под ними во всю ширину. Он же — строка «Что принесла выписка». */
+export function Part({ title, value, children }: { title: string; value?: ReactNode; children?: ReactNode }) {
   return (
     <div className="year-part">
       <h3 className="year-part__head">

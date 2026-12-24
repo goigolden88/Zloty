@@ -3039,6 +3039,8 @@ async function scenario(profile) {
 
   await yearScenario()
 
+  await broughtScenario()
+
   await whatsNewScenario()
 
   await nearbyScenario()
@@ -3201,6 +3203,95 @@ async function yearScenario() {
   await sleep(300)
   check('и обратно — тот же год', has(await text(), `· ${year}`))
   await act(`${block}.querySelector('.fold__btn').click();`)
+  await sleep(300)
+}
+
+/**
+ * «Что принесла выписка» (Р-87): после записи — блок наверху, и «Отложено»
+ * в нём то же, что на «Месяце». Та же выписка второй раз блока не даёт,
+ * а негодный текст убирает «разнесены как раньше» прошлого файла.
+ * Месяц — март: он закончился, а дни взяты те, где у прогона записей нет, —
+ * иначе не сошлась бы сверка выписки.
+ */
+async function broughtScenario() {
+  const flat = (text) => String(text).replace(/\s+/g, ' ')
+  const block = `document.querySelector('[aria-label="Что принесла выписка"]')`
+  const examine = async (text) => {
+    await act(`set(document.querySelector('.import__text'), ${JSON.stringify(text)});`)
+    await sleep(300)
+    await act(`byText('button', 'Разобрать').click();`)
+    await sleep(700)
+  }
+  const statement = (day, income, rows) =>
+    JSON.stringify({
+      format: 'zloty-import',
+      version: 1,
+      entries: [
+        ...(income > 0 ? [{ kind: 'income', account: 'Синий банк', amount: income, date: day, category: 'Кэшбэк', bankText: 'КЭШБЭК МАРТ' }] : []),
+        ...rows.map(([bankText, amount, category]) => ({ kind: 'expense', account: 'Синий банк', amount, date: day, category, bankText })),
+      ],
+      checks: [{ account: 'Синий банк', from: day, to: day, income, expense: rows.reduce((sum, [, amount]) => sum + amount, 0) }],
+    })
+  const march = statement('2026-03-12', 5000, [['ЛАВКА ЛЮТИК 1234.00', 1234, 'Еда'], ['БИЛЕТНАЯ КАССА 266.00', 266, 'Транспорт']])
+
+  await go('/import')
+  await examine(march)
+  check('до записи блока «Что принесла выписка» нет', !(await run(`Boolean(${block})`)))
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await waitFor(block, 5000)
+  await sleep(300)
+  const text = flat(await run(`${block}?.innerText ?? ''`))
+  check(
+    'после «Загрузить» — «Что принесла выписка»: отложено, крупнейшая трата, новое место (Р-87)',
+    has(text, 'Отложено за март 2026') && has(text, 'Самая крупная трата') && has(text, '1 234,00') && /Новое место.*ЛАВКА ЛЮТИК · 1 раз; и ещё 1 новое/i.test(text),
+    text,
+  )
+  check('прежнее «Загружено записей» на месте', has(await screen(), 'Загружено записей: 3'), line(await screen(), 'Загружено записей'))
+  const top = await run(`${block}?.getBoundingClientRect().top`)
+  check('экран прокручен к блоку', typeof top === 'number' && top >= 0 && top < 100, String(top))
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 2, mobile: true })
+  await sleep(400)
+  const bad = await run(`(() => {
+    const bad = [];
+    const page = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    if (page > 0) bad.push('прокрутка вбок ' + page + ' px');
+    for (const el of ${block}?.querySelectorAll('h2, h3, p, .btn') ?? []) {
+      const rect = el.getBoundingClientRect();
+      if (rect.left < 0 || rect.right > document.documentElement.clientWidth || el.scrollWidth > el.clientWidth) bad.push('вылезает: ' + el.textContent.slice(0, 30));
+      if (el.matches('.btn') && rect.height < 44) bad.push('ссылка ' + rect.height + ' px');
+    }
+    return bad;
+  })()`)
+  check('блок на 320 px — без прокрутки вбок, ссылка от 44 px', Array.isArray(bad) && bad.length === 0, (bad ?? ['замер не прошёл']).join('; '))
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+
+  const saved = flat(await run(`${block}?.querySelector('.year-part__head b')?.textContent ?? ''`))
+  await act(`byText('a', 'Открыть «Месяц»').click();`)
+  await sleep(900)
+  for (let at = 0; at < 24 && !has(await run(`document.querySelector('.month-row b').textContent`), 'март 2026'); at++) {
+    await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+    await sleep(200)
+  }
+  const onMonth = flat(await run(`document.querySelector('.block .big')?.textContent ?? ''`))
+  check('«Отложено» совпало с «Месяцем» того же месяца', saved === onMonth && /\d,\d\d/.test(saved), `${saved} — ${onMonth}`)
+
+  await go('/import')
+  check('ушли с экрана — блока больше нет', !(await run(`Boolean(${block})`)))
+  await examine(march)
+  check('тот же файл второй раз — «Добавлять нечего», блока нет', has(await screen(), 'Добавлять нечего') && !(await run(`Boolean(${block})`)))
+
+  // Память о получателе (Р-81) даёт список; негодный текст его убирает.
+  await examine(statement('2026-03-16', 0, [['САЛОН ПРОГОН 100.00 RUB', 100, 'Прочее']]))
+  const listed = await run(`Boolean(document.querySelector('.recalled')?.offsetParent)`)
+  await examine('это не файл')
+  check(
+    'негодный текст — ошибка, а списка «разнесены как раньше» от прошлого файла нет',
+    listed === true && (await run(`Boolean(document.querySelector('.import__plan .error'))`)) === true && !(await run(`Boolean(document.querySelector('.recalled'))`)),
+    `список был: ${listed}`,
+  )
+  await act(`byText('button', 'Закрыть').click();`)
   await sleep(300)
 }
 
