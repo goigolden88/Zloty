@@ -10,6 +10,7 @@ import { DemoSettings } from '../shared/ui/Demo.tsx'
 import { download } from '../shared/ui/deliver.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { InstallNote } from '../shared/ui/Install.tsx'
+import { NearbySetting } from '../shared/ui/Nearby.tsx'
 import { ReportBug } from '../shared/ui/Report.tsx'
 import { ReminderSettings } from '../shared/ui/ReminderSettings.tsx'
 import { SyncSettings } from '../shared/ui/SyncSettings.tsx'
@@ -63,10 +64,11 @@ function describe(error: unknown): string {
  * Настройки разделами, свёрнутыми: в них заходят за чем-то одним, и экран
  * читается как оглавление. Устройство — «Трапезы» и «Дневников».
  *
- * Разделов шесть: «Синхронизация», «Копия данных», «Напоминания», «Недавно
- * удалённое» (Я-54 «FamilyCore»), «Демо-данные» и «О приложении». Напоминания —
- * раздел ядра (Р-77); своё — о чём напоминать: месяц, который не внесён,
- * и регулярные, которых ещё нет. В демо «Синхронизации» нет — её прячет ядро.
+ * Разделов семь: «Синхронизация», «Копия данных», «Напоминания», «Рядом»
+ * (Р-85), «Недавно удалённое» (Я-54 «FamilyCore»), «Демо-данные» и
+ * «О приложении». Напоминания — раздел ядра (Р-77); своё — о чём напоминать:
+ * месяц, который не внесён, и регулярные, которых ещё нет. В демо нет
+ * «Синхронизации» — её прячет ядро — и «Рядом»: соседей там не показывают.
  */
 export function Settings() {
   const [state, setState] = useState<State>({ status: 'loading' })
@@ -99,6 +101,16 @@ export function Settings() {
       <Backup onChanged={load} />
 
       <ReminderSettings reminders={reminders} about={REMIND_ABOUT} />
+
+      {!db.demo && (
+        <Fold id="settings:nearby" title="Рядом" folded>
+          <NearbySetting />
+          <p className="muted">
+            Показ — только на этом устройстве. Соседи видят от «Злотых» один повод — «месяц не внесён» или
+            «регулярные не внесены» — без сумм и названий.
+          </p>
+        </Fold>
+      )}
 
       <RecentlyDeleted rows={deletedRows} soft={DELETED_SOFT} />
 

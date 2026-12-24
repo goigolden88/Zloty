@@ -3037,7 +3037,17 @@ async function scenario(profile) {
 
   await sortOutScenario()
 
+  await whatsNewScenario()
+
+  await nearbyScenario()
+
+  // Сосед лежит в общей базе и сейчас: проверка «в демо блока нет» — внутри.
   await demoScenario()
+
+  // Строка соседа — только для этих проверок: остальным она чужая.
+  await neighbour(null)
+  await reopen()
+  check('соседа в общей базе нет — нет и «Рядом», пустого заголовка тоже', !(await run(`Boolean(${NEARBY})`)) && !has(await screen(), 'Рядом'))
 
   // ── Незнакомый адрес открывает приложение, а не пустоту.
   await go('/nope')
@@ -3056,6 +3066,179 @@ async function scenario(profile) {
     `работник ${controlled ? 'управляет' : 'не управляет'} страницей`,
   )
   await offline(false)
+}
+
+/** «Месяц» после перезагрузки страницы — дочитанный: «Отложено» на экране. */
+async function reopen() {
+  await send('Page.navigate', { url: APP })
+  await waitFor(`document.body.innerText.toLowerCase().includes('отложено')`, 20_000)
+  // «Что нового» и «Рядом» читают базу сами и приходят позже месяца.
+  await sleep(700)
+}
+
+/**
+ * «Что нового» — над месяцем, а не вместо него (Р-85): много непрочитанного —
+ * строкой, одна запись — списком, и месяц на экране в обоих видах. «Понятно»
+ * убирает блок, выбранный месяц остаётся.
+ */
+async function whatsNewScenario() {
+  /** Отметка прочитанного в `settings`: с числом — записать, без него — прочитать. */
+  const seen = (value) =>
+    run(`(async () => {
+      const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+      const store = base.transaction('settings', 'readwrite').objectStore('settings');
+      const ask = ${value === undefined ? `store.get('seenChanges')` : `store.put({ key: 'seenChanges', value: ${value} })`};
+      const result = await new Promise((done, fail) => { ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+      base.close();
+      return ${value === undefined ? 'result?.value ?? null' : 'true'};
+    })()`)
+  const shownMonth = () => run(`document.querySelector('.month-row b')?.textContent ?? ''`)
+
+  await seen(0)
+  await reopen()
+  const folded = await screen()
+  check(
+    'много непрочитанного — строкой, и месяц на экране вместе с ней (Р-85)',
+    /Обновлений: \d+/.test(folded) && has(folded, 'Отложено'),
+    line(folded, 'Обновлений'),
+  )
+  check(
+    'и строка — над месяцем, под шапкой',
+    (await run(`(() => {
+      const block = document.querySelector('[aria-label="Что нового"]');
+      const after = (one, two) => Boolean(one && two && one.compareDocumentPosition(two) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return after(document.querySelector('.screen-head'), block) && after(block, document.querySelector('.month-row'));
+    })()`)) === true,
+  )
+  await act(`byText('button', 'Показать').click();`)
+  await sleep(400)
+  const opened = await screen()
+  check('«Показать» раскрывает список, «Отложено» на месте', has(opened, 'Что нового') && !has(opened, 'Обновлений:') && has(opened, 'Отложено'), line(opened, 'Что нового'))
+
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(400)
+  const chosen = await shownMonth()
+  await act(`byText('button', 'Понятно').click();`)
+  await sleep(500)
+  const read = await screen()
+  check('«Понятно» убирает блок, выбранный месяц прежний', !has(read, 'Что нового') && (await shownMonth()) === chosen, `${chosen} → ${await shownMonth()}`)
+  await reopen()
+  const quiet = await screen()
+  check('и после перезагрузки блока нет', !has(quiet, 'Что нового') && !has(quiet, 'Обновлений:') && has(quiet, 'Отложено'))
+
+  // «Понятно» записало последний id; id идут подряд — предпоследний на единицу меньше.
+  const last = await seen()
+  await seen(last - 1)
+  await reopen()
+  const one = await screen()
+  check(
+    'одна непрочитанная запись — сразу списком, и месяц под ней',
+    has(one, 'Что нового') && !has(one, 'Обновлений:') && has(one, 'Отложено') && one.toLowerCase().indexOf('что нового') < one.toLowerCase().indexOf('отложено'),
+    line(one, 'Что нового'),
+  )
+  await act(`byText('button', 'Понятно').click();`)
+  await sleep(500)
+  await reopen()
+  check('«Понятно» и перезагрузка — блока снова нет', !has(await screen(), 'Что нового') && (await seen()) === last, String(last))
+}
+
+/** Блок «Рядом» на странице — выражением. */
+const NEARBY = `document.querySelector('[aria-label="Рядом"]')`
+
+/**
+ * Строка соседа в общей базе `nearby` (Я-58 «FamilyCore»); null — убрать.
+ * База открывается без номера версии, свежая заводится как у ядра.
+ */
+function neighbour(value) {
+  return run(`(async () => {
+    const base = await new Promise((done, fail) => {
+      const ask = indexedDB.open('nearby');
+      ask.onupgradeneeded = () => ask.result.createObjectStore('apps', { keyPath: 'key' });
+      ask.onsuccess = () => done(ask.result);
+      ask.onerror = () => fail(ask.error);
+    });
+    const tx = base.transaction('apps', 'readwrite');
+    ${value === null ? `tx.objectStore('apps').delete('trapeza')` : `tx.objectStore('apps').put({ key: 'trapeza', value: ${JSON.stringify(value)} })`};
+    await new Promise((done, fail) => { tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+    base.close();
+  })()`)
+}
+
+/**
+ * «Рядом» (Р-85): сосед зовёт — строка под главным ответом нынешнего месяца,
+ * у прошлого её нет; выключатель в «Настройках» прячет и помнится. Строка
+ * соседа остаётся и после: с ней проверяется демо (`demoScenario`).
+ */
+async function nearbyScenario() {
+  await neighbour({
+    name: 'Трапеза',
+    path: '/Trapeza/',
+    computedOn: TODAY,
+    attention: [{ label: 'Приёмы без записи', count: 1, day: TODAY, link: '/' }],
+  })
+  await reopen()
+  await waitFor(NEARBY)
+  const row = await run(`${NEARBY}?.querySelector('a')?.innerText ?? ''`)
+  const link = await run(`(() => { const to = ${NEARBY}?.querySelector('a'); return to ? to.pathname + to.hash : ''; })()`)
+  check('сосед зовёт — строка «Рядом», ведёт на его экран (Р-85)', has(row, 'Трапеза: приёмы без записи · 1') && link === '/Trapeza/#/', `${row.replace(/\s+/g, ' ')} → ${link}`)
+  const around = await run(`(() => {
+    const title = (el) => el?.querySelector('h2')?.textContent.trim() ?? '';
+    const block = ${NEARBY};
+    return [title(block?.previousElementSibling), title(block?.nextElementSibling)];
+  })()`)
+  check(
+    'и стоит под ответом, перед «Из чего это вышло»',
+    /^(Отложено|Можно тратить до конца месяца)/.test(around?.[0] ?? '') && around?.[1] === 'Из чего это вышло',
+    String(around),
+  )
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 2, mobile: true })
+  await sleep(400)
+  const bad = await run(`(() => {
+    const bad = [];
+    const page = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    if (page > 0) bad.push('прокрутка вбок ' + page + ' px');
+    const rows = [...(${NEARBY}?.querySelectorAll('a') ?? [])];
+    if (rows.length !== 1) bad.push('строк ' + rows.length);
+    for (const el of rows) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height < 44) bad.push('строка ' + rect.height + ' px');
+      if (rect.left < 0 || rect.right > document.documentElement.clientWidth) bad.push('за краем окна');
+      if (el.scrollWidth > el.clientWidth) bad.push('надпись шире места');
+    }
+    return bad;
+  })()`)
+  check('«Рядом» на 320 px — без прокрутки вбок, строка от 44 px', Array.isArray(bad) && bad.length === 0, (bad ?? ['замер не прошёл']).join('; '))
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(500)
+  check('у прошлого месяца «Рядом» нет', has(await screen(), 'Из чего это вышло') && !(await run(`Boolean(${NEARBY})`)))
+  await act(`document.querySelector('[aria-label="Следующий месяц"]').click();`)
+  check('вернулись к нынешнему — строка снова на месте', await waitFor(NEARBY, 5000))
+
+  /** Раскрыть раздел «Рядом» в «Настройках» и нажать галочку. */
+  const toggle = async () => {
+    await go('/settings')
+    const box = `startsWith('.fold__btn', 'Рядом').closest('section').querySelector('input[type="checkbox"]')`
+    await act(`const head = startsWith('.fold__btn', 'Рядом'); if (head.getAttribute('aria-expanded') === 'false') head.click();`)
+    await sleep(400)
+    const text = await act(`return startsWith('.fold__btn', 'Рядом').closest('section').innerText;`)
+    await act(`${box}.click();`)
+    await sleep(400)
+    return text
+  }
+  const section = await toggle()
+  check('в «Настройках» — раздел «Рядом»: что видят соседи, без сумм и названий', has(section, 'только на этом устройстве') && has(section, 'без сумм и названий'), line(section, 'без сумм'))
+  await go('/')
+  await sleep(500)
+  check('выключили — «Рядом» на «Месяце» нет', has(await screen(), 'Отложено') && !(await run(`Boolean(${NEARBY})`)))
+  await reopen()
+  check('и после перезагрузки тоже', !(await run(`Boolean(${NEARBY})`)))
+  await toggle()
+  await reopen()
+  check('включили — строка вернулась', await waitFor(NEARBY, 5000))
 }
 
 /**
@@ -4007,6 +4190,14 @@ async function demoScenario() {
     !has(month, 'нет курса') && /по \d+ месяц\S*, без особых трат/.test(month),
     line(month, 'без особых трат'),
   )
+  // Сосед в общей базе есть (`nearbyScenario`), но рядом с выдуманным не показывается.
+  await sleep(500)
+  const demoMonth = await screen()
+  check(
+    'демо: ни «Рядом», ни «Что нового» (Р-85)',
+    !(await run(`Boolean(${NEARBY})`)) && !has(demoMonth, 'Рядом') && !has(demoMonth, 'Что нового') && !has(demoMonth, 'Обновлений:'),
+    line(demoMonth, 'Рядом'),
+  )
 
   // Прошлый месяц демо: чек кафе разделён на троих. Моё — суп 320 и треть
   // пиццы 690; лимонады и десерт взяли другие.
@@ -4110,6 +4301,10 @@ async function demoScenario() {
     'в демо «Синхронизации» в настройках нет, «Демо-данные» — с выходом',
     syncFold === false && has(settings, 'Выйти из демо'),
     line(settings, 'демо'),
+  )
+  check(
+    'в демо раздела «Рядом» в «Настройках» нет (Р-85)',
+    (await run(`[...document.querySelectorAll('.fold__btn')].some((el) => el.textContent.trim() === 'Рядом')`)) === false,
   )
   check('в демо ни одного запроса к GitHub — Я-44 «FamilyCore»', githubHits === hitsBefore, `запросов ${githubHits - hitsBefore}`)
 

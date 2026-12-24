@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SYNCED_STORES, type Account, type Category, type Currency, type Entry } from '../app/model.ts'
-import { askPeriod } from '../shared/core/ask.ts'
+import { ASK_SPANS, askPeriod, askSpans } from '../shared/core/ask.ts'
 import { formatPeriod } from '../shared/core/dates.ts'
 import { ASK_REPORT_PROMPT } from '../modules/ledger/report.ts'
 import { markdownExport, type Data } from '../registry.ts'
@@ -91,6 +91,19 @@ describe('вопросы «Спросить ИИ»', () => {
   it('три, id разные', () => {
     expect(ASK_QUESTIONS).toHaveLength(3)
     expect(new Set(ASK_QUESTIONS.map((each) => each.id)).size).toBe(3)
+  })
+
+  it('срок у каждого свой: квартал — где ищут повторы, месяц — у остальных (Р-85)', () => {
+    expect(Object.fromEntries(ASK_QUESTIONS.map((each) => [each.label, each.span]))).toEqual({
+      'Что улучшить': 'month',
+      'Куда уходят деньги': 'quarter',
+      'Почему изменился капитал': 'month',
+    })
+  })
+
+  it('«Всё время» не просит ни один — на экране его нет (Р-85)', () => {
+    expect(ASK_QUESTIONS.some((each) => each.span === 'all')).toBe(false)
+    expect(askSpans(ASK_QUESTIONS)).toEqual(ASK_SPANS)
   })
 
   it('«Почему изменился капитал» — по раскладке, без пересчёта, с большой строки', () => {

@@ -88,6 +88,7 @@ import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { DemoOffer } from '../shared/ui/Demo.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { Nearby } from '../shared/ui/Nearby.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { AskAiLink } from '../shared/screens/AskAi.tsx'
 import { WhatsNew } from '../shared/screens/WhatsNew.tsx'
@@ -123,10 +124,6 @@ export function Month() {
   const specials = useSpecials()
   const receipts = useReceipts()
   const [month, setMonth] = useState(() => monthOf(today()))
-
-  // В демо «Что нового» не показывается: демо-база с записями, но без
-  // отметки о прочитанном, и вместо «Месяца» открылся бы список изменений.
-  if (!db.demo && whatsNew.show.length > 0) return <WhatsNew changes={whatsNew.show} onDone={whatsNew.dismiss} />
 
   // Без периодов особый расход посчитался бы только по флагу (Р-55), а без
   // долгов и чеков операция за компанию — целиком (Р-31, Р-69): число вышло
@@ -170,6 +167,10 @@ export function Month() {
           (Я-45 «FamilyCore»), затем приветствие, пока база пуста и его не закрыли. */}
       <DemoOffer own={SYNCED_STORES} />
       {base.welcome && <Welcome onDone={base.dismissWelcome} empty={base.empty} />}
+
+      {/* Над месяцем, а не вместо него (Р-85). В демо не показывается: демо-база
+          с записями, но без отметки о прочитанном, и «новым» было бы всё. */}
+      {!db.demo && whatsNew.show.length > 0 && <WhatsNew changes={whatsNew.show} onDone={whatsNew.dismiss} />}
 
       {busy && <p className="muted">Считаю…</p>}
 
@@ -357,6 +358,10 @@ function Report({
           own={own}
         />
       )}
+
+      {/* Кто зовёт из соседних приложений (Р-85): под главным ответом и только
+          у нынешнего месяца — повод сегодняшний, к прошлым он не относится. */}
+      {month === monthOf(now) && <Nearby />}
 
       <div className="block">
         <h2>Из чего это вышло</h2>
