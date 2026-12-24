@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Currency, Entry, Rate } from '../../app/model.ts'
 import {
+  againstUsual,
   basisWords,
   DAYS_IN_MONTH,
+  deltaWords,
   growthByCategory,
   growthOf,
   GROWTH_MIN,
@@ -19,6 +21,8 @@ import {
   ratesToAsk,
   savingsRate,
   SAVINGS_TIMES_LIMIT,
+  spanBasis,
+  spanWords,
   toDate,
   usualMonth,
   USUAL_MONTHS,
@@ -720,26 +724,25 @@ describe('месяц, который ещё идёт (Р-22, Р-24)', () => {
     expect(report.over[0]?.now).toBe(0)
   })
 
-  it('обычное урезается до записанного срока, а не достраивается до месяца', () => {
+  it('итог периода урезается до записанного срока, а не достраивается до месяца', () => {
     expect(toDate(3000000, { passed: 15, elapsed: 22, total: 30, going: true })).toBe(1500000)
     expect(toDate(3000000, null)).toBe(3000000)
   })
 
   // Двадцатого числа любая категория «ниже обычного», и список отклонений
   // говорит о календаре, а не о тратах.
-  it('отклонение по категории считается от урезанного обычного', () => {
-    const list = [
-      entry({ kind: 'expense', amount: 3000000, date: '2026-06-10', categoryId: 'food' }),
-      entry({ kind: 'expense', amount: 3000000, date: '2026-07-10', categoryId: 'food' }),
-      entry({ kind: 'expense', amount: 3000000, date: '2026-08-10', categoryId: 'food' }),
-      entry({ kind: 'expense', amount: 1500000, date: '2026-09-05', categoryId: 'food' }),
-    ]
+  it('отклонение по категории считается от обычного к этому дню', () => {
+    const list = ['06', '07', '08'].flatMap((month) => [
+      entry({ kind: 'expense', amount: 1000000, date: `2026-${month}-10`, categoryId: 'food' }),
+      entry({ kind: 'expense', amount: 2000000, date: `2026-${month}-20`, categoryId: 'food' }),
+    ])
+    list.push(entry({ kind: 'expense', amount: 1000000, date: '2026-09-05', categoryId: 'food' }))
     const whole = overUsual(data(list), '2026-09')
     expect(whole.over[0]?.usual).toBe(3000000)
-    expect(whole.over[0]?.delta).toBe(-1500000)
+    expect(whole.over[0]?.delta).toBe(-2000000)
 
-    // Полмесяца прошло — обычное к этому дню тоже половина, и трата ровно
-    // в обычном темпе отклонением не считается вовсе.
+    // К пятнадцатому обычно потрачен миллион — не половина трёх, — и такая же
+    // трата отклонением не считается вовсе.
     const half = overUsual(data(list), '2026-09', { today: '2026-09-15' })
     expect(half.running).toEqual({ passed: 15, elapsed: 15, total: 30, going: true })
     expect(half.over).toEqual([])
@@ -757,6 +760,140 @@ describe('месяц, который ещё идёт (Р-22, Р-24)', () => {
   })
 })
 
+describe('обычно к этому дню — по датам прошлых месяцев (Р-76)', () => {
+  const RENT = 3500000
+  /** Один и тот же платёж в этот день каждого из месяцев. */
+  const monthly = (months: string[], day: string, amount: number, categoryId = 'home') =>
+    months.map((month) => entry({ kind: 'expense', amount, date: `${month}-${day}`, categoryId }))
+  const PAST = ['2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08']
+  const period = (amount: number, from: string, to: string) => entry({ kind: 'expense', amount, period: { from, to } })
+  const show = (amount: number) => String(amount)
+
+  /** «Обычно» так, как его берёт экран: отчёт месяца и наблюдения с его сроком. */
+  function onDay(entries: Entry[], month: string, today: string, through?: string) {
+    const report = monthReport(data(entries), month, today, through)
+    const seen = observations(data(entries), month, { running: report.running })
+    const usual = usualMonth(seen.list, seen.missing)
+    return { report, usual, against: usual && againstUsual(report, usual) }
+  }
+
+  it('квартплата второго числа: первого её не ждут, со второго она вся', () => {
+    const list = monthly(PAST, '02', RENT)
+    const usual = (today: string) => onDay(list, '2026-09', today).usual
+    expect(usual('2026-09-01')?.span).toBe(0)
+    for (const day of ['02', '05', '30']) expect(usual(`2026-09-${day}`)?.span).toBe(RENT)
+    // Сам обычный месяц от дня не зависит.
+    expect(usual('2026-09-01')?.monthly).toBe(RENT)
+  })
+
+  it('заплатил как всегда — «ровно как обычно», а не «больше на 29 166,67»', () => {
+    const { against } = onDay([...monthly(PAST, '02', RENT), ...monthly(['2026-09'], '02', RENT)], '2026-09', '2026-09-05')
+    expect(against).toEqual({ now: RENT, usual: RENT, delta: 0 })
+    expect(deltaWords(0, show)).toBe('ровно как обычно')
+    expect(deltaWords(0, show, 'обычного')).toBe('ровно как обычно')
+    expect(deltaWords(5, show)).toBe('больше на 5')
+    expect(deltaWords(-5, show, 'обычного')).toBe('меньше обычного на 5')
+  })
+
+  it('платёж 28-го двадцатого числа не ждут', () => {
+    const list = [...monthly(PAST, '28', RENT), ...monthly([...PAST, '2026-09'], '10', 100000, 'food')]
+    expect(onDay(list, '2026-09', '2026-09-20').against).toEqual({ now: 100000, usual: 100000, delta: 0 })
+    expect(onDay(list, '2026-09', '2026-09-28').against?.usual).toBe(RENT + 100000)
+  })
+
+  // Февраль кончается 28-го, а плата в январе бывает и 31-го.
+  it('последний день месяца — прошлые целиком, и число равно обычному месяцу', () => {
+    const list = [...monthly(['2025-12', '2026-01'], '31', RENT), ...monthly(['2026-02'], '10', 100000)]
+    expect(onDay(list, '2026-02', '2026-02-27').usual?.span).toBe(0)
+    const last = onDay(list, '2026-02', '2026-02-28')
+    expect(last.report.running?.passed).toBe(28)
+    expect(last.usual?.span).toBe(RENT)
+    expect(last.usual?.span).toBe(last.usual?.monthly)
+  })
+
+  it('прошлый месяц короче этого дня берётся весь', () => {
+    const list = [...monthly(['2026-02'], '28', RENT), ...monthly(['2026-01'], '31', RENT)]
+    // К тридцатому марта: февральский платёж вошёл, январский 31-го — ещё нет.
+    expect(onDay(list, '2026-03', '2026-03-30').usual?.span).toBe(RENT / 2)
+  })
+
+  it('прошедший месяц с неполной выпиской сравнивается к её последнему дню', () => {
+    const list = [...monthly(PAST, '18', RENT), ...monthly(PAST, '19', 700000), ...monthly(['2026-09'], '18', RENT)]
+    expect(onDay(list, '2026-09', '2026-10-05', '2026-09-18').against).toEqual({ now: RENT, usual: RENT, delta: 0 })
+  })
+
+  it('одни итоги периодов — доля по дням, как раньше', () => {
+    const { usual } = onDay([period(3000000, '2026-07-01', '2026-07-30')], '2026-09', '2026-09-15')
+    expect(usual?.monthly).toBe(3044000)
+    expect(usual?.span).toBe(1522000)
+    if (!usual) throw new Error('ожидался обычный месяц')
+    expect(spanBasis(usual)).toBe('по дням — у 1 периода')
+  })
+
+  it('месяцы — по датам, периоды — по дням, и в основании сказано и то и другое', () => {
+    const list = [...monthly(['2026-08'], '02', 1000000), ...monthly(['2026-08'], '20', 500000), period(3000000, '2026-06-01', '2026-06-30')]
+    const { usual } = onDay(list, '2026-09', '2026-09-15')
+    expect(usual?.monthly).toBe((1500000 + 3044000) / 2)
+    expect(usual?.span).toBe((1000000 + 1522000) / 2)
+    if (!usual) throw new Error('ожидался обычный месяц')
+    expect(spanBasis(usual)).toBe('по датам прошлых месяцев и по дням — у 1 периода')
+    expect(spanBasis({ ...usual, periods: 0 })).toBe('по датам прошлых месяцев')
+  })
+
+  it('округление одно — в конце, а не у каждого наблюдения', () => {
+    // Треть копейки у каждого из трёх: по отдельности они округлились бы до нуля.
+    const thirds: Observation[] = [1, 1, 1].map((amount) => ({
+      kind: 'period',
+      label: '',
+      end: '2026-07-30',
+      monthly: amount,
+      span: toDate(amount, { passed: 10, elapsed: 10, total: 30, going: true }),
+    }))
+    expect(usualMonth([...thirds, { kind: 'month', label: '2026-08', end: '2026-08-31', monthly: 1, span: 1 }])?.span).toBe(1)
+  })
+
+  it('редкая регулярная не возвращается и к этому дню', () => {
+    const osago = { ...entry({ kind: 'expense', amount: 1200000, date: '2026-08-03', categoryId: 'car' }), recurringId: 'r-osago' }
+    const running = monthShare('2026-09', '2026-09-05')
+    const seen = observations(data([...monthly(PAST, '02', RENT), osago]), '2026-09', { without: new Set(['r-osago']), running })
+    expect(usualMonth(seen.list)?.span).toBe(RENT)
+  })
+
+  it('записанных дней нет — сравнивать нечего', () => {
+    const list = [...monthly(PAST, '02', RENT), ...monthly(['2026-09'], '02', RENT)]
+    expect(onDay(list, '2026-09', '2026-09-05', '2026-08-31').against).toBeNull()
+  })
+
+  describe('по категориям', () => {
+    const past = [...monthly(PAST, '02', RENT), ...monthly(PAST, '28', 200000, 'phone'), ...monthly(['2026-08'], '03', 900000, 'tech')]
+
+    it('квартплата в срок отклонением не становится', () => {
+      const list = [...past, ...monthly(['2026-09'], '02', RENT)]
+      expect(overUsual(data(list), '2026-09', { today: '2026-09-05' }).over).toEqual([])
+    })
+
+    it('к этому дню обычно ничего, а трата уже есть — «обычно 0», а не «новое»', () => {
+      const list = [...past, ...monthly(['2026-09'], '02', RENT), ...monthly(['2026-09'], '04', 200000, 'phone')]
+      const report = overUsual(data(list), '2026-09', { today: '2026-09-05' })
+      expect(report.over).toEqual([{ categoryId: 'phone', now: 200000, usual: 0, delta: 200000, months: 6, seen: 6 }])
+      expect(report.fresh).toEqual([])
+      expect(spanWords(0, report.running)).toBe(' к этому дню')
+      expect(spanWords(RENT, report.running)).toBe(' за такой же срок')
+      expect(spanWords(RENT, null)).toBe('')
+    })
+
+    it('порог «реже половины месяцев» — по целым месяцам', () => {
+      const report = overUsual(data([...past, ...monthly(['2026-09'], '02', RENT)]), '2026-09', { today: '2026-09-01' })
+      expect(report.rare).toBe(1)
+    })
+
+    it('последний день — обычное по категории целиком', () => {
+      const report = overUsual(data(past), '2026-09', { today: '2026-09-30' })
+      expect(report.over.map((each) => [each.categoryId, each.usual])).toEqual([['home', RENT], ['phone', 200000]])
+    })
+  })
+})
+
 describe('рост обычного месяца (Р-28)', () => {
   function seen(monthly: number[]): Observation[] {
     return monthly.map((amount, at) => ({
@@ -764,6 +901,7 @@ describe('рост обычного месяца (Р-28)', () => {
       label: `2026-${String(at + 1).padStart(2, '0')}`,
       end: `2026-${String(at + 1).padStart(2, '0')}-28`,
       monthly: amount,
+      span: amount,
     }))
   }
 
@@ -805,10 +943,10 @@ describe('рост обычного месяца (Р-28)', () => {
   // Наблюдения приходят вперемешку: месяцы отдельно, периоды отдельно.
   it('наблюдения выстраиваются по дате конца, а не по порядку в списке', () => {
     const mixed: Observation[] = [
-      { kind: 'period', label: 'поздний', end: '2026-08-31', monthly: 120000 },
-      { kind: 'month', label: '2026-01', end: '2026-01-31', monthly: 100000 },
-      { kind: 'period', label: 'ранний', end: '2026-02-28', monthly: 100000 },
-      { kind: 'month', label: '2026-07', end: '2026-07-31', monthly: 120000 },
+      { kind: 'period', label: 'поздний', end: '2026-08-31', monthly: 120000, span: 120000 },
+      { kind: 'month', label: '2026-01', end: '2026-01-31', monthly: 100000, span: 100000 },
+      { kind: 'period', label: 'ранний', end: '2026-02-28', monthly: 100000, span: 100000 },
+      { kind: 'month', label: '2026-07', end: '2026-07-31', monthly: 120000, span: 120000 },
     ]
     const growth = growthOf(mixed)
     expect(growth?.early).toBe(100000)

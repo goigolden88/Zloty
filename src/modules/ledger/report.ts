@@ -25,8 +25,12 @@ import { formatDate, formatMonth, plural } from '../../shared/core/dates.ts'
 import { findCurrency, formatMoney } from '../money/money.ts'
 import type { Recorded } from './entries.ts'
 import {
+  againstUsual,
   basisWords,
+  deltaWords,
   provisional,
+  spanBasis,
+  spanWords,
   type CategoryGrowth,
   type Growth,
   type Missing,
@@ -286,23 +290,17 @@ function usualPart(input: ReportInput, show: Show): string[] {
 
   // Главное сравнение месяца: иду ли я быстрее обычного. На экране оно
   // стоит рядом с числом, и в отчёте без него беседе нечего сопоставить.
+  // Число то же, что на экране: оба берут его у `againstUsual` (Р-76).
   const running = input.report.running
-  const span = input.report.spanExpense
-  if (span.entries > 0) {
-    if (running === null) {
-      const against = usual.monthly
-      out.push(
-        `В этом месяце — ${show(span.amount)}, то есть ` +
-          `${span.amount > against ? 'больше' : 'меньше'} обычного на ${show(Math.abs(span.amount - against))}.`,
-      )
-    } else if (running.passed > 0) {
-      const against = Math.round((usual.monthly * running.passed) / running.total)
-      out.push(
-        `За ${running.passed} ${daysOf(running.passed)} месяца — ${show(span.amount)}, ` +
-          `а обычно за такой же срок — ${show(against)}: ` +
-          `${span.amount > against ? 'больше' : 'меньше'} на ${show(Math.abs(span.amount - against))}.`,
-      )
-    }
+  const against = againstUsual(input.report, usual)
+  if (against !== null) {
+    out.push(
+      running === null
+        ? `В этом месяце — ${show(against.now)}, то есть ${deltaWords(against.delta, show, 'обычного')}.`
+        : `За ${running.passed} ${daysOf(running.passed)} месяца — ${show(against.now)}, ` +
+            `а обычно за такой же срок — ${show(against.usual)}: ${deltaWords(against.delta, show)}` +
+            ` (обычное — ${spanBasis(usual)}).`,
+    )
   }
 
   if (input.excluded > 0) {
@@ -380,7 +378,7 @@ function overPart(input: ReportInput, show: Show): string[] {
     const sign = row.delta > 0 ? '+' : '−'
     out.push(
       `- ${nameOf(input, row.categoryId)}: ${sign}${show(Math.abs(row.delta))}` +
-        ` — обычно ${show(row.usual)}, встречалась в ${row.seen} из ${row.months} месяцев`,
+        ` — обычно ${show(row.usual)}${spanWords(row.usual, over.running)}, встречалась в ${row.seen} из ${row.months} месяцев`,
     )
   }
   for (const row of over.fresh) {
