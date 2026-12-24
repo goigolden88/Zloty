@@ -49,7 +49,7 @@ import { Fold } from '../shared/ui/Fold.tsx'
 import { friendSum } from '../summary/friend-shares.ts'
 import { withoutGoneEntry } from '../summary/receipt-links.ts'
 import { paidByOthers, payerProblem } from '../summary/receipt-split.ts'
-import { isHeld, receiptEntries, roomLinks } from '../summary/room-links.ts'
+import { isHeld, receiptEntries, roomLinks, untieHelps } from '../summary/room-links.ts'
 import { CopyText } from './CopyText.tsx'
 import { roomById } from './Debts.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
@@ -203,7 +203,7 @@ function RemoveRoom({ room, data, money }: { room: RoomRecord; data: DebtsData; 
           {held.all > 0 && (
             <p className="error">
               Связана с {held.all} {plural(held.all, ['операцией', 'операциями', 'операциями'])} учёта — удалить нельзя:
-              их доля перестанет считаться.{held.byReceipt < held.all && ' Сначала снимите связь в операциях.'}
+              их доля перестанет считаться.{untieHelps(held) && ' Сначала снимите связь в операциях.'}
             </p>
           )}
           {held.byReceipt > 0 && (

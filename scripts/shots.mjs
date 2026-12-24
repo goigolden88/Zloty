@@ -98,6 +98,8 @@ const SCREENS = [
   { name: 'toamount', path: '/entries', title: 'Операции', prepare: openToAmount, crop: `document.querySelector('.form')`, widths: [320, 390] },
   // «Разобрать» (Р-81): два получателя в «Прочем», у аптеки категория уже подсказана. Не записывается.
   { name: 'sortout', path: '/entries', title: 'Операции', prepare: openSortOut, crop: foldOf('Разобрать'), widths: [320, 390] },
+  // «Это мой счёт» с долларовым счётом: до записи сказано, какой суммы не хватает. Не записывается.
+  { name: 'ownforeign', path: '/entries', title: 'Операции', prepare: openOwnForeign, crop: foldOf('Разобрать'), widths: [320, 390] },
   // «Нашёл сам» (Р-82): «Связь» подорожала, «Звукотека» похожа на подписку. Второй — занятое название: отказ.
   { name: 'found', path: '/entries', title: 'Операции', prepare: () => openFold('Нашёл сам'), crop: foldOf('Нашёл сам'), widths: [320, 390] },
   { name: 'foundtaken', path: '/entries', title: 'Операции', prepare: openFoundTaken, crop: foldOf('Нашёл сам'), widths: [320, 390] },
@@ -124,10 +126,13 @@ const SCREENS = [
   // Аптека отнесена — строка с «Вернуть»; «Это мой счёт» у второй группы; ниже — операция без получателя
   // и перевод без второго счёта: обе внесены руками.
   { name: 'sortdone', path: '/entries', title: 'Операции', prepare: openSorted, crop: foldOf('Разобрать'), writes: true, widths: [320, 390] },
-  // Перевод другу (Р-75): операция, похожая на него, на «Месяце»; удаление траты друга и закрытой комнаты с такой тратой.
+  // Перевод другу (Р-75): операция, похожая на него, на «Месяце»; удаление траты друга и закрытой комнаты
+  // с такой тратой и связанным переводом.
   { name: 'monthlink', path: '/', title: 'Месяц', prepare: openTransferHint, crop: `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Из чего это вышло')`, writes: true, widths: [320, 390] },
   { name: 'roomdropspend', path: '/debts', title: 'Долги', prepare: openDropFriendSpend, crop: `[...document.querySelectorAll('li.line')].find((el) => el.textContent.trim().startsWith('Аренда беседки'))`, writes: true, widths: [320, 390] },
   { name: 'roomclosed', path: '/debts', title: 'Долги', prepare: openKeptRoom, crop: `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Удаление').closest('section')`, writes: true, widths: [320, 390] },
+  // Погашенная кредитка (Р-83): прошлый снимок — ноль, поле — снова «Отложенный платёж», вписан новый долг.
+  { name: 'paidcard', path: '/capital', title: 'Капитал', prepare: openPaidCard, crop: `document.querySelector('.snapshot-row')`, writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -453,6 +458,47 @@ async function openErased() {
   await waitFor(`[...document.querySelectorAll('.form .error')].some((el) => el.textContent.includes('как было или ноль?'))`, 'отказ')
 }
 
+/**
+ * Кредитка у первого счёта (Р-83): долг прошлым снимком, ноль — сегодняшним,
+ * и «Новый снимок» с новым долгом в её поле — он не записывается.
+ */
+let cardPaid = false
+async function openPaidCard() {
+  const owe = async (value) => {
+    await run(`(() => {
+      const field = [...document.querySelector('.snapshot-row').querySelectorAll('input[inputmode="decimal"]')].at(-1);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await settle()
+  }
+  const save = async () => {
+    await pressText('Записать снимок')
+    await waitFor(`!document.querySelector('.snapshot-row')`, 'снимок записан')
+    await settle()
+  }
+  await openSnapshot()
+  if (!cardPaid) {
+    await pressText('+ отложенный платёж (кредитка)')
+    await owe('12000')
+    await run(`(() => {
+      const field = document.querySelector('.form input[type="date"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '2026-08-31');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await save()
+    await openSnapshot()
+    // Сегодняшний снимок демо — без кредитки: часть добавляется и сюда.
+    await pressText('+ отложенный платёж (кредитка)')
+    await owe('0')
+    await save()
+    cardPaid = true
+    await openSnapshot()
+  }
+  await waitFor(`document.querySelector('.snapshot-row').textContent.includes('К возврату')`, 'поле погашенной кредитки')
+  await owe('3000')
+}
+
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */
 async function openNewSplit() {
   await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
@@ -611,6 +657,20 @@ async function openSortOut() {
   await settle()
 }
 
+/** «Это мой счёт» у первой группы и счёт в другой валюте. */
+async function openOwnForeign() {
+  await openFold('Разобрать')
+  await pressText('Это мой счёт')
+  await settle()
+  await run(`(() => {
+    const select = document.querySelector('.sort-item select');
+    const option = [...select.options].find((el) => el.textContent.trim() === 'Брокерский счёт');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, option.value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  await waitFor(`[...document.querySelectorAll('.sort-item .basis')].some((el) => el.textContent.includes('Сколько пришло'))`, 'строка о валюте')
+}
+
 /** «Завести» с названием, которое уже занято: отказ под полем. Не записывается. */
 async function openFoundTaken() {
   await openFold('Нашёл сам')
@@ -759,10 +819,21 @@ async function openDropFriendSpend() {
   await waitFor(`[...document.querySelectorAll('li.line .error')].some((el) => el.textContent.includes('уйдёт из расхода'))`, 'строка о доле')
 }
 
-/** «Дача» закрыта, «Удалить комнату» — отказ: своя доля в ней посчитана расходом. */
+/**
+ * «Дача» закрыта, «Удалить комнату» — отказ: держат и связанный перевод Ане,
+ * и своя доля в расходе — совета «снимите связь» нет.
+ */
 let dachaClosed = false
 async function openKeptRoom() {
   if (!dachaClosed) {
+    await moveTo('/', 'Месяц')
+    await openTransferHint()
+    await run(`(() => {
+      const row = [...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('Похоже на перевод'));
+      [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Связать').click();
+    })()`)
+    await waitFor(`![...document.querySelectorAll('li.line')].some((el) => el.textContent.includes('Похоже на перевод'))`, 'перевод связан')
+    await moveTo('/debts', 'Долги')
     await run(`(() => {
       const row = [...document.querySelectorAll('li.line')].find((el) => [...el.querySelectorAll('a')].some((link) => link.textContent.trim() === 'Дача'));
       [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Закрыть').click();

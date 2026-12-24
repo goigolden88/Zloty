@@ -5,7 +5,8 @@
  * **Стёртая сумма — вопрос: как было или ноль** (Р-78); без ответа не
  * пишется ничего. Пустое поле, где суммы и не было, — снимка нет. У счёта
  * с частями — поле на каждую часть; отложенный платёж вписывается суммой
- * к возврату, а хранится со знаком минус (Р-35).
+ * к возврату, а хранится со знаком минус (Р-35). Погашенный — ноль — им
+ * и остаётся: признак берётся из прошлых снимков (Р-83).
  *
  * Сохранить строку на дату, где у счёта уже есть снимок, — значит поправить
  * его: прежние записи этой даты уходят в надгробия, иначе две записи одной
@@ -60,10 +61,26 @@ export function draftRow(
         accountId: account.id,
         parts: used.map((each) => {
           const value = shownValue(Math.abs(each.amount), currency)
-          return { part: each.part ?? '', value, was: value, deferred: each.amount < 0 }
+          return { part: each.part ?? '', value, was: value, deferred: isDeferred(each, balances) }
         }),
       }
     })
+}
+
+/**
+ * Отложенный ли это платёж (Р-83). У ненулевой суммы говорит знак, а у нуля
+ * его нет: погашенная кредитка — та, чья последняя ненулевая сумма была
+ * к возврату. Не было такой суммы никогда — часть обычная.
+ */
+function isDeferred(found: Balance, balances: readonly Balance[]): boolean {
+  if (found.amount !== 0) return found.amount < 0
+  let last: Balance | null = null
+  for (const each of balances) {
+    if (each.deleted || each.amount === 0 || each.date > found.date) continue
+    if (each.accountId !== found.accountId || each.part !== found.part) continue
+    if (last === null || each.date > last.date) last = each
+  }
+  return last !== null && last.amount < 0
 }
 
 /** Добавить отложенный платёж к счёту: основная сумма становится частью со своим именем. */

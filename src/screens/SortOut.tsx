@@ -13,6 +13,7 @@ import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { OPERATION_FORMS } from '../summary/receipt-links.ts'
 import {
+  currencyNote,
   entriesWithReceipt,
   sortBack,
   sortInto,
@@ -354,6 +355,7 @@ function SortItem({
   const accounts = importableAccounts(ledger.accounts).filter((each) => !(from.size === 1 && from.has(each.id)))
   const tied = entries.flatMap((each) => tiedBy(each, withReceipt) ?? [])
   const only = tied[0]
+  const foreign = currencyNote(entries, accounts.find((each) => each.id === accountId), withReceipt)
 
   return (
     <li className="line sort-item">
@@ -381,6 +383,7 @@ function SortItem({
                 ))}
               </select>
             </label>
+            {foreign && <p className="basis">{foreign}</p>}
             <p className="muted">
               Станут переводами — не расход и не доход. Записи-пары на втором счёте не появится: одно движение — одна
               запись.
@@ -466,6 +469,7 @@ function TransferItem({ ledger, withReceipt, busy, put, entry }: Shared & { entr
   const [spent, setSpent] = useState(false)
   const accounts = importableAccounts(ledger.accounts).filter((each) => each.id !== entry.accountId)
   const tied = tiedBy(entry, withReceipt)
+  const foreign = currencyNote([entry], accounts.find((each) => each.id === accountId), withReceipt)
 
   return (
     <li className="line sort-item">
@@ -515,6 +519,7 @@ function TransferItem({ ledger, withReceipt, busy, put, entry }: Shared & { entr
                 ))}
               </select>
             </label>
+            {foreign && <p className="basis">{foreign}</p>}
             <div className="row row--wrap">
               <button
                 type="button"

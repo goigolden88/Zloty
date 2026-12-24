@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Category, Currency, Entry, Rate, Receipt } from '../app/model.ts'
 import { payeeMemory } from '../modules/ledger/payee.ts'
-import { sortBack, sortInto, sortOut } from './sort-out.ts'
+import { currencyNote, sortBack, sortInto, sortOut } from './sort-out.ts'
 
 /** Всё выдумано: получатели, счета, суммы (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
@@ -200,6 +200,41 @@ describe('перевод без второго счёта', () => {
     const made = sortInto(['1'], { categoryId: BEAUTY.id }, fresh([transfer, total]), NOW)
     expect(made.changes).toEqual([])
     expect(made.skipped[0]?.reason).toContain('покрыт итогом')
+  })
+})
+
+describe('выбран счёт в другой валюте — сказано до записи (Р-79)', () => {
+  const NONE = new Set<string>()
+  const transfer = without(op('1', { kind: 'transfer' }), 'categoryId')
+
+  it('расход и перевод без второго счёта: пришедшее неизвестно, где вписать — названо', () => {
+    for (const entry of [op('1'), transfer]) {
+      const note = currencyNote([entry], DOLLAR, NONE)
+      expect(note).toBe(
+        'Счёт в другой валюте (USD): сколько на него пришло, неизвестно. Впишите «Сколько пришло» через «Изменить» у операции.',
+      )
+      // Запись при этом не запрещена, и пришедшего в ней правда нет.
+      const after = sortInto(['1'], { accountId: DOLLAR.id }, fresh([entry]), NOW).changes[0]?.after
+      expect(after).toMatchObject({ kind: 'transfer', toAccountId: DOLLAR.id })
+      expect(after).not.toHaveProperty('toMoney')
+    }
+  })
+
+  it('поступление: неизвестно ушедшее, и переводом оно не станет — как и ответит запись', () => {
+    const came = op('1', { kind: 'income', categoryId: UNSORTED.id })
+    expect(currencyNote([came], DOLLAR, NONE)).toContain('сколько с него ушло, неизвестно, и переводом поступление не станет')
+    expect(sortInto(['1'], { accountId: DOLLAR.id }, fresh([came]), NOW).changes).toEqual([])
+  })
+
+  it('валюта та же или счёт не выбран — строки нет', () => {
+    expect(currencyNote([op('1')], GREEN, NONE)).toBeNull()
+    expect(currencyNote([op('1')], undefined, NONE)).toBeNull()
+  })
+
+  it('в группе — только те, что станут переводом в другой валюте, числом', () => {
+    const dollars = op('2', { accountId: DOLLAR.id, money: { amount: 1000, currency: 'USD' } })
+    expect(currencyNote([op('1'), dollars, op('3')], DOLLAR, NONE)).toContain('пришло у 2 операций из 3, неизвестно')
+    expect(currencyNote([op('1'), dollars], DOLLAR, new Set(['1']))).toBeNull()
   })
 })
 
