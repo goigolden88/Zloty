@@ -2913,6 +2913,39 @@ async function capitalScenario() {
   await writeCard('5000')
   check('новый долг вычтен из капитала, а не прибавлен', (await netNow()) === netBefore, `было ${netBefore}, стало ${await netNow()}`)
 
+  // Часть с нулём можно убрать (Р-94): кнопка только при нуле, капитал — как
+  // с нулевой частью, в новой форме её нет. Потом кредитка возвращается.
+  const BANK_ROW = `[...document.querySelectorAll('.snapshot-row')].find((row) => row.textContent.includes('Синий банк'))`
+  const bankRow = async () =>
+    JSON.parse(
+      await run(`JSON.stringify({ text: ${BANK_ROW}?.textContent ?? '', sums: [...(${BANK_ROW}?.querySelectorAll('input[inputmode="decimal"]') ?? [])].map((el) => el.value) })`),
+    )
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  const owing = await bankRow()
+  check('у части с суммой «Убрать часть» нет', owing.sums.length === 2 && !has(owing.text, 'Убрать часть'), owing.text)
+  await act(`set(${CARD}.querySelector('input[inputmode="decimal"]'), '0');`)
+  await sleep(300)
+  await act(`[...${BANK_ROW}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Убрать часть').click();`)
+  await sleep(300)
+  const dropped = await bankRow()
+  check(
+    'ноль → «Убрать часть»: поле ушло, строка не «как в прошлый раз»',
+    dropped.sums.join() === '12000' && !has(dropped.text, 'как в прошлый раз') && !has(dropped.text, 'Убрать часть'),
+    dropped.text,
+  )
+  await act(`byText('button', 'Записать снимок').click();`)
+  await sleep(900)
+  check('без части капитал тот же, что с нулём в ней', (await netNow()) === netPaid, `с нулём ${netPaid}, без части ${await netNow()}`)
+  await act(`byText('button', 'Новый снимок').click();`)
+  await sleep(500)
+  const nextRow = await bankRow()
+  check('в новой форме убранной части нет', nextRow.sums.join() === '12000' && !has(nextRow.text, 'К возврату'), nextRow.text)
+  await act(`[...${BANK_ROW}.querySelectorAll('button')].find((el) => el.textContent.includes('отложенный платёж')).click();`)
+  await sleep(300)
+  await writeCard('5000')
+  check('кредитка заведена снова — долг вычтен', (await netNow()) === netBefore, `было ${netBefore}, стало ${await netNow()}`)
+
   // Заметка к дате — руками.
   await act(`set(document.querySelector('.block textarea'), 'прогон: заметка руками');`)
   await sleep(200)
