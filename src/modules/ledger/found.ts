@@ -14,7 +14,8 @@
  *   месяц даты. Платёж тридцатого в коротком месяце приходит первого числа
  *   следующего — поэтому ряд ищется ещё раз со сдвигом на `DAY_SPREAD` дней;
  * — **цена** — сумма последнего оплаченного месяца против ожидаемой: месяц,
- *   оплаченный частями, складывается.
+ *   оплаченный частями, складывается. Одинаковые месяцы подряд — одна новая
+ *   цена: она названа, пока держится и на неё не ответили (Р-95).
  *
  * Каждый поиск — один проход по операциям: их тысячи, и он идёт на перерисовке.
  */
@@ -254,10 +255,11 @@ export type PriceChange = {
   recurring: Recurring
   /** Ожидаемая сумма. */
   was: Money
-  /** Сумма последнего оплаченного месяца. */
+  /** Новая цена — сумма последнего оплаченного месяца. */
   now: Money
-  /** Сумма предыдущего оплаченного. */
+  /** Сумма последнего оплаченного месяца перед новой ценой. */
   before: Money
+  /** Первый месяц новой цены. */
   month: string
   /** На сколько в год больше или меньше — без знака. */
   perYear: Money
@@ -265,7 +267,22 @@ export type PriceChange = {
 
 type Paid = { month: string; amount: number; count: number; foreign: boolean }
 
-/** Регулярные, у которых последний платёж разошёлся с ожидаемым. */
+/**
+ * Оплаченные месяцы по порядку. Текущий, где частей и денег пока меньше, чем
+ * в прошлый раз, не в счёт: его ещё доплатят.
+ */
+function settledMonths(months: Iterable<Paid>, now: string): Paid[] {
+  const settled: Paid[] = []
+  for (const each of [...months].sort((a, b) => a.month.localeCompare(b.month))) {
+    const before = settled.at(-1)
+    const comparable = before && !before.foreign && !each.foreign
+    if (each.month >= now && comparable && each.count < before.count && each.amount < before.amount) continue
+    settled.push(each)
+  }
+  return settled
+}
+
+/** Регулярные, у которых новая цена держится и разошлась с ожидаемой (Р-95). */
 export function findPriceChanges(
   data: Pick<RecurringData, 'recurring' | 'categories' | 'entries'>,
   today: string,
@@ -293,21 +310,26 @@ export function findPriceChanges(
 
   const found: PriceChange[] = []
   for (const { recurring, months } of templates.values()) {
-    const [last, before] = [...months.values()].sort((a, b) => b.month.localeCompare(a.month))
-    if (!last || !before || last.foreign || before.foreign) continue
+    const paid = settledMonths(months.values(), now)
+    const last = paid.at(-1)
+    if (!last || last.foreign) continue
     const { amount: was, currency } = recurring.expected
     if (changePercent(was, last.amount) < PRICE_PERCENT) continue
-    const more = last.amount > was
-    if (more ? last.amount <= before.amount : last.amount >= before.amount) continue
-    // Месяц ещё идёт, а частей пока меньше, чем в прошлый раз: доплатят.
-    if (!more && last.month >= now && last.count < before.count) continue
-    if (seen[recurring.id] === priceMark(last.month, last.amount)) continue
+    // Одинаковые месяцы подряд — одна цена; сравнивается с тем, что было до неё.
+    const changedAt = paid.findLastIndex((each) => each.foreign || each.amount !== last.amount)
+    const before = paid[changedAt]
+    const same = paid.slice(changedAt + 1)
+    const first = same[0]
+    if (!before || before.foreign || !first) continue
+    if (last.amount > was ? last.amount < before.amount : last.amount > before.amount) continue
+    // Любой месяц этой цены: выписка за прошлое могла сдвинуть первый.
+    if (same.some((each) => seen[recurring.id] === priceMark(each.month, each.amount))) continue
     found.push({
       recurring,
       was: recurring.expected,
       now: { amount: last.amount, currency },
       before: { amount: before.amount, currency },
-      month: last.month,
+      month: first.month,
       perYear: { amount: Math.round((Math.abs(last.amount - was) * 12) / recurring.every.months), currency },
     })
   }
@@ -335,13 +357,13 @@ export const FOUND_KEYS = { refused: 'foundNotSubscriptions', seen: 'foundPriceS
 
 type Settings = Pick<KeyValue, 'get' | 'set'>
 
-/** «Понятно» — про этот месяц и эту сумму: следующее изменение скажется снова. */
+/** «Понятно» — про первый месяц новой цены и её сумму: следующее изменение скажется снова. */
 const priceMark = (month: string, amount: number) => `${month}:${amount}`
 
 export type FoundMemory = {
   /** Ключи получателей, о которых сказано «Не подписка». */
   refused: ReadonlySet<string>
-  /** По id регулярной — месяц и сумма, о которых сказано «Понятно». */
+  /** По id регулярной — первый месяц новой цены и сумма, о которых сказано «Понятно». */
   seen: Readonly<Record<string, string>>
 }
 

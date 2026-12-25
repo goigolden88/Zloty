@@ -15,7 +15,7 @@ import {
 } from '../modules/ledger/found.ts'
 import type { LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
-import { formatDateLong, formatMonth, plural, today } from '../shared/core/dates.ts'
+import { formatDateLong, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { entriesWithReceipt } from '../summary/sort-out.ts'
@@ -23,9 +23,12 @@ import { entriesWithReceipt } from '../summary/sort-out.ts'
 /** Сколько строк показать сразу: блок стоит над операциями месяца и не должен их отодвигать. */
 const SHOWN = 3
 
+/** «сентября 2025» — после «с». */
+const monthAfterSince = (month: string) => formatDateLong(`${month}-01`).split(' ').slice(1).join(' ')
+
 /** «с сентября», а в другом году — «с сентября 2025». */
 function sinceMonth(month: string, day: string): string {
-  const [, name = '', year = ''] = formatDateLong(`${month}-01`).split(' ')
+  const [name = '', year = ''] = monthAfterSince(month).split(' ')
   return year === day.slice(0, 4) ? name : `${name} ${year}`
 }
 
@@ -256,7 +259,7 @@ function PriceRow({
         <b>{one.recurring.name}</b>: было {moneyText(ledger, one.was)}, стало {!more && 'меньше — '}
         {moneyText(ledger, one.now)} — на {moneyText(ledger, one.perYear)} в год {more ? 'больше' : 'меньше'}
         <div className="muted">
-          {more ? 'Подорожала' : 'Подешевела'} · по списанию за {formatMonth(one.month)}, до него —{' '}
+          {more ? 'Подорожала' : 'Подешевела'} · с {monthAfterSince(one.month)}, до этого —{' '}
           {moneyText(ledger, one.before)}
         </div>
       </div>
