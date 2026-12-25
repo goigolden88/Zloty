@@ -53,6 +53,8 @@ import { isHeld, receiptEntries, roomLinks, untieHelps } from '../summary/room-l
 import { CopyText } from './CopyText.tsx'
 import { roomById } from './Debts.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
+import { closing, FORM, useTyped } from './typed.ts'
+import { differs, leaveQuietly } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 
 /** Чем показать чек у траты, за которую платил другой (Р-71). */
@@ -179,7 +181,8 @@ function RemoveRoom({ room, data, money }: { room: RoomRecord; data: DebtsData; 
     await db.putMany('roomTransfers', removal.transfers)
     await db.putMany('roomEvents', removal.events)
     await db.put('rooms', removal.room)
-    navigate('/debts')
+    // Рядом с кнопкой живы формы трат и переводов: спросили бы о комнате, которой уже нет.
+    leaveQuietly(() => navigate('/debts'))
   }
 
   return (
@@ -534,7 +537,9 @@ function EventCard({
             money={money}
             receipt={receiptOfSpend(spend)}
             checks={checks}
-            onEdit={setEditing}
+            onEdit={(next) =>
+              next.id === editing?.id ? setEditing(next) : closing([FORM.spend(event.id)], () => setEditing(next))
+            }
           />
         ))}
       </ul>
@@ -667,7 +672,12 @@ function SpendLine({
         ) : (
           <>
             {receipt && (
-              <button type="button" className="btn" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
+              <button
+                type="button"
+                className="btn"
+                aria-expanded={lines}
+                onClick={() => closing([FORM.split(receipt.id)], () => setLines((was) => !was))}
+              >
                 Чек
               </button>
             )}
@@ -700,6 +710,9 @@ function EventForm({
   const [name, setName] = useState(record?.name ?? '')
   const [date, setDate] = useState(record?.date ?? today())
   const [chosen, setChosen] = useState<string[]>(record ? [...record.personIds] : [...room.personIds])
+  const typed = { name, date, ids: [...chosen].sort() }
+  const [opened] = useState(typed)
+  useTyped(FORM.event, differs(opened, typed))
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
@@ -819,6 +832,9 @@ function SpendForm({
     }
     return out
   })
+  const now = { title, date, payerId, amount, mode, ids: [...chosen].sort(), typed }
+  const [opened] = useState(now)
+  useTyped(FORM.spend(event.id), differs(opened, now))
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
@@ -967,6 +983,8 @@ function Transfers({
   const [toId, setToId] = useState(room.personIds[1] ?? '')
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
+  // «Отмена» полей не чистит, поэтому `adding`; «Кто» и «Кому» стоят сами — не набранное.
+  useTyped(FORM.transfer, adding && differs({}, { amount, note }))
   const [error, setError] = useState('')
   // Какой перевод ждёт второго нажатия «Точно удалить».
   const [sure, setSure] = useState<string | null>(null)

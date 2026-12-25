@@ -93,6 +93,7 @@ import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { DemoOffer } from '../shared/ui/Demo.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { differs } from '../shared/ui/leave.ts'
 import { Nearby } from '../shared/ui/Nearby.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { AskAiLink } from '../shared/screens/AskAi.tsx'
@@ -104,6 +105,7 @@ import { FetchRates } from './FetchRates.tsx'
 import { MissingNote } from './MissingNote.tsx'
 import { freshDebts, ReceiptSplit } from './ReceiptSplit.tsx'
 import { SpendableBlock } from './SpendableBlock.tsx'
+import { closing, FORM, useTyped } from './typed.ts'
 import { Welcome } from './Welcome.tsx'
 import { YearBlock } from './YearBlock.tsx'
 
@@ -896,10 +898,12 @@ function SpecialsBlock({ list, month }: { list: readonly SpecialPeriod[]; month:
               <SpecialPeriodLine
                 key={each.id}
                 period={each}
-                onEdit={() => {
-                  setAdding(false)
-                  setEditing(each.id)
-                }}
+                onEdit={() =>
+                  closing([FORM.special], () => {
+                    setAdding(false)
+                    setEditing(each.id)
+                  })
+                }
               />
             ),
           )}
@@ -912,10 +916,12 @@ function SpecialsBlock({ list, month }: { list: readonly SpecialPeriod[]; month:
           <button
             type="button"
             className="btn"
-            onClick={() => {
-              setEditing(null)
-              setAdding(true)
-            }}
+            onClick={() =>
+              closing([FORM.special], () => {
+                setEditing(null)
+                setAdding(true)
+              })
+            }
           >
             + Особый период
           </button>
@@ -1176,6 +1182,9 @@ function SpecialForm({
   const [from, setFrom] = useState(record?.from ?? start)
   const [to, setTo] = useState(record?.to ?? start)
   const [title, setTitle] = useState(record?.title ?? '')
+  // С чем открылась, а не `start`: он меняется с месяцем на экране (Р-97).
+  const [opened] = useState({ from, to, title })
+  useTyped(FORM.special, differs(opened, { from, to, title }))
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60).
   const { busy, once } = useOnce()

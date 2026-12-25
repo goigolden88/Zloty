@@ -7,6 +7,7 @@ import { selfOf, type DebtsData } from '../modules/debts/summary.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { formatDate, nowIso } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
+import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { linkNote } from '../summary/links.ts'
 import { quantityText, receiptTitle } from '../summary/receipt-links.ts'
@@ -28,6 +29,7 @@ import {
 } from '../summary/receipt-split.ts'
 import { receiptText } from '../summary/receipt-text.ts'
 import { CopyText } from './CopyText.tsx'
+import { FORM, useTyped } from './typed.ts'
 
 /** Долги из базы, а не с экрана: второй тап приходит раньше перерисовки (Р-60). */
 export async function freshDebts(): Promise<SplitDebts> {
@@ -212,6 +214,18 @@ function SplitForm({
   const [roomPick, setRoomPick] = useState<string | null>(start.place?.roomId ?? null)
   const [roomName, setRoomName] = useState<string | null>(null)
   const [eventPick, setEventPick] = useState<string>(start.place?.eventId ?? NEW)
+  // Порядок отметок — не правка: сняли и отметили снова — всё как было (Р-97).
+  const typed = {
+    ids: [...chosen].sort(),
+    marks: marks.map((line) => [...line].sort((a, b) => a.personId.localeCompare(b.personId))),
+    name,
+    payerPick,
+    roomPick,
+    roomName,
+    eventPick,
+  }
+  const [opened] = useState(typed)
+  useTyped(FORM.split(receipt.id), differs(opened, typed))
   const [personError, setPersonError] = useState('')
   const [error, setError] = useState('')
   const { busy, once } = useOnce()

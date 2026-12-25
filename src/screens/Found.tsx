@@ -17,8 +17,10 @@ import type { LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { formatDateLong, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { entriesWithReceipt } from '../summary/sort-out.ts'
+import { FORM, useTyped } from './typed.ts'
 
 /** Сколько строк показать сразу: блок стоит над операциями месяца и не должен их отодвигать. */
 const SHOWN = 3
@@ -200,6 +202,8 @@ function SubscriptionRow({
   onRefuse: () => void
 }) {
   const [name, setName] = useState(one.name)
+  // Регулярная уже есть — поля имени нет, и терять нечего.
+  useTyped(FORM.subscription, !one.twin && differs(one.name, name))
   const times = one.charges.length
   const account = nameOf(ledger.accounts, one.accountId)
   const category = nameOf(ledger.categories, one.categoryId)

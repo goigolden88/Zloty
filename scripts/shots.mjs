@@ -102,6 +102,8 @@ const SCREENS = [
   { name: 'checks', path: '/capital', title: 'Капитал', prepare: () => openFold('Сверка с записями'), crop: foldOf('Сверка с записями'), widths: [320, 390] },
   // Перевод между валютами: «Сколько пришло» (Р-79). Не записывается.
   { name: 'toamount', path: '/entries', title: 'Операции', prepare: openToAmount, crop: `document.querySelector('.form')`, widths: [320, 390] },
+  // «Назад» поверх набранной операции (Р-97): окно вопроса. Не записывается.
+  { name: 'leave', path: '/entries', title: 'Операции', prepare: openLeave, crop: `document.querySelector('dialog.leave')`, widths: [320, 390] },
   // «Разобрать» (Р-81): два получателя в «Прочем», у аптеки категория уже подсказана. Не записывается.
   { name: 'sortout', path: '/entries', title: 'Операции', prepare: openSortOut, crop: foldOf('Разобрать'), widths: [320, 390] },
   // «Это мой счёт» с долларовым счётом: до записи сказано, какой суммы не хватает. Не записывается.
@@ -190,6 +192,13 @@ const PIN_CLOCK = `(() => {
   Pinned.UTC = Real.UTC;
   globalThis.Date = Pinned;
 })();`
+
+/**
+ * Следующий экран открывается поверх набранного нарочно: приложение попросило
+ * бы браузер переспросить (Р-97), а без человека за экраном тот пишет ошибку.
+ * Слушатель встаёт раньше приложения; сам вопрос проверяет прогон.
+ */
+const DROP_TYPED = `addEventListener('beforeunload', (event) => event.stopImmediatePropagation(), true);`
 
 // ─── Браузер ───────────────────────────────────────────────────────────────
 
@@ -652,6 +661,20 @@ async function openNeedForeign() {
   await makeForeign()
   await moveTo('/', 'Месяц')
   await waitFor(`${blockOf('Какой доход мне нужен')}?.textContent.includes('реже раза в месяц')`, 'доля годовой')
+}
+
+/** «Внести», сумма и «Назад»: приложение спрашивает о набранном. */
+async function openLeave() {
+  await pressText('Внести')
+  await waitFor(`document.querySelector('input[placeholder="1234,56"]')`, 'форма операции')
+  await run(`(() => {
+    const amount = document.querySelector('input[placeholder="1234,56"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(amount, '450');
+    amount.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await settle()
+  await run('history.back()')
+  await waitFor(`document.querySelector('dialog.leave[open]')`, 'вопрос о набранном')
 }
 
 /** Чек прошлого месяца, который ещё не разделён: форма с двумя людьми и выбором комнаты. */
@@ -1329,6 +1352,7 @@ try {
   await connect(await pageSocket())
   for (const domain of ['Runtime', 'Page', 'Network', 'Log']) await send(`${domain}.enable`)
   await send('Page.addScriptToEvaluateOnNewDocument', { source: PIN_CLOCK })
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: DROP_TYPED })
   // Тема и анимация — не от настроек компьютера, на котором снимают.
   await send('Emulation.setEmulatedMedia', {
     features: [
