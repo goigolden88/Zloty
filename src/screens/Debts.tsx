@@ -29,7 +29,9 @@ import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount } from '../modules/money/money.ts'
 import { formatDateLoose, monthName, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import { closing, FORM, useTyped } from './typed.ts'
 
 /**
  * «Долги» — кто мне должен, кому я, и что лежит в комнатах (Р-01, Р-30).
@@ -340,6 +342,7 @@ function ClosedByMonth<T>({
 function LoanLine({ loan, data, ledger }: { loan: Loan; data: DebtsData; ledger: LedgerData }) {
   const [paying, setPaying] = useState(false)
   const [amount, setAmount] = useState('')
+  useTyped(FORM.repayment, paying && differs('', amount))
   const [error, setError] = useState('')
   const [sure, setSure] = useState(false)
   // Одна запись за раз (Р-60).
@@ -453,6 +456,9 @@ function LoanForm({
   const [code, setCode] = useState('code' in base ? base.code : (ledger.currencies[0]?.code ?? ''))
   const [date, setDate] = useState(today())
   const [note, setNote] = useState('')
+  const now = { personId, direction, amount, code, date, note }
+  const [opened] = useState(now)
+  useTyped(FORM.loan, differs(opened, now))
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
@@ -639,6 +645,9 @@ function RoomForm({
   const [name, setName] = useState('')
   const [code, setCode] = useState('code' in base ? base.code : (ledger.currencies[0]?.code ?? ''))
   const [chosen, setChosen] = useState<string[]>(me ? [me.id] : [])
+  const typed = { name, code, ids: [...chosen].sort() }
+  const [opened] = useState(typed)
+  useTyped(FORM.room, differs(opened, typed))
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
@@ -712,6 +721,10 @@ function People({ data }: { data: DebtsData }) {
     setAdding(false)
   }
 
+  // «Изменить» у того же человека форму не закрывает — спрашивать не о чем (Р-97).
+  const edit = (person: Person) =>
+    person.id === editing?.id ? setEditing(person) : closing([FORM.person], () => setEditing(person))
+
   // Умолчание не зависит от числа людей: иначе блок сворачивался бы сам
   // в тот момент, когда появляется первый человек, — вместе с кнопкой
   // «Завести». Что свёрнуто, помнит устройство.
@@ -731,7 +744,7 @@ function People({ data }: { data: DebtsData }) {
               {person.self && <span className="muted"> · это вы</span>}
             </div>
             <div className="row row--wrap">
-              <button type="button" className="btn" onClick={() => setEditing(person)}>
+              <button type="button" className="btn" onClick={() => edit(person)}>
                 Изменить
               </button>
             </div>
@@ -779,6 +792,8 @@ function PersonForm({
   const [name, setName] = useState(record?.name ?? '')
   const [self, setSelf] = useState(record?.self === true)
   const [starred, setStarred] = useState(record?.starred === true)
+  const [opened] = useState({ name, self, starred })
+  useTyped(FORM.person, differs(opened, { name, self, starred }))
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 

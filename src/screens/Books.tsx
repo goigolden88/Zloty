@@ -41,7 +41,9 @@ import { GOODS_FORMS } from '../modules/receipts/import.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, monthOf, plural, today } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import { closing, FORM, useTyped } from './typed.ts'
 import { waitingOffer, WaitingReceipts, type WaitingOffer } from './WaitingReceipts.tsx'
 
 /**
@@ -126,6 +128,10 @@ function Accounts({ data }: { data: LedgerData }) {
     else setAdding(true)
   }
 
+  // «Изменить» у того же счёта форму не закрывает — спрашивать не о чем (Р-97).
+  const edit = (account: Account) =>
+    account.id === editing?.id ? open(account) : closing([FORM.account], () => open(account))
+
   return (
     <Fold id="books:accounts" title="Счета" summary={<span className="muted">{count(live.length, ['счёт', 'счёта', 'счетов'])}</span>}>
       <p className="muted">
@@ -168,7 +174,7 @@ function Accounts({ data }: { data: LedgerData }) {
               >
                 ↓
               </button>
-              <button type="button" className="btn" onClick={() => open(account)}>
+              <button type="button" className="btn" onClick={() => edit(account)}>
                 Изменить
               </button>
               <button type="button" className="btn" onClick={() => void db.put('accounts', setArchived(account, true))}>
@@ -264,6 +270,8 @@ function AccountForm({
 
   // «Выписок не будет» (Р-73) — у счёта истории флажка нет: чеков на нём не бывает.
   const draft: AccountDraft = { name, currency, kind, ledgerOnly, cash: !ledgerOnly && cash, paused: pausable && paused }
+  const [opened] = useState(draft)
+  useTyped(FORM.account, differs(opened, draft))
 
   async function submit() {
     const problem = accountProblem(data, draft, record?.id)
@@ -393,6 +401,7 @@ function Categories({ data }: { data: LedgerData }) {
 
 function CategorySide({ data, side, title }: { data: LedgerData; side: Category['side']; title: string }) {
   const [name, setName] = useState('')
+  useTyped(FORM.category, differs('', name))
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<Category | null>(null)
   // Одна запись за раз (Р-60): у добавления и переименования флаг общий.
@@ -432,6 +441,12 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
+  /** Открыть поле имени у категории или закрыть его; отказ прежнему имени уходит вместе с ним. */
+  function showRename(record: Category | null) {
+    setEditing(record)
+    setError('')
+  }
+
   return (
     <Fold id={`books:categories:${side}`} title={title} sub summary={<span className="muted">{live.length}</span>}>
       {live.length === 0 && <p className="muted">Пусто. Категории можно не заводить заранее — импорт заведёт недостающие сам.</p>}
@@ -441,20 +456,24 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
           <li key={each.id} className="line">
             {editing?.id === each.id ? (
               <RenameField
+                form={FORM.rename(side)}
                 value={each.name}
                 onSave={(next) => void rename(each, next)}
-                onCancel={() => {
-                  setEditing(null)
-                  setError('')
-                }}
+                onCancel={() => showRename(null)}
               />
             ) : (
               <div className="line__main">{each.name}</div>
             )}
             <div className="row row--wrap">
-              <button type="button" className="btn" onClick={() => setEditing(editing?.id === each.id ? null : each)}>
-                {editing?.id === each.id ? 'Не менять' : 'Переименовать'}
-              </button>
+              {editing?.id === each.id ? (
+                <button type="button" className="btn" onClick={() => showRename(null)}>
+                  Не менять
+                </button>
+              ) : (
+                <button type="button" className="btn" onClick={() => closing([FORM.rename(side)], () => showRename(each))}>
+                  Переименовать
+                </button>
+              )}
               <button type="button" className="btn" onClick={() => void moveCategory(data.categories, each.id, -1)} disabled={at === 0} aria-label="Выше">
                 ↑
               </button>
@@ -504,6 +523,7 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
 function GoodsCategories() {
   const receipts = useReceipts()
   const [name, setName] = useState('')
+  useTyped(FORM.category, differs('', name))
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   // Одна запись за раз (Р-60): у добавления, переименования и архива флаг общий.
@@ -531,14 +551,19 @@ function GoodsCategories() {
     if (await write((fresh) => goodsToWrite(fresh, name))) setName('')
   }
 
-  async function rename(id: string, current: string, next: string) {
-    setEditing(null)
-    // Поле закрылось без правки — писать нечего: стартовая не получает
-    // запись от одного взгляда.
-    if (next.trim().replace(/\s+/g, ' ') === current) return
-    const problem = goodsProblem(receipts.goods, next, id)
-    if (problem) return setError(problem)
+  /** Открыть поле имени у категории или закрыть его; отказ прежнему имени уходит вместе с ним. */
+  function showRename(id: string | null) {
+    setEditing(id)
     setError('')
+  }
+
+  async function rename(id: string, current: string, next: string) {
+    // Имя прежнее — писать нечего: стартовая не получает запись от одного взгляда.
+    if (next.trim().replace(/\s+/g, ' ') === current) return showRename(null)
+    const problem = goodsProblem(receipts.goods, next, id)
+    // Имя не принято — поле остаётся с набранным (Р-98).
+    if (problem) return setError(problem)
+    showRename(null)
     await write((fresh) => goodsToWrite(fresh, next, id))
   }
 
@@ -569,12 +594,10 @@ function GoodsCategories() {
               <li key={each.id} className="line">
                 {editing === each.id ? (
                   <RenameField
+                    form={FORM.rename('goods')}
                     value={each.name}
                     onSave={(next) => void rename(each.id, each.name, next)}
-                    onCancel={() => {
-                      setEditing(null)
-                      setError('')
-                    }}
+                    onCancel={() => showRename(null)}
                   />
                 ) : (
                   <div className="line__main">
@@ -584,9 +607,19 @@ function GoodsCategories() {
                 )}
                 {each.id !== OTHER_GOODS_ID && (
                   <div className="row row--wrap">
-                    <button type="button" className="btn" onClick={() => setEditing(editing === each.id ? null : each.id)}>
-                      {editing === each.id ? 'Не менять' : 'Переименовать'}
-                    </button>
+                    {editing === each.id ? (
+                      <button type="button" className="btn" onClick={() => showRename(null)}>
+                        Не менять
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => closing([FORM.rename('goods')], () => showRename(each.id))}
+                      >
+                        Переименовать
+                      </button>
+                    )}
                     <button type="button" className="btn" disabled={busy} onClick={() => void archive(each.id, true)}>
                       В архив
                     </button>
@@ -633,17 +666,21 @@ function GoodsCategories() {
   )
 }
 
-/** Поле переименования: сохраняется по Enter, закрывается по Esc. */
+/** Поле переименования: сохраняется по Enter и по уходу с него, закрывается по Esc. */
 function RenameField({
+  form,
   value,
   onSave,
   onCancel,
 }: {
+  /** Под каким именем поле говорит о несохранённом (Р-97). */
+  form: string
   value: string
   onSave: (next: string) => void
   onCancel: () => void
 }) {
   const [text, setText] = useState(value)
+  useTyped(form, differs(value, text))
   return (
     <input
       className="line__main"
@@ -683,6 +720,10 @@ function Recurrings({ data }: { data: LedgerData }) {
     setAdding(false)
     return null
   }
+
+  // «Изменить» у того же шаблона форму не закрывает — спрашивать не о чем (Р-97).
+  const edit = (record: Recurring) =>
+    record.id === editing?.id ? setEditing(record) : closing([FORM.recurring], () => setEditing(record))
 
   return (
     <Fold
@@ -726,7 +767,7 @@ function Recurrings({ data }: { data: LedgerData }) {
                 </>
               ) : (
                 <>
-                  <button type="button" className="btn" onClick={() => setEditing(each)}>
+                  <button type="button" className="btn" onClick={() => edit(each)}>
                     Изменить
                   </button>
                   <button type="button" className="btn" onClick={() => setSure(each.id)}>
@@ -788,6 +829,9 @@ function RecurringForm({
   const [everyMonths, setEveryMonths] = useState(record?.every.months ?? 1)
   const [from, setFrom] = useState(record?.from ?? monthOf(today()))
   const [to, setTo] = useState(record?.to ?? '')
+  const now = { name, categoryId, accountId, amount, everyMonths, from, to }
+  const [opened] = useState(now)
+  useTyped(FORM.recurring, differs(opened, now))
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60).
   const { busy, once } = useOnce()
@@ -908,6 +952,8 @@ function Currencies({ data }: { data: LedgerData }) {
   const [decimals, setDecimals] = useState<number | null>(null)
   const [unitName, setUnitName] = useState('')
   const [perMajor, setPerMajor] = useState('')
+  // «Знаков» стоит сразу, а «Сколько её в одном» без единицы спрятано — не набранное.
+  useTyped(FORM.currency, differs({}, { code, name, unitName, perMajor: unitName.trim() && perMajor }))
   const [editing, setEditing] = useState<string | null>(null)
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60).
@@ -971,7 +1017,7 @@ function Currencies({ data }: { data: LedgerData }) {
                   </span>
                 )}
               </div>
-              <button type="button" className="btn" onClick={() => setEditing(each.id)}>
+              <button type="button" className="btn" onClick={() => closing([FORM.currencyEdit], () => setEditing(each.id))}>
                 Изменить
               </button>
             </li>
@@ -1056,6 +1102,9 @@ function CurrencyEdit({ record, list, onDone }: { record: Currency; list: readon
   const [name, setName] = useState(record.name)
   const [unitName, setUnitName] = useState(record.unit?.name ?? '')
   const [perMajor, setPerMajor] = useState(String(perMajorOf(record) ?? ''))
+  const now = { name, unitName, perMajor: unitName.trim() && perMajor }
+  const [opened] = useState(now)
+  useTyped(FORM.currencyEdit, differs(opened, now))
   const [error, setError] = useState('')
 
   async function save() {
@@ -1101,6 +1150,10 @@ function LedgerSettings({ data }: { data: LedgerData }) {
   const [base, setBase] = useState(current?.baseCurrency ?? '')
   const [show, setShow] = useState(current?.showCurrency ?? '')
   const [goal, setGoal] = useState(current?.savingsGoal === undefined ? '' : String(current.savingsGoal * 100))
+  // Форма после записи остаётся: сравнивает с записанным ею самой, а не с профилем —
+  // доля 0.07 в поле — «7.000000000000001», и вопрос встал бы без правки.
+  const [saved, setSaved] = useState({ base, show, goal })
+  useTyped(FORM.profile, differs(saved, { base, show, goal }))
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
   // То же, что у валют: сохранение не должно закрывать блок на глазах.
@@ -1123,6 +1176,7 @@ function LedgerSettings({ data }: { data: LedgerData }) {
     // правило и его довод — в `profileWrites`.
     const { records } = profileWrites(data.profile, current, draft)
     await db.putMany('profile', records)
+    setSaved({ base, show, goal })
 
     const extra = records.length - 1
     setNote(extra === 0 ? 'Сохранено' : `Сохранено. Лишних записей настроек убрано: ${extra}`)
