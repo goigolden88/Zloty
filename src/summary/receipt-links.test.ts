@@ -351,7 +351,7 @@ describe('операцию чека удалили — чек снова ждё�
     expect(createToWrite(lost, { ...data, entries: [] }, 'id', NOW)).toEqual({ problem: 'уже привязан' })
   })
 
-  it('«Удалить насовсем»: её живые чеки — без операции, чужие не трогаются, второй тап — ничего', () => {
+  it('«Точно удалить»: её живые чеки — без операции, чужие не трогаются, второй тап — ничего', () => {
     const own = receipt({ entryId: 'e1' })
     const { entryId: _entryId, ...bare } = own
     const list = [own, receipt({ id: 'r2', ext: 'x2', entryId: 'e2' }), receipt({ id: 'r3', ext: 'x3', entryId: 'e1', deleted: true })]

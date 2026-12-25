@@ -428,6 +428,22 @@ function duePart(input: ReportInput): string[] {
 }
 
 /**
+ * Редкие регулярные без курса (Р-101): нужный доход без них меньше. В
+ * `need.missing` стоят и пропуски обычного месяца — они названы своей строкой.
+ * Шаблоны одной валюты — одним числом, как у дохода и расхода.
+ */
+function needMissing(input: ReportInput): Missing[] {
+  const found = new Map<string, Missing>()
+  for (const each of input.need?.missing ?? []) {
+    if (input.usualMissing.includes(each)) continue
+    const key = `${each.currency}:${each.date}`
+    const was = found.get(key)
+    found.set(key, was ? { ...was, count: was.count + each.count } : each)
+  }
+  return [...found.values()]
+}
+
+/**
  * Чего приложение не знает (Р-29).
  *
  * Самый важный раздел отчёта. Беседа экрана не видит, и без него она
@@ -476,6 +492,9 @@ function unknownPart(input: ReportInput): string[] {
   }
   for (const each of input.usualMissing) {
     out.push(`- В обычный месяц не вошло ${each.count}: нет курса ${each.currency} на ${formatDate(each.date)}`)
+  }
+  for (const each of needMissing(input)) {
+    out.push(`- В нужный доход не вошло ${each.count}: нет курса ${each.currency} на ${formatDate(each.date)}`)
   }
   for (const each of input.debts ? [...input.debts.moved.came.missing, ...input.debts.moved.went.missing] : []) {
     out.push(`- В возвраты и долги не вошло ${each.count}: нет курса ${each.currency} на ${formatDate(each.date)}`)

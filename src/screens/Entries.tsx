@@ -45,7 +45,7 @@ import { Fold } from '../shared/ui/Fold.tsx'
 import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { Found } from './Found.tsx'
-import { entryDateQuestion } from './odd-date.ts'
+import { entryDateQuestion, periodDateQuestion } from './odd-date.ts'
 import { OddDate } from './OddDate.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
 import { SortOut } from './SortOut.tsx'
@@ -772,7 +772,7 @@ function EntryLine({
       {asking ? (
         <div className="row row--wrap">
           <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>
-            Удалить насовсем
+            Точно удалить
           </button>
           <button type="button" className="btn" onClick={() => setAsking(false)}>
             Оставить
@@ -863,7 +863,7 @@ function PeriodLine({ entry, ledger, onEdit }: { entry: Entry; ledger: LedgerDat
       {asking ? (
         <div className="row row--wrap">
           <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void remove()}>
-            Удалить насовсем
+            Точно удалить
           </button>
           <button type="button" className="btn" onClick={() => setAsking(false)}>
             Оставить
@@ -935,10 +935,14 @@ function EntryForm({
   const [forMonth, setForMonth] = useState(start.forMonth)
   const [note, setNote] = useState(start.note)
   const [error, setError] = useState('')
-  // О какой дате спросили (Р-99): поменяли дату — вопроса больше нет. У итога периода даты нет.
+  // О каких датах спросили (Р-99, Р-101): поменяли любую — вопроса больше нет.
   const [asked, setAsked] = useState('')
-  const question = !total && asked === date ? entryDateQuestion(date, today()) : null
-  const dateField = useRef<HTMLInputElement>(null)
+  const dates = total ? `${from} ${to}` : date
+  const oddDate = () => (total ? periodDateQuestion(from, to, today()) : entryDateQuestion(date, today()))
+  const question = asked === dates ? oddDate() : null
+  /** Поле, которое исправлять: дата операции или та граница периода, о которой спросили. */
+  const oddField = useRef<HTMLInputElement>(null)
+  const oddEnd = question !== null && 'field' in question && question.field === 'to'
   const { busy, once } = useOnce()
 
   const accounts = choicesWith(offered, ledger.accounts, record?.accountId, ACCOUNT_WORDS)
@@ -993,11 +997,18 @@ function EntryForm({
   useTyped(FORM.entry, differs(draftOfFields(start), draft))
 
   async function save(sure = false) {
+    const odd = oddDate()
+    // Дата, которой не прочесть, — раньше проверок формы: период с такого года
+    // задел бы все операции счёта, и форма ругалась бы на них, а не на год.
+    if (odd && !odd.writable) {
+      setError('')
+      return setAsked(dates)
+    }
     const result = record ? editEntry(record, draft, data) : makeEntry(draft, data)
     if ('problem' in result) return setError(result.problem)
 
     setError('')
-    if (!sure && !total && entryDateQuestion(date, today())) return setAsked(date)
+    if (!sure && odd) return setAsked(dates)
     // Не записалось — форма остаётся с введённым, кнопка снова доступна.
     await once(async () => {
       await db.put('entries', result.entry)
@@ -1091,17 +1102,17 @@ function EntryForm({
         <div className="row row--wrap">
           <label className="field">
             Период с
-            <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
+            <input ref={oddEnd ? null : oddField} type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
           </label>
           <label className="field">
             по
-            <input type="date" value={to} onChange={(event) => setTo(event.target.value)} />
+            <input ref={oddEnd ? oddField : null} type="date" value={to} onChange={(event) => setTo(event.target.value)} />
           </label>
         </div>
       ) : (
         <label className="field">
           Дата
-          <input ref={dateField} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <input ref={oddField} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
         </label>
       )}
 
@@ -1172,7 +1183,7 @@ function EntryForm({
           busy={busy}
           onFix={() => {
             setAsked('')
-            dateField.current?.focus()
+            oddField.current?.focus()
           }}
           onWrite={() => void save(true)}
         />
