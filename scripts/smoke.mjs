@@ -3963,6 +3963,9 @@ async function goodsScenario() {
     renamed.join(', '),
   )
 
+  // Отвергнутое «кофе» ещё в поле: с ним уход спросил бы (Р-97).
+  await act(`set(document.querySelector('input[placeholder="Новая категория"]'), '');`)
+  await sleep(300)
   await go('/import')
   await unfold('Как подготовить файл')
   await sleep(300)
@@ -5217,6 +5220,72 @@ async function sortOutScenario() {
   check('получатель — уже в категории: ждущих не прибавилось', (await waiting()) === before, String(await waiting()))
 }
 
+/** Приёмы для проверки вопроса о несохранённом (Р-97): одни у двух сценариев. */
+function leaveTools() {
+  const asking = () => run(`Boolean(document.querySelector('dialog.leave[open]'))`)
+  const hash = () => run('location.hash')
+  const back = async () => {
+    await run('history.back()')
+    await sleep(600)
+  }
+  const answer = async (label) => {
+    await act(`[...document.querySelectorAll('dialog.leave button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}).click();`)
+    await sleep(600)
+  }
+  /** Экран — после «Настроек»: «Назад» есть куда вести. */
+  const open = async (path) => {
+    await go('/settings')
+    await go(path)
+    for (let at = 0; at < 3; at++) {
+      await act(`unfoldAll(document);`)
+      await sleep(250)
+    }
+  }
+  const press = async (label, root = 'document') => {
+    await act(`[...${root}.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}).click();`)
+    await sleep(400)
+  }
+  const row = (text, root = 'document') => `[...${root}.querySelectorAll('li.line')].find((el) => el.textContent.includes(${JSON.stringify(text)}))`
+  const input = (label, root = 'document') => `[...${root}.querySelectorAll('.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector('input')`
+  const type = async (field, value) => {
+    await act(`set(${field}, ${JSON.stringify(value)});`)
+    await sleep(300)
+  }
+  const valueOf = (field) => run(`${field}?.value ?? null`)
+  const all = (store) => run(`(async () => {
+    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    const rows = await new Promise((done) => { const ask = base.transaction('${store}').objectStore('${store}').getAll(); ask.onsuccess = () => done(ask.result); });
+    base.close();
+    return rows;
+  })()`)
+
+  /** Каждая форма: набрано — «Назад» спрашивает, «Остаться» оставляет; записано — «Назад» молчит. */
+  const checkForms = async (forms) => {
+    for (const form of forms) {
+      await open(form.path)
+      await form.start()
+      await form.typing()
+      await back()
+      const asked = await asking()
+      if (asked) await answer('Остаться')
+      const stayed = { asked, closed: !(await asking()), hash: await hash(), kept: await form.kept() }
+      check(
+        `${form.name}: набрано — «Назад» спрашивает, «Остаться» — набранное на месте`,
+        asked && stayed.closed && stayed.kept === true && stayed.hash === `#${form.path}`,
+        JSON.stringify(stayed),
+      )
+      await form.save()
+      await sleep(900)
+      const written = await form.written()
+      await back()
+      const gone = { written, asked: await asking(), hash: await hash() }
+      check(`${form.name}: записано — «Назад» без вопроса, на прежний экран`, written && !gone.asked && gone.hash === '#/settings', JSON.stringify(gone))
+    }
+  }
+
+  return { asking, hash, back, answer, open, press, row, input, type, valueOf, all, checkForms }
+}
+
 /**
  * «Назад» и «Изменить» не стирают набранное (Р-97, Я-64 «FamilyCore»). Каждая
  * из семи форм: набрали, «Назад» — вопрос, «Остаться» — набранное на месте;
@@ -5225,6 +5294,7 @@ async function sortOutScenario() {
  * не мигает вопросом.
  */
 async function leaveScenario() {
+  const { asking, hash, back, answer, open, press, row, input, type, valueOf, all, checkForms } = leaveTools()
   const CAFE = 'Кафе «Уход»'
   const DINER = 'Чебуречная «Уход»'
   const [BILL, FRIEND, BATH, STEAM] = [201, 202, 203, 204].map(seedId)
@@ -5254,36 +5324,6 @@ async function leaveScenario() {
     ],
   })
 
-  const asking = () => run(`Boolean(document.querySelector('dialog.leave[open]'))`)
-  const hash = () => run('location.hash')
-  const back = async () => {
-    await run('history.back()')
-    await sleep(600)
-  }
-  const answer = async (label) => {
-    await act(`[...document.querySelectorAll('dialog.leave button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}).click();`)
-    await sleep(600)
-  }
-  /** Экран — после «Настроек»: «Назад» есть куда вести. */
-  const open = async (path) => {
-    await go('/settings')
-    await go(path)
-    for (let at = 0; at < 3; at++) {
-      await act(`unfoldAll(document);`)
-      await sleep(250)
-    }
-  }
-  const press = async (label, root = 'document') => {
-    await act(`[...${root}.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}).click();`)
-    await sleep(400)
-  }
-  const row = (text) => `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes(${JSON.stringify(text)}))`
-  const input = (label) => `[...document.querySelectorAll('.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector('input')`
-  const type = async (field, value) => {
-    await act(`set(${field}, ${JSON.stringify(value)});`)
-    await sleep(300)
-  }
-  const valueOf = (field) => run(`${field}?.value ?? null`)
   const choose = (label) => act(`
     const list = [...document.querySelectorAll('.form select')].find((each) => [...each.options].some((option) => option.textContent.startsWith(${JSON.stringify(label)})));
     set(list, [...list.options].find((option) => option.textContent.startsWith(${JSON.stringify(label)})).value);
@@ -5294,12 +5334,6 @@ async function leaveScenario() {
     await run(`${target}.click()`)
     await sleep(300)
   }
-  const all = (store) => run(`(async () => {
-    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
-    const rows = await new Promise((done) => { const ask = base.transaction('${store}').objectStore('${store}').getAll(); ask.onsuccess = () => done(ask.result); });
-    base.close();
-    return rows;
-  })()`)
 
   const SUM = `document.querySelector('input[placeholder="1234,56"]')`
   const FIND = `document.querySelector('input[aria-label="Найти по всей истории"]')`
@@ -5311,7 +5345,7 @@ async function leaveScenario() {
   }
 
   // ── Семь форм: «Назад» с набранным и «Назад» после записи.
-  const forms = [
+  await checkForms([
     {
       name: 'операция', path: '/entries', start: () => press('Внести'),
       typing: () => type(SUM, '77'), kept: async () => (await valueOf(SUM)) === '77',
@@ -5363,27 +5397,7 @@ async function leaveScenario() {
       save: () => press('Записать'),
       written: async () => (await all('roomTransfers')).filter((each) => each.amount === 15000).length === 1,
     },
-  ]
-  for (const form of forms) {
-    await open(form.path)
-    await form.start()
-    await form.typing()
-    await back()
-    const asked = await asking()
-    if (asked) await answer('Остаться')
-    const stayed = { asked, closed: !(await asking()), hash: await hash(), kept: await form.kept() }
-    check(
-      `${form.name}: набрано — «Назад» спрашивает, «Остаться» — набранное на месте`,
-      asked && stayed.closed && stayed.kept === true && stayed.hash === `#${form.path}`,
-      JSON.stringify(stayed),
-    )
-    await form.save()
-    await sleep(900)
-    const written = await form.written()
-    await back()
-    const gone = { written, asked: await asking(), hash: await hash() }
-    check(`${form.name}: записано — «Назад» без вопроса, на прежний экран`, written && !gone.asked && gone.hash === '#/settings', JSON.stringify(gone))
-  }
+  ])
 
   // ── «Месяц»: «Изменить» и «+ Особый период» закрывают форму друг друга.
   const TITLE = input('Название — если')
@@ -5542,6 +5556,233 @@ async function leaveScenario() {
     watched > 0 && (await run('window.__asked')) === 0 && (await hash()) === '#/debts' && removed?.deleted === true,
     `окно: ${watched}, при удалении: ${await run('window.__asked')}, ${await hash()}`,
   )
+}
+
+/**
+ * То же — в «Долгах», «Капитале» и «Счетах и категориях» (Р-97, Р-98): каждая
+ * форма, «Изменить» у соседней строки, «Открыть» у другого снимка. Имя
+ * категории пишется по уходу с поля: занятое остаётся в нём, верное — вопроса
+ * не ждёт.
+ */
+async function leaveBooksScenario() {
+  const { asking, hash, back, answer, open, press, row, input, type, valueOf, all, checkForms } = leaveTools()
+  const block = (title) => `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2, h3')?.textContent.trim().startsWith(${JSON.stringify(title)}))`
+  const [LOANS, ROOMS, PEOPLE] = ['Разовые долги', 'Комнаты', 'Люди'].map(block)
+  const [NOTES, RATES, SNAPSHOT] = ['Заметки к', 'Курсы на', 'Новый снимок'].map(block)
+  const [ACCOUNTS, EXPENSES, GOODS, RECURRING, CURRENCIES, PROFILE_BLOCK] = [
+    'Счета', 'Расходы', 'Товарные категории', 'Регулярные', 'Валюты', 'Настройки учёта',
+  ].map(block)
+  const PAID = `document.querySelector('input[placeholder="сколько вернули"]')`
+  const NOTE = `${NOTES}.querySelector('div.form textarea')`
+  const NOTE_EDIT = `${NOTES}.querySelector('li.form textarea')`
+  const RATE = `${RATES}.querySelector('input[placeholder="86,3"]')`
+  const RATE_EDIT = `${RATES}.querySelector('li.form input')`
+  const sum = (at) => `${SNAPSHOT}.querySelectorAll('.snapshot-row input[inputmode="decimal"]')[${at}]`
+  const NEW_CATEGORY = `${EXPENSES}.querySelector('input[placeholder="Еда, транспорт"]')`
+  const NEW_GOODS = `document.querySelector('input[aria-label="Новая категория"]')`
+  const RENAME = `document.querySelector('li.line > input.line__main')`
+  const GOAL = input('Сколько хочу', PROFILE_BLOCK)
+  const tick = (name, root) => `[...${root}.querySelectorAll('.check')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(name)}))?.querySelector('input')`
+
+  /** Вписать имя и уйти с поля — тогда оно и пишется. */
+  const rename = async (value) => {
+    await type(RENAME, value)
+    await act(`blur(${RENAME});`)
+    await sleep(500)
+  }
+  /** Настоящий тап: поле теряет фокус раньше, чем кнопка его получает, — `click()` этого не делает. */
+  const touch = async (label, root) => {
+    const at = await run(`(() => {
+      const el = [...${root}.querySelectorAll('button')].find((each) => each.textContent.trim() === ${JSON.stringify(label)});
+      el.scrollIntoView({ block: 'center' });
+      const box = el.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`)
+    for (const kind of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type: kind, ...at, button: 'left', clickCount: 1 })
+    await sleep(700)
+  }
+  const field = (path, name, start, target, value, save, written) => ({
+    name, path, start,
+    typing: () => type(target, value),
+    kept: async () => (await valueOf(target)) === value,
+    save, written,
+  })
+  const one = async (store, match) => (await all(store)).filter((each) => !each.deleted && match(each)).length === 1
+
+  await checkForms([
+    field('/debts', 'возврат долга', () => press('Вернули'), PAID, '10', () => press('Записать возврат'),
+      () => one('repayments', (each) => each.money.amount === 1000)),
+    field('/debts', 'разовый долг', () => press('Записать долг'), input('Сколько', LOANS), '321', () => press('Записать', LOANS),
+      () => one('loans', (each) => each.money.amount === 32100)),
+    {
+      name: 'комната', path: '/debts', start: () => press('Завести комнату'),
+      // Одна отметка, без названия: состав — тоже набранное.
+      typing: async () => {
+        await run(`${tick('Боря', ROOMS)}.click()`)
+        await sleep(300)
+      },
+      kept: () => run(`${tick('Боря', ROOMS)}.checked`),
+      save: async () => {
+        await type(input('Название', ROOMS), 'Уход: сплав')
+        await press('Завести', ROOMS)
+      },
+      written: () => one('rooms', (each) => each.name === 'Уход: сплав' && each.personIds.length === 2),
+    },
+    field('/debts', 'человек', () => press('Завести человека'), input('Имя', PEOPLE), 'Вика', () => press('Завести', PEOPLE),
+      () => one('people', (each) => each.name === 'Вика')),
+    field('/capital', 'новая заметка', () => Promise.resolve(), NOTE, 'уход: новая', () => press('Добавить заметку'),
+      () => one('notes', (each) => each.text === 'уход: новая')),
+    field('/capital', 'правка заметки', () => press('Изменить', row('прогон: заметка руками')), NOTE_EDIT, 'уход: правка', () => press('Сохранить', NOTES),
+      () => one('notes', (each) => each.text === 'уход: правка')),
+    // Дробное с запятой: в базе — точка, и после записи это тот же курс.
+    field('/capital', 'правка курса', () => press('Изменить', RATES), RATE_EDIT, '87,5', () => press('Сохранить', RATES),
+      () => one('rates', (each) => each.rate === 87.5)),
+    field('/capital', 'новый курс', () => Promise.resolve(), RATE, '91,5', () => press('Записать курс'),
+      () => one('rates', (each) => each.rate === 91.5)),
+    {
+      name: 'новый снимок', path: '/capital', start: () => press('Новый снимок'),
+      typing: async () => {
+        await type(sum(0), '13000')
+        await type(sum(1), '4000')
+      },
+      kept: async () => (await valueOf(sum(0))) === '13000' && (await valueOf(sum(1))) === '4000',
+      save: () => press('Записать снимок'),
+      written: () => one('balances', (each) => each.date === TODAY && each.amount === 1300000),
+    },
+    field('/books', 'счёт', () => press('Завести счёт'), input('Название', ACCOUNTS), 'Уход-банк', () => press('Завести', ACCOUNTS),
+      () => one('accounts', (each) => each.name === 'Уход-банк')),
+    field('/books', 'новая категория', () => Promise.resolve(), NEW_CATEGORY, 'Книги', () => press('Добавить', EXPENSES),
+      () => one('categories', (each) => each.name === 'Книги')),
+    field('/books', 'новая товарная категория', () => Promise.resolve(), NEW_GOODS, 'Специи', () => press('Добавить', GOODS),
+      () => one('goodsCategories', (each) => each.name === 'Специи')),
+    // Верное имя записалось бы уходом с поля — в вопрос попадает только занятое.
+    {
+      ...field('/books', 'занятое имя категории', () => press('Переименовать', row('Ветеринар', EXPENSES)), RENAME, 'Транспорт', () => rename('Кот'),
+        () => one('categories', (each) => each.name === 'Кот' && each.id === VET)),
+      typing: () => rename('Транспорт'),
+    },
+    {
+      ...field('/books', 'занятое имя товарной категории', () => press('Переименовать', row('Сладкое', GOODS)), RENAME, 'Молочное и яйца', () => rename('Сладости'),
+        () => one('goodsCategories', (each) => each.name === 'Сладости')),
+      typing: () => rename('Молочное и яйца'),
+    },
+    {
+      ...field('/books', 'регулярная', () => press('Завести регулярную'), input('Название', RECURRING), 'Уход: зал', null,
+        () => one('recurring', (each) => each.name === 'Уход: зал')),
+      save: async () => {
+        await type(input('Сколько ждём', RECURRING), '500')
+        await press('Завести', RECURRING)
+      },
+    },
+    {
+      ...field('/books', 'новая валюта', () => Promise.resolve(), input('Название', CURRENCIES), 'Евро', null,
+        () => one('currencies', (each) => each.code === 'EUR')),
+      save: async () => {
+        await type(input('Код', CURRENCIES), 'EUR')
+        await press('Добавить валюту')
+      },
+    },
+    field('/books', 'правка валюты', () => press('Изменить', row('USD', CURRENCIES)), input('Название', CURRENCIES), 'Доллар США', () => press('Сохранить', CURRENCIES),
+      () => one('currencies', (each) => each.name === 'Доллар США')),
+    field('/books', 'настройки учёта', () => Promise.resolve(), GOAL, '7', () => press('Сохранить', PROFILE_BLOCK),
+      () => one('profile', (each) => Math.abs(each.savingsGoal - 0.07) < 1e-9)),
+  ])
+
+  // Доля 0.07 в поле — «7.000000000000001»: само по себе это не правка.
+  await open('/books')
+  const goal = await valueOf(GOAL)
+  await back()
+  check('«Настройки учёта» с целью 7 открыли и не трогали — «Назад» без вопроса', String(goal).startsWith('7') && !(await asking()) && (await hash()) === '#/settings', String(goal))
+
+  // ── «Изменить» у соседней строки поверх набранного: вопрос, «Уйти» — в форме та, у которой нажали.
+  for (const [path, root, label, first, second, store, want] of [
+    ['/debts', PEOPLE, 'Имя', 'Боря', 'Аня', 'people', 'Аня'],
+    ['/books', ACCOUNTS, 'Название', 'Синий банк', 'Зелёный банк', 'accounts', 'Зелёный банк'],
+    ['/books', RECURRING, 'Название', 'Связь', 'Страховка', 'recurring', 'Страховка'],
+    ['/books', CURRENCIES, 'Название', 'Биткойн', 'Доллар', 'currencies', 'Доллар США'],
+  ]) {
+    await open(path)
+    await press('Изменить', row(first, root))
+    const target = input(label, root)
+    await type(target, 'Уход: чужое')
+    await press('Изменить', row(second, root))
+    const asked = await asking()
+    await answer('Остаться')
+    const kept = await valueOf(target)
+    await press('Изменить', row(second, root))
+    await answer('Уйти без сохранения')
+    const shown = await valueOf(target)
+    const names = (await all(store)).map((each) => each.name)
+    check(
+      `«Изменить» у другой строки (${first} → ${second}) — вопрос; «Остаться» — набранное, «Уйти» — в форме та, у которой нажали, прежняя не изменилась`,
+      asked && kept === 'Уход: чужое' && shown === want && names.includes(first) && !names.includes('Уход: чужое'),
+      `${asked}, ${kept}, ${shown}`,
+    )
+    await back()
+    check(`${second}: в форме ничего не меняли — «Назад» без вопроса`, !(await asking()) && (await hash()) === '#/settings', await hash())
+  }
+
+  // ── «Открыть» другой снимок закрывает курс и правку заметки; новую заметку — нет.
+  const shownDate = () => run(`${block('Капитал на')}.querySelector('h2').textContent.trim()`)
+  const other = () => press('Открыть', block('Все снимки'))
+  await open('/capital')
+  const now = await shownDate()
+  await type(NOTE, 'уход: останется')
+  await type(RATE, '92')
+  await other()
+  const overRate = await asking()
+  await answer('Остаться')
+  const rateKept = (await valueOf(RATE)) === '92' && (await shownDate()) === now
+  await type(RATE, '')
+  await press('Изменить', row('уход: правка'))
+  await type(NOTE_EDIT, 'уход: не записано')
+  await other()
+  const overNote = await asking()
+  await answer('Уйти без сохранения')
+  const opened = await shownDate()
+  check(
+    '«Открыть» другой снимок: начат курс, начата правка заметки — вопрос; «Остаться» — курс и дата прежние, «Уйти» — другая дата',
+    overRate && rateKept && overNote && opened !== now && (await one('notes', (each) => each.text === 'уход: правка')),
+    `${overRate}, ${rateKept}, ${overNote}, ${now} → ${opened}`,
+  )
+  await other()
+  check('набрана только новая заметка — «Открыть» без вопроса, она на месте', !(await asking()) && (await shownDate()) !== opened && (await valueOf(NOTE)) === 'уход: останется', await shownDate())
+  await type(NOTE, '')
+
+  // ── Имя категории: верное и тап у соседней — записалось; занятое — вопрос; «Не менять» — без вопроса.
+  await open('/books')
+  for (const [root, from, to, taken, next, store] of [
+    [EXPENSES, 'Транспорт', 'Проезд', 'Еда', 'Техника', 'categories'],
+    [GOODS, 'Хлеб и выпечка', 'Хлеб', 'Молочное и яйца', 'Сладости', 'goodsCategories'],
+  ]) {
+    await touch('Переименовать', row(from, root))
+    await type(RENAME, to)
+    await touch('Переименовать', row(next, root))
+    const quiet = !(await asking()) && (await valueOf(RENAME)) === next
+    check(`имя «${from}» → «${to}» и тап «Переименовать» у соседней — без вопроса: записалось, открылась соседняя`, quiet && (await one(store, (each) => each.name === to)), String(await valueOf(RENAME)))
+    await type(RENAME, taken)
+    await touch('Переименовать', row(to, root))
+    const asked = await asking()
+    await answer('Уйти без сохранения')
+    const moved = await valueOf(RENAME)
+    const stale = has(await screen(), 'уже есть')
+    await type(RENAME, taken)
+    await touch('Не менять', root)
+    check(
+      `занятое имя у «${next}» и тап у соседней — вопрос, «Уйти» — в поле соседняя, без чужого отказа; «Не менять» закрывает без вопроса`,
+      asked && moved === to && !stale && !(await asking()) && !(await run(`Boolean(${RENAME})`)),
+      `${asked}, ${moved}, ${stale}`,
+    )
+  }
+
+  // ── «Отмена» закрывает набранное без вопроса, и терять после неё нечего.
+  await open('/debts')
+  await press('Вернули')
+  await type(PAID, '15')
+  await press('Отмена', LOANS)
+  const cancelled = !(await asking())
+  await back()
+  check('возврат набран и закрыт «Отменой» — «Назад» без вопроса', cancelled && !(await asking()) && (await hash()) === '#/settings', await hash())
 }
 
 // ─── Начало части ──────────────────────────────────────────────────────────
@@ -5767,6 +6008,7 @@ const PARTS = {
   // «Что принесла выписка» помнит получателя из «Разобрать».
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
   leave: [seedRecords, seedDebts, leaveScenario],
+  leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],
 }
