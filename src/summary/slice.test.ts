@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildSummary, checkSummary, summaryPeriods, UNKNOWN } from '../shared/core/summary.ts'
 import type { Metric, PeriodSummary, Unknown } from '../shared/core/summary.ts'
-import type { Account, Balance, Category, Entry, Recurring } from '../app/model.ts'
+import type { Account, Balance, Category, Entry, Person, Recurring } from '../app/model.ts'
 import { RECURRING_FROM_DAY, REMIND_FROM_DAY } from '../modules/ledger/remind.ts'
 import { KEYS, NOT_LOADED, summary, type SliceData } from './slice.ts'
 
@@ -25,6 +25,8 @@ const TEMPLATE: Recurring = {
   from: '2026-01',
   order: 0,
 }
+
+const PETYA: Person = { id: 'petya', updatedAt: AT, name: 'Петя' }
 
 let counter = 0
 function entry(fields: Partial<Entry> = {}): Entry {
@@ -53,6 +55,7 @@ function data(over: Partial<SliceData> = {}): SliceData {
     recurring: [],
     entries: [entry()],
     balances: [],
+    people: [],
     ...over,
   }
 }
@@ -257,9 +260,26 @@ describe('срез итогов — договор', () => {
   })
 
   it('ни названий, ни имён, ни заметок, ни сумм', () => {
-    const text = JSON.stringify(summary(full, '2026-10-05'))
+    const text = JSON.stringify(summary({ ...full, people: [PETYA] }, '2026-10-05'))
     for (const word of ['Синий банк', 'Кошелёк', 'Маши', 'Пет', 'Связь', 'Тариф', 'обед', 'занял', 'RUB', 'money']) {
       expect(text).not.toContain(word)
     }
+  })
+
+  it('название регулярной — только в планах вперёд, и больше ничего её', () => {
+    const insurance: Recurring = { ...TEMPLATE, id: 'ins', name: 'Страховка', every: { months: 12 }, from: '2026-03' }
+    const withPlans = { ...full, recurring: [TEMPLATE, insurance], people: [PETYA] }
+    const day = '2026-10-05'
+    const { ahead, ...rest } = checkSummary(buildSummary(summary(withPlans, day), withPlans, day))
+    expect(ahead).toEqual({
+      items: [{ key: 'recurring.ins', name: 'Страховка', when: '2027-03', link: '/entries' }],
+      rest: 0,
+    })
+    expect(JSON.stringify(rest)).not.toContain('Страховка')
+  })
+
+  it('шаблонов нет — раздел пустой, а не отсутствует', () => {
+    const none = data()
+    expect(checkSummary(buildSummary(summary(none, DAY), none, DAY)).ahead).toEqual({ items: [], rest: 0 })
   })
 })
