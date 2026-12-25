@@ -314,6 +314,78 @@ describe('изменилась цена', () => {
     const grown = [...entries, paid('2026-12-15', 100)]
     expect(takePrice(data(grown, { recurring: [template()] }), TODAY, shown)).toBeNull()
   })
+
+  describe('новая цена держится (Р-95)', () => {
+    const autumn = [paid('2026-09-14', 299), paid('2026-10-14', 349), paid('2026-11-14', 349)]
+    const HELD = { was: { amount: 29900 }, now: { amount: 34900 }, before: { amount: 29900 }, month: '2026-10', perYear: { amount: 60000 } }
+
+    it('второй и третий такой же платёж строку не убирают; месяц — первый с новой ценой', () => {
+      const at = (entries: Entry[], day: string) => findPriceChanges(data(entries, { recurring: [template()] }), day)
+      expect(at(autumn.slice(0, 2), '2026-10-20')).toMatchObject([HELD])
+      expect(at(autumn, '2026-11-20')).toMatchObject([HELD])
+      expect(changes([...autumn, paid('2026-12-14', 349)])).toMatchObject([HELD])
+    })
+
+    it('«Обновить сумму» через месяц: ожидаемая новая, строки нет', () => {
+      const [shown] = changes(autumn)
+      if (!shown) throw new Error('строки нет')
+      const next = takePrice(data(autumn, { recurring: [template()] }), TODAY, shown)
+      expect(next?.expected).toEqual({ amount: 34900, currency: 'RUB' })
+      if (!next) throw new Error('не обновилось')
+      expect(changes(autumn, next)).toEqual([])
+    })
+
+    it('«Понятно» — в том числе старая метка — действует, пока цена держится; новая цена — новая строка', () => {
+      const seen = { r: '2026-10:34900' }
+      expect(changes([...autumn, paid('2026-12-14', 349)], template(), seen)).toEqual([])
+      expect(changes([...autumn, paid('2026-12-14', 399)], template(), seen)).toMatchObject([{ month: '2026-12' }])
+      // Догрузили сентябрь, и он тоже по новой цене: перемена та же.
+      const earlier = [paid('2026-08-14', 299), paid('2026-09-14', 349), ...autumn.slice(1)]
+      expect(changes(earlier, template(), seen)).toEqual([])
+      expect(changes(earlier)).toMatchObject([{ month: '2026-09' }])
+    })
+
+    it('299 → 349 → 399: одна строка, до новой цены — 349, разница — от ожидаемой', () => {
+      const twice = [paid('2026-09-14', 299), paid('2026-10-14', 349), paid('2026-11-14', 399), paid('2026-12-14', 399)]
+      expect(changes(twice)).toMatchObject([{ month: '2026-11', before: { amount: 34900 }, now: { amount: 39900 }, perYear: { amount: 120000 } }])
+    })
+
+    it('каждый месяц разная сумма: строка только после роста', () => {
+      const light = [paid('2026-09-14', 310), paid('2026-10-14', 420), paid('2026-11-14', 390)]
+      expect(changes(light.slice(0, 2))).toMatchObject([{ month: '2026-10' }])
+      expect(changes(light)).toEqual([])
+      expect(changes([...light, paid('2026-12-14', 450)])).toMatchObject([{ month: '2026-12' }])
+    })
+
+    it('текущий месяц оплачен первой частью — строка о прошлых на месте', () => {
+      const halves = (month: string) => [paid(`${month}-05`, 150), paid(`${month}-10`, 199)]
+      const parts = [paid('2026-09-05', 150), paid('2026-09-10', 149), ...halves('2026-10'), ...halves('2026-11')]
+      expect(changes([...parts, paid('2026-12-05', 150)])).toMatchObject([HELD])
+      expect(changes([...parts, ...halves('2026-12')])).toMatchObject([HELD])
+      // Первая часть уже больше ожидаемой — месяц всё равно не доплачен.
+      expect(changes([...parts, paid('2026-12-05', 320)])).toMatchObject([HELD])
+      // Декабрь прошёл, а второй части нет: он и есть последняя цена.
+      const later = findPriceChanges(data([...parts, paid('2026-12-05', 150)], { recurring: [template()] }), '2027-01-10')
+      expect(later).toMatchObject([{ month: '2026-12', now: { amount: 15000 } }])
+    })
+
+    it('подешевела и держится', () => {
+      const [found] = changes([paid('2026-10-14', 299), paid('2026-11-14', 199), paid('2026-12-14', 199)])
+      expect(found).toMatchObject({ month: '2026-11', now: { amount: 19900 }, before: { amount: 29900 }, perYear: { amount: 120000 } })
+    })
+
+    it('раз в год: второй платёж по новой цене', () => {
+      const yearly = template({ every: { months: 12 }, expected: { amount: 500000, currency: 'RUB' }, from: '2024-11' })
+      const years = [paid('2024-11-14', 5000), paid('2025-11-14', 6000), paid('2026-11-14', 6000)]
+      expect(changes(years, yearly)).toMatchObject([{ month: '2025-11', perYear: { amount: 100000 } }])
+    })
+
+    it('одинаковые с самого начала — нет: перемены не видели; месяц в другой валюте не сравнивается', () => {
+      expect(changes(autumn.slice(1))).toEqual([])
+      const dollars = paid('2026-09-14', 3, { money: { amount: 300, currency: 'USD' } })
+      expect(changes([dollars, ...autumn.slice(1)])).toEqual([])
+    })
+  })
 })
 
 describe('память устройства', () => {
