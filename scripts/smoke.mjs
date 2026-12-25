@@ -2756,6 +2756,114 @@ async function debtsScenario() {
 
 }
 
+/**
+ * Опечатка в годе и лишний снимок (Р-99): вопрос о дате, «Удалить» → «Точно
+ * удалить» во «Всех снимках» и возврат из «Недавно удалённого». Начинается
+ * и кончается на «Капитале» с двумя снимками: 01.09 и сегодняшним.
+ */
+async function oddSnapshotScenario(netNow, netBefore) {
+  const ODD = '24.12.2062'
+  const heading = () => run(`[...document.querySelectorAll('.block h2')].map((el) => el.textContent.trim()).find((text) => text.startsWith('Капитал на')) ?? ''`)
+  const DATE_FIELD = `document.querySelector('.form input[type="date"]')`
+  const SUM = `document.querySelector('.snapshot-row input[inputmode="decimal"]')`
+  const POINTS = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim().startsWith('Все снимки'))?.closest('section')`
+  const press = async (label) => {
+    await act(`byText('button', ${JSON.stringify(label)}).click();`)
+    await sleep(700)
+  }
+  const drop = async (day) => {
+    await act(`${POINTS}.querySelector('.fold__btn[aria-expanded="false"]')?.click();`)
+    await sleep(300)
+    for (const label of ['Удалить', 'Точно удалить']) {
+      await act(`
+        const row = [...${POINTS}.querySelectorAll('li.line')].find((el) => el.textContent.includes('${day}'));
+        [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === '${label}').click();
+      `)
+      await sleep(500)
+    }
+    await sleep(500)
+  }
+  const openDeletedList = async () => {
+    await go('/settings')
+    await act(`
+      const fold = startsWith('.fold__btn', 'Недавно удалённое');
+      if (fold.getAttribute('aria-expanded') === 'false') fold.click();
+    `)
+    await waitFor(`document.querySelector('.deleted__row')`)
+  }
+  /** «Вернуть» у снимка этой даты; отдаёт, сколько строк об остатках было в списке. */
+  const restore = async (day) => {
+    await openDeletedList()
+    const rows = `[...document.querySelectorAll('.deleted__row')].filter((el) => el.textContent.includes('Остаток: '))`
+    const count = await run(`${rows}.length`)
+    await act(`${rows}.find((el) => el.textContent.includes('${day}')).querySelector('.btn').click();`)
+    await waitFor(`document.body.innerText.includes('Вернулось: ')`)
+    await go('/capital')
+    await sleep(500)
+    return count
+  }
+
+  await press('Новый снимок')
+  await act(`set(${SUM}, '13000'); set(${DATE_FIELD}, '2062-12-24');`)
+  await sleep(300)
+  await press('Записать снимок')
+  const asked = await screen()
+  check(
+    'снимок на 2062 год — вопрос с датой, не записан',
+    has(asked, `«Капитал» будет открываться на ${ODD}`) && has(asked, 'Записать всё равно') && (await heading()) === `Капитал на ${TODAY_SHOWN}`,
+    line(asked, ODD),
+  )
+  await press('Исправить дату')
+  const fixing = JSON.parse(await run(`JSON.stringify({ date: ${DATE_FIELD}?.value, sum: ${SUM}?.value, focus: document.activeElement === ${DATE_FIELD} })`))
+  check(
+    '«Исправить дату» — форма с вписанным, вопроса нет',
+    fixing.date === '2062-12-24' && fixing.sum === '13000' && fixing.focus && !has(await screen(), 'Записать всё равно'),
+    JSON.stringify(fixing),
+  )
+  await press('Записать снимок')
+  await press('Записать всё равно')
+  await sleep(500)
+  const netOdd = await netNow()
+  check('«Записать всё равно» — снимок записан и открыт', (await heading()) === `Капитал на ${ODD}` && netOdd !== netBefore, `${await heading()}, ${netOdd}`)
+
+  await drop(ODD)
+  check('снимок удалён — «Капитал» снова на прежней дате, итог прежний', (await heading()) === `Капитал на ${TODAY_SHOWN}` && (await netNow()) === netBefore, `${await heading()}, ${await netNow()}`)
+  await restore(ODD)
+  check('«Вернуть» — снимок на месте целиком, капитал тот же, что до удаления', (await heading()) === `Капитал на ${ODD}` && (await netNow()) === netOdd, `${await heading()}, ${await netNow()}`)
+  await drop(ODD)
+
+  // Единственный снимок: экран пуст. Сегодняшний за прогон переписывали не раз —
+  // в списке он одной строкой, без заменённых версий.
+  await drop(TODAY_SHOWN)
+  check('удалён открытый — открылся последний из оставшихся', (await heading()) === 'Капитал на 01.09.2026', await heading())
+  await drop('01.09.2026')
+  check('удалён единственный — «Снимков ещё нет»', has(await screen(), 'Снимков ещё нет'))
+  const rows = await restore('01.09.2026')
+  check('в «Недавно удалённом» — по строке на снимок, заменённых версий нет', rows === 3, `строк ${rows}`)
+  check('возвращён снимок на 01.09, его заметка была цела', (await heading()) === 'Капитал на 01.09.2026' && has(await screen(), 'прогон: заметка из файла'), await heading())
+  await restore(TODAY_SHOWN)
+  check('возвращён и сегодняшний — капитал прежний', (await heading()) === `Капитал на ${TODAY_SHOWN}` && (await netNow()) === netBefore, `${await heading()}, ${await netNow()}`)
+
+  // Операция: та же опечатка. Не записывается — месяц проверять незачем.
+  await go('/entries')
+  await press('Внести')
+  await act(`
+    set(document.querySelector('input[placeholder="1234,56"]'), '70');
+    set(${DATE_FIELD}, '2062-12-24');
+    const category = [...document.querySelectorAll('.form label')].find((el) => el.textContent.trim().startsWith('Категория')).querySelector('select');
+    set(category, category.options[1].value);
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await sleep(300)
+  await press('Записать')
+  const entryAsked = await screen()
+  check('операция на 2062 год — вопрос с её месяцем', has(entryAsked, 'декабрь 2062') && has(entryAsked, 'Записать всё равно'), line(entryAsked, '2062'))
+  await press('Исправить дату')
+  await press('Отмена')
+  await go('/capital')
+  await sleep(500)
+}
+
 async function capitalScenario() {
   // ── Капитал (Этап 4): снимки, курсы через доллар, отложенный платёж,
   //    заметки, «Новый снимок» строкой. Экран тестами не покрыть — только
@@ -2945,6 +3053,8 @@ async function capitalScenario() {
   await sleep(300)
   await writeCard('5000')
   check('кредитка заведена снова — долг вычтен', (await netNow()) === netBefore, `было ${netBefore}, стало ${await netNow()}`)
+
+  await oddSnapshotScenario(netNow, netBefore)
 
   // Заметка к дате — руками.
   await act(`set(document.querySelector('.block textarea'), 'прогон: заметка руками');`)
