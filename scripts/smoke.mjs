@@ -103,12 +103,14 @@ async function startServer() {
   return server
 }
 
-/** Адрес вкладки в протоколе отладки. Порт браузер выбирает сам и пишет в профиль. */
+/** Протокол отладки. Порт браузер выбирает сам и пишет в профиль. */
+const debugUrl = (path) => `http://127.0.0.1:${readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]}/json/${path}`
+
+/** Адрес вкладки в протоколе отладки. */
 async function pageSocket() {
   for (let i = 0; i < 120; i++) {
     try {
-      const port = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]
-      const tabs = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json())
+      const tabs = await fetch(debugUrl('list')).then((r) => r.json())
       const page = tabs.find((tab) => tab.type === 'page')
       if (page) return page.webSocketDebuggerUrl
     } catch {
@@ -6028,6 +6030,249 @@ async function untouchedCapitalScenario() {
 }
 
 /**
+ * Вторая вкладка того же браузера: база общая, и правка в ней доходит до первой
+ * так же, как у человека. `here` и `there` — с какой вкладкой говорят дальше
+ * `run`, `send` и помощники.
+ */
+async function secondTab() {
+  const first = socket
+  const turn = async (tab) => {
+    socket = tab
+    await send('Page.bringToFront')
+    await sleep(300)
+  }
+  const tab = await fetch(debugUrl('new?about:blank'), { method: 'PUT' }).then((r) => r.json())
+  await connect(tab.webSocketDebuggerUrl)
+  const second = socket
+  await preparePage()
+  await reopen()
+  return {
+    here: () => turn(first),
+    there: () => turn(second),
+    async close() {
+      await turn(second)
+      void send('Page.close')
+      await turn(first)
+    },
+  }
+}
+
+/**
+ * Форма правки пишет только изменённое (Р-102, Я-68 «FamilyCore»). Форма открыта
+ * здесь, запись тем временем меняют во второй вкладке: разные поля — целы оба,
+ * одно и то же — осталось здешнее, и форма об этом говорит; удалили там —
+ * не воскресает, пока человек не ответит «вернуть».
+ */
+async function twoTabsScenario() {
+  const { asking, hash, back, open, press, row, input, type, valueOf, all } = leaveTools()
+  const block = (title) => `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2, h3')?.textContent.trim().startsWith(${JSON.stringify(title)}))`
+  const [ACCOUNTS, EXPENSES, PEOPLE] = ['Счета', 'Расходы', 'Люди'].map(block)
+  const FORM = `document.querySelector('.form')`
+  const RENAME = `document.querySelector('li.line > input.line__main')`
+  const NOTE = input('Заметка', FORM)
+  const SUM = input('Сумма', FORM)
+  const answer = () => run(`document.querySelector('[role="alert"]')?.innerText.replace(/\\u00A0/g, ' ') ?? ''`)
+  const byId = async (store, id) => (await all(store)).find((each) => each.id === id)
+  const save = async (root = FORM) => {
+    await press('Сохранить', root)
+    await sleep(700)
+  }
+  /** Приехало обменом: запись легла мимо экранов, и окна об этом узнали. */
+  const arrive = async (store, record) => {
+    await putAside({ [store]: [{ ...record, updatedAt: '2026-09-25T20:00:00.000Z' }] })
+    await run(`new BroadcastChannel('zloty:changed').postMessage([${JSON.stringify(store)}])`)
+    await sleep(500)
+  }
+
+  const LUNCH = seedId(102)
+  // Сумма «500,00» есть и у других операций — форма открывается по адресу, а не по строке.
+  const openEntry = async (id) => {
+    await open(`/entries?edit=${id}`)
+    await sleep(400)
+  }
+  const tabs = await secondTab()
+
+  // ── Счёт: там загрузили выписку, здесь дописали название.
+  await tabs.here()
+  await open('/books')
+  const before = await byId('accounts', BLUE)
+  await press('Изменить', row('Синий банк', ACCOUNTS))
+  await type(input('Название', ACCOUNTS), 'Синий банк (карта)')
+
+  await tabs.there()
+  await go('/import')
+  const STATEMENT = JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    entries: [{ kind: 'expense', account: 'Синий банк', amount: 77.7, date: '2026-09-24', category: 'Транспорт', bankText: 'ДВЕ ВКЛАДКИ' }],
+    checks: [{ account: 'Синий банк', from: '2026-09-24', to: '2026-09-24', income: 0, expense: 77.7 }],
+  })
+  await act(`set(document.querySelector('.import__text'), ${JSON.stringify(STATEMENT)});`)
+  await sleep(300)
+  await press('Разобрать')
+  await sleep(700)
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  const loaded = await byId('accounts', BLUE)
+
+  await tabs.here()
+  await save(ACCOUNTS)
+  const account = await byId('accounts', BLUE)
+  check(
+    'счёт: там загрузили выписку, здесь поменяли название — в базе и новое «загружено по», и новое название',
+    before.loadedThrough === '2026-09-20' && loaded.loadedThrough === '2026-09-24' && account.loadedThrough === '2026-09-24' && account.name === 'Синий банк (карта)' && !(await run(`Boolean(${ACCOUNTS}.querySelector('.form'))`)),
+    JSON.stringify(account),
+  )
+
+  // ── Операция: там сумма, здесь заметка — целы обе.
+  await openEntry(LUNCH)
+  await type(NOTE, 'две вкладки: заметка')
+  await tabs.there()
+  await openEntry(LUNCH)
+  await type(SUM, '640')
+  await save()
+  await tabs.here()
+  await save()
+  const both = await byId('entries', LUNCH)
+  check(
+    'операция: там сумма, здесь заметка — в базе обе, счёт и валюта сходятся',
+    both.money.amount === 64000 && both.money.currency === 'RUB' && both.accountId === BLUE && both.note === 'две вкладки: заметка',
+    JSON.stringify(both),
+  )
+
+  // ── Одно и то же поле: осталось здешнее, и форма сказала.
+  await openEntry(LUNCH)
+  await type(SUM, '710')
+  await tabs.there()
+  await openEntry(LUNCH)
+  await type(SUM, '720')
+  await save()
+  await tabs.here()
+  await save()
+  const over = { said: await answer(), amount: (await byId('entries', LUNCH)).money.amount, form: await run(`Boolean(${FORM})`) }
+  check('сумму изменили и там и тут — осталась здешняя, форма об этом говорит', over.amount === 71000 && over.form && over.said.includes('Записано') && over.said.includes('сумма'), JSON.stringify(over))
+  await back()
+  check('записано — «Назад» с ответом на экране ни о чём не спрашивает', !(await asking()) && !(await hash()).startsWith('#/entries'), await hash())
+
+  // Вернуть чужое значение после ответа — тоже правка: пишется.
+  await openEntry(LUNCH)
+  await type(SUM, '730')
+  await tabs.there()
+  await openEntry(LUNCH)
+  await type(SUM, '740')
+  await save()
+  await tabs.here()
+  await save()
+  await type(SUM, '740')
+  await save()
+  check('после ответа вписали прежнее из другого окна — записалось, форма закрыта', (await byId('entries', LUNCH)).money.amount === 74000 && !(await run(`Boolean(${FORM})`)), JSON.stringify(await byId('entries', LUNCH)))
+
+  // ── Без правки: запись не меняется.
+  const idle = await byId('entries', LUNCH)
+  await openEntry(LUNCH)
+  await save()
+  check('сохранили без правки — запись и её время прежние', JSON.stringify(await byId('entries', LUNCH)) === JSON.stringify(idle), JSON.stringify(idle))
+
+  // ── Операцию удалили там: вопрос, набранное на месте; «вернуть» — с правкой.
+  await openEntry(LUNCH)
+  await type(NOTE, 'две вкладки: вернули')
+  await tabs.there()
+  await openEntry(LUNCH)
+  await press('Отмена', FORM)
+  await press('Удалить', row('две вкладки: заметка'))
+  await press('Точно удалить')
+  await sleep(700)
+  await tabs.here()
+  const waiting = await valueOf(NOTE)
+  await save()
+  const gone = { said: await answer(), note: await valueOf(NOTE), deleted: (await byId('entries', LUNCH)).deleted }
+  check('операцию удалили там — «Сохранить» её не вернуло, набранное на месте, стоит вопрос', waiting === 'две вкладки: вернули' && gone.note === waiting && gone.deleted === true && gone.said.includes('удалили') && gone.said.includes('Вернуть с моей правкой'), JSON.stringify(gone))
+  await press('Вернуть с моей правкой')
+  await sleep(700)
+  const revived = await byId('entries', LUNCH)
+  const twins = (await all('entries')).filter((each) => !each.deleted && each.note === 'две вкладки: вернули')
+  check('«Вернуть с моей правкой» — та же операция, с правкой, одна', !revived.deleted && revived.note === 'две вкладки: вернули' && revived.money.amount === 74000 && twins.length === 1, JSON.stringify(revived))
+
+  // ── Связь — одно поле: сумма, поправленная там, цела.
+  await open('/entries')
+  await press('Связать', row('две вкладки: вернули'))
+  await act(`
+    const select = document.querySelector('.link-form select');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ${JSON.stringify(BALLS)});
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await arrive('entries', { ...revived, money: { amount: 75000, currency: 'RUB' } })
+  await save(`document.querySelector('.link-form')`)
+  const linked = await byId('entries', LUNCH)
+  check('связь поставлена поверх суммы, поправленной там', linked.money.amount === 75000 && linked.refs?.[0] === BALLS, JSON.stringify(linked))
+
+  // ── Человек: удалили там — не воскрес; «Оставить удалённой» закрывает форму.
+  await open('/debts')
+  await press('Изменить', row('Боря', PEOPLE))
+  await type(input('Имя', PEOPLE), 'Боря-младший')
+  await arrive('people', { ...(await byId('people', BORYA)), deleted: true })
+  await save(PEOPLE)
+  const person = { said: await answer(), name: await valueOf(input('Имя', PEOPLE)), record: await byId('people', BORYA) }
+  await press('Оставить удалённой')
+  check(
+    'человека удалили там — не воскрес, имя на месте, вопрос; «Оставить удалённой» закрывает форму',
+    person.said.includes('удалили') && person.name === 'Боря-младший' && person.record.deleted === true && person.record.name === 'Боря' && !(await run(`Boolean(${PEOPLE}.querySelector('.form'))`)),
+    JSON.stringify(person),
+  )
+  await arrive('people', { ...person.record, deleted: undefined })
+
+  // ── Категория, строка списка: удалили там — поле остаётся, кнопка ответа работает настоящим нажатием.
+  await open('/books')
+  await press('Переименовать', row('Ветеринар', EXPENSES))
+  await type(RENAME, 'Кот')
+  await arrive('categories', { ...(await byId('categories', VET)), deleted: true })
+  const stays = await valueOf(RENAME)
+  await act(`blur(${RENAME});`)
+  await sleep(700)
+  const asked = await answer()
+  await run(`${RENAME}.focus()`)
+  await tapOn(`[...document.querySelectorAll('[role="alert"] button')].find((el) => el.textContent.trim() === 'Вернуть с моей правкой')`)
+  const vet = await byId('categories', VET)
+  check('категорию удалили там — имя в поле на месте, вопрос, «Вернуть» пишет его', stays === 'Кот' && asked.includes('удалили') && !vet.deleted && vet.name === 'Кот' && !(await run(`Boolean(${RENAME})`)), JSON.stringify({ stays, asked, vet }))
+
+  // ── Имя изменили и там, а здесь нажали «Переименовать» у соседней: ответ не пропал.
+  await press('Переименовать', row('Кот', EXPENSES))
+  await type(RENAME, 'Пёс')
+  await arrive('categories', { ...vet, name: 'Хомяк' })
+  await tapOn(`[...${row('Техника', EXPENSES)}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Переименовать')`)
+  const named = { said: await answer(), field: await valueOf(RENAME), name: (await byId('categories', VET)).name }
+  check('имя изменили и там: тап у соседней строки ответа не прячет', named.said.includes('Записано') && named.field === 'Пёс' && named.name === 'Пёс', JSON.stringify(named))
+  await press('Понятно')
+
+  // ── Трата: удалили там — не воскресла. Удалили и событие — вернуть не предлагает, карточка на месте.
+  const ROOM = `/debts/${SUMMER}`
+  const SPEND = input('Что')
+  await open(ROOM)
+  await press('Изменить', row('Мячи'))
+  await type(SPEND, 'Мячи и сетка')
+  await tabs.there()
+  await open(ROOM)
+  await press('Удалить', row('Мячи'))
+  await sleep(500)
+  await press('Точно удалить')
+  await sleep(700)
+  await tabs.here()
+  await save()
+  const spend = { said: await answer(), title: await valueOf(SPEND), record: await byId('roomSpends', BALLS) }
+  check('трату удалили там — не воскресла, название на месте, вопрос', spend.said.includes('Вернуть с моей правкой') && spend.title === 'Мячи и сетка' && spend.record.deleted === true && spend.record.title === 'Мячи', JSON.stringify(spend))
+
+  await tabs.there()
+  await arrive('roomEvents', { ...(await byId('roomEvents', COURT)), deleted: true })
+  await tabs.here()
+  const orphan = { said: await answer(), title: await valueOf(SPEND) }
+  check('удалили и событие — форма на месте, вернуть трату не предлагает', orphan.title === 'Мячи и сетка' && orphan.said.includes('удалили') && !orphan.said.includes('Вернуть'), JSON.stringify(orphan))
+  await press('Понятно')
+  check('ответ прочитан — удалённого события на экране нет', !has(await screen(), 'Корт'), line(await screen(), 'Корт'))
+
+  await tabs.close()
+}
+
+/**
  * Итог за период с опечаткой в годе (Р-101): вопрос до записи, «Исправить
  * дату» — форма на месте, любая из двух дат поменялась — вопроса нет, год из
  * двух цифр — отказ. Записанный итог и операция удаляются кнопкой «Точно
@@ -6344,6 +6589,7 @@ const PARTS = {
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
   leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
+  tabs: [seedRecords, seedDebts, twoTabsScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],
 }
