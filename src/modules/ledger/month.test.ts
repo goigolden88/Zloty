@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import type { Account, Currency, Entry, Rate } from '../../app/model.ts'
+import type { Account, Category, Currency, Entry, Rate, Recurring } from '../../app/model.ts'
+import { needed, rareIds } from './need.ts'
 import {
   againstUsual,
   barTitle,
   basisWords,
   DAYS_IN_MONTH,
   deltaWords,
+  droppedWords,
   growthByCategory,
   growthOf,
   GROWTH_MIN,
+  GROWTH_MONTHS,
   isEmptySum,
   monthlyExpenses,
   monthReport,
   monthShare,
+  noUsualWords,
   observations,
   onlyShareNote,
   overUsual,
@@ -529,6 +533,111 @@ describe('обычный месяц (Р-07)', () => {
       entry({ kind: 'expense', amount: 1000000, date: `2026-${String(at + 1).padStart(2, '0')}-10` }),
     )
     expect(observations(data(long), '2026-12').list.filter((each) => each.kind === 'month')).toHaveLength(USUAL_MONTHS)
+  })
+})
+
+describe('итоги прежней таблицы старше 12 месяцев (Р-92)', () => {
+  const total = (amount: number, from: string, to: string) => entry({ kind: 'expense', amount, period: { from, to } })
+  const old = [
+    total(3000000, '2025-07-01', '2025-07-30'),
+    total(3300000, '2025-08-01', '2025-08-30'),
+    total(3600000, '2025-09-01', '2025-09-30'),
+    total(3300000, '2025-10-01', '2025-10-30'),
+  ]
+  const june = total(5400000, '2026-06-01', '2026-06-30')
+  const months = [
+    entry({ kind: 'expense', amount: 6000000, date: '2026-09-10' }),
+    entry({ kind: 'expense', amount: 6600000, date: '2026-10-10' }),
+    entry({ kind: 'expense', amount: 6300000, date: '2026-11-10' }),
+  ]
+  const all = [...old, june, ...months]
+
+  /** Обычный месяц и нужный доход — теми же вызовами, что у экрана. */
+  function shown(entries: Entry[], month = '2026-12') {
+    const insurance: Category = { id: 'cat', updatedAt: AT, name: 'Страховка', side: 'expense', order: 0 }
+    const yearly: Recurring = {
+      id: 'r',
+      updatedAt: AT,
+      name: 'Страховка',
+      categoryId: 'cat',
+      expected: { amount: 1200000, currency: 'RUB' },
+      every: { months: 12 },
+      from: '2025-01',
+      order: 0,
+    }
+    const needData = { ...data(entries), recurring: [yearly], categories: [insurance] }
+    const seen = observations(needData, month, { without: rareIds(needData, month) })
+    const usual = usualMonth(seen.list, seen.missing)
+    return { seen, usual, need: needed(usual, needData, month, 0.2, seen.periodsUncleaned) }
+  }
+
+  it('обычный месяц и нужный доход — без старых итогов', () => {
+    const { seen, usual, need } = shown(all)
+    expect(usual).toMatchObject({ monthly: 6094800, months: 3, periods: 1 })
+    expect(need).toMatchObject({ amount: 7743500, uncleanedPeriods: 1 })
+    expect(seen.dropped).toEqual({ count: 4, last: '2025-10-30' })
+    expect(usual && droppedWords(usual, seen.dropped)).toBe(
+      'итоги прежней таблицы старше 12 месяцев (4) в расчёт не идут',
+    )
+  })
+
+  it('рост — по тому же правилу', () => {
+    const growth = growthOf(observations(data(all), '2026-12', { count: GROWTH_MONTHS }).list)
+    expect(growth).toMatchObject({ early: 5739600, late: 6450000, delta: 710400, earlyCount: 2, lateCount: 2 })
+    expect(growthOf(observations(data([...old, ...months]), '2026-12', { count: GROWTH_MONTHS }).list)).toBeNull()
+  })
+
+  it('граница — первый день месяца, что был 12 месяцев назад; начаться итог мог и раньше', () => {
+    const ends = (to: string) => observations(data([total(3000000, '2025-11-01', to)]), '2026-12')
+    expect(ends('2025-11-30').list).toEqual([])
+    expect(ends('2025-11-30').dropped).toEqual({ count: 1, last: '2025-11-30' })
+    expect(ends('2025-12-01').list.map((each) => each.monthly)).toEqual([
+      perMonth(3000000, { from: '2025-11-01', to: '2025-12-01' }),
+    ])
+    expect(ends('2025-12-01').dropped).toEqual({ count: 0, last: null })
+  })
+
+  it('остались одни старые — числа нет, причина названа, нужного дохода нет', () => {
+    const { seen, usual, need } = shown(old)
+    expect(usual).toBeNull()
+    expect(need).toBeNull()
+    expect(noUsualWords(seen.missing, seen.dropped)).toContain(
+      'Считать не по чему: за прошлые 6 месяцев записей нет, а последний итог прежней таблицы ' +
+        'кончился 30.10.2025 — раньше чем за 12 месяцев',
+    )
+  })
+
+  it('отсчёт — от месяца на экране: в декабре 2025-го старые идут', () => {
+    const { seen, usual } = shown(all, '2025-12')
+    expect(usual).toMatchObject({ months: 0, periods: 4 })
+    expect(seen.dropped.count).toBe(0)
+  })
+
+  it('старый итог без курса курса не просит, а свежая трата без курса — причина прежняя', () => {
+    const inDollars = (each: Entry): Entry => ({ ...each, money: { ...each.money, currency: 'USD' } })
+    expect(shown(old.map(inDollars)).seen.missing).toEqual([])
+
+    const { seen, usual } = shown([...old, ...months.map(inDollars)])
+    expect(usual).toBeNull()
+    expect(noUsualWords(seen.missing, seen.dropped)).toBe(
+      'Считать не по чему: у прошлых записей нет курса к валюте итогов.',
+    )
+  })
+
+  it('наблюдений хватает — об отброшенных не говорится', () => {
+    const six = ['06', '07', '08', '09', '10', '11'].map((month) =>
+      entry({ kind: 'expense', amount: 1000000, date: `2026-${month}-10` }),
+    )
+    const words = (entries: Entry[]) => {
+      const { seen, usual } = shown([...old, ...entries])
+      return usual && droppedWords(usual, seen.dropped)
+    }
+    expect(words(six)).toBeNull()
+    expect(words(six.slice(1))).toContain('(4)')
+  })
+
+  it('итоги с одними датами — один отброшенный, как и одно наблюдение', () => {
+    expect(observations(data([...old, ...old]), '2026-12').dropped.count).toBe(4)
   })
 })
 

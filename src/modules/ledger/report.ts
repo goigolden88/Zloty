@@ -29,11 +29,14 @@ import {
   basisWords,
   BY_PERIOD,
   deltaWords,
+  droppedWords,
+  noUsualWords,
   provisional,
   sharesApart,
   spanBasis,
   spanWords,
   type CategoryGrowth,
+  type Dropped,
   type Growth,
   type Missing,
   type MonthReport,
@@ -53,6 +56,8 @@ export type ReportInput = {
   usual: Usual | null
   /** Чему в обычном месяце не хватило курса — и тогда, когда самого месяца нет. */
   usualMissing: readonly Missing[]
+  /** Итоги прежней таблицы, в обычный месяц не вошедшие по давности (Р-92). */
+  usualDropped: Dropped
   need: Need | null
   growth: Growth | null
   categories: { rows: CategoryGrowth[]; months: number }
@@ -285,7 +290,9 @@ function percent(share: number): string {
 }
 
 function usualPart(input: ReportInput, show: Show): string[] {
-  if (input.usual === null) return ['## Обычный месяц', '', 'Считать не по чему: прошлых наблюдений нет.', '']
+  if (input.usual === null) {
+    return ['## Обычный месяц', '', noUsualWords(input.usualMissing, input.usualDropped), '']
+  }
 
   const { usual } = input
   const basis: string[] = []
@@ -294,7 +301,12 @@ function usualPart(input: ReportInput, show: Show): string[] {
     basis.push(`${usual.periods} ${plural(usual.periods, ['периоду', 'периодам', 'периодам'])} прежней таблицы`)
   }
 
-  const out = ['## Обычный месяц', '', `${show(usual.monthly)} — по ${basis.join(' и ')}, без особых трат`]
+  const dropped = droppedWords(usual, input.usualDropped)
+  const out = [
+    '## Обычный месяц',
+    '',
+    `${show(usual.monthly)} — по ${basis.join(' и ')}, без особых трат${dropped === null ? '' : `; ${dropped}`}`,
+  ]
 
   // Главное сравнение месяца: иду ли я быстрее обычного. На экране оно
   // стоит рядом с числом, и в отчёте без него беседе нечего сопоставить.

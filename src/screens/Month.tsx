@@ -49,10 +49,12 @@ import {
   basisWords,
   BY_PERIOD,
   deltaWords,
+  droppedWords,
   isEmptySum,
   monthlyExpenses,
   monthReport,
   monthSpecials,
+  noUsualWords,
   observations,
   onlyShareNote,
   growthByCategory,
@@ -70,7 +72,6 @@ import {
   spanBasis,
   spanWords,
   usualMonth,
-  USUAL_MONTHS,
   type Missing,
   type MonthData,
   type CategoryGrowth,
@@ -282,6 +283,8 @@ function Report({
   const rare = rareIds(needData, month)
   const seen = observations(data, month, { without: rare, running: report.running })
   const usual = usualMonth(seen.list, seen.missing)
+  // Старые итоги таблицы в расчёт не идут — и сказано сколько (Р-92).
+  const old = usual === null ? null : droppedWords(usual, seen.dropped)
   const need = needed(usual, needData, month, goal, seen.periodsUncleaned, now)
   // Рост смотрит дальше обычного месяца: ему нужны обе половины окна (Р-28).
   const long = observations(data, month, { count: GROWTH_MONTHS, without: rare })
@@ -445,11 +448,9 @@ function Report({
         {usual === null ? (
           <>
             <p className="muted">
-              {seen.missing.length > 0
-                ? 'Считать не по чему: у прошлых записей нет курса к валюте итогов.'
-                : `Считать не по чему: за прошлые ${USUAL_MONTHS} ` +
-                  `${plural(USUAL_MONTHS, ['месяц', 'месяца', 'месяцев'])} записей нет. ` +
-                  'Обычный месяц появится, когда наберётся хотя бы один прошлый месяц с записями.'}
+              {noUsualWords(seen.missing, seen.dropped)}
+              {seen.missing.length === 0 &&
+                ' Обычный месяц появится, когда наберётся хотя бы один прошлый месяц с записями.'}
             </p>
             <MissingNote list={seen.missing} />
           </>
@@ -457,6 +458,7 @@ function Report({
           <>
             <p className="big">{show(usual.monthly)}</p>
             <p className="basis">{usualBasis(usual.months, usual.periods)}</p>
+            {old !== null && <p className="basis">{old}</p>}
             <MissingNote list={usual.missing} />
             <ThisMonth report={report} usual={usual} show={show} />
           </>
@@ -478,6 +480,7 @@ function Report({
             report,
             usual,
             usualMissing: seen.missing,
+            usualDropped: seen.dropped,
             need,
             growth,
             categories: byCategory,

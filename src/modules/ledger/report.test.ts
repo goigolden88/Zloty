@@ -31,6 +31,7 @@ function input(entries: Entry[], over: Partial<ReportInput> = {}): ReportInput {
     report: monthReport(data, '2026-09'),
     usual: usualMonth(seen.list, seen.missing),
     usualMissing: seen.missing,
+    usualDropped: seen.dropped,
     need: null,
     growth: null,
     categories: { rows: [], months: 0 },
@@ -318,6 +319,20 @@ describe('отчёт месяца (Р-29)', () => {
     )
     expect(text).toContain('- 700,00 $ за 10.08.2026 — 05.09.2026')
     expect(text).toContain('- В обычный месяц не вошло 1: нет курса USD на 05.09.2026')
+    expect(text).toContain('Считать не по чему: у прошлых записей нет курса к валюте итогов.')
+  })
+
+  it('старые итоги прежней таблицы: рядом с числом — сколько, без числа — причина (Р-92)', () => {
+    const old = entry({ kind: 'expense', amount: 3000000, period: { from: '2025-07-01', to: '2025-07-30' } })
+    const alone = flat(monthReportText(input([old])))
+    expect(alone).toContain('а последний итог прежней таблицы кончился 30.07.2025 — раньше чем за 12 месяцев.')
+    expect(alone).toContain('«Какой доход мне нужен» без обычного месяца тоже не посчитать.')
+
+    const august = entry({ kind: 'expense', amount: 3000000, date: '2026-08-10' })
+    expect(flat(monthReportText(input([old, august])))).toContain(
+      '30 000,00 ₽ — по 1 месяцу, без особых трат; итоги прежней таблицы старше 12 месяцев (1) в расчёт не идут\n',
+    )
+    expect(flat(monthReportText(input([august])))).toContain('30 000,00 ₽ — по 1 месяцу, без особых трат\n')
   })
 })
 

@@ -14,14 +14,17 @@ import { capitalDates } from '../modules/capital/capital.ts'
 import { entriesOfMonth, monthRecorded, pausedIn } from '../modules/ledger/entries.ts'
 import {
   basisWords,
+  droppedWords,
   isEmptySum,
   monthReport,
+  noUsualWords,
   observations,
   ownsMonth,
   provisional,
   savingsRate,
   sharesApart,
   usualMonth,
+  type Dropped,
   type Missing,
   type MonthData,
   type MonthReport,
@@ -84,6 +87,10 @@ export type Dynamics = {
   usual: Usual | null
   /** Сколько редких платежей вынесено из обычного месяца (Р-27). */
   excluded: number
+  /** Чему в обычном месяце не хватило курса — и тогда, когда самого месяца нет. */
+  usualMissing: Missing[]
+  /** Итоги прежней таблицы, не вошедшие в обычный месяц по давности (Р-92). */
+  dropped: Dropped
 }
 
 /** Месяц записан: в нём есть операции — или расход записан итогом за период. */
@@ -132,7 +139,13 @@ export function dynamicsOf(records: AskRecords, day: string, base: string): Dyna
 
   const without = rareIds({ ...data, recurring: records.recurring, categories: records.categories }, now)
   const seen = observations(data, now, { without })
-  return { months, usual: usualMonth(seen.list, seen.missing), excluded: seen.excluded }
+  return {
+    months,
+    usual: usualMonth(seen.list, seen.missing),
+    excluded: seen.excluded,
+    usualMissing: seen.missing,
+    dropped: seen.dropped,
+  }
 }
 
 /** «15.12», а другого года, чем месяц, — «30.11.2025». */
@@ -148,7 +161,7 @@ function dynamicsText(data: AskRecords, day: string): string {
   if ('pick' in base) return [...head, NO_CURRENCY].join('\n')
 
   const show = showIn(data, base.code)
-  const { months, usual, excluded } = dynamicsOf(data, day, base.code)
+  const { months, usual, excluded, usualMissing, dropped } = dynamicsOf(data, day, base.code)
   if (months.length === 0) return [...head, 'Месяцев с записями нет.'].join('\n')
 
   head.push(
@@ -160,7 +173,11 @@ function dynamicsText(data: AskRecords, day: string): string {
     ...months.map((each) => monthRow(each, show)),
     '',
   )
-  if (usual !== null) head.push(usualText(usual, excluded, show))
+  head.push(
+    usual === null
+      ? `Обычного месяца нет. ${noUsualWords(usualMissing, dropped)}`
+      : usualText(usual, excluded, dropped, show),
+  )
   return head.join('\n').trimEnd()
 }
 
@@ -210,13 +227,15 @@ function lackWords(missing: readonly Missing[]): string[] {
   return [`не вошло без курса: ${[...counts].map(([currency, count]) => `${currency} — ${count}`).join(', ')}`]
 }
 
-function usualText(usual: Usual, excluded: number, show: Show): string {
+function usualText(usual: Usual, excluded: number, dropped: Dropped, show: Show): string {
   const basis: string[] = []
   if (usual.months > 0) basis.push(`${usual.months} ${plural(usual.months, ['месяцу', 'месяцам', 'месяцам'])}`)
   if (usual.periods > 0) {
     basis.push(`${usual.periods} ${plural(usual.periods, ['периоду', 'периодам', 'периодам'])} прежней таблицы`)
   }
+  const old = droppedWords(usual, dropped)
   const notes = [
+    ...(old === null ? [] : [old]),
     ...(excluded > 0
       ? [`вынесено ${excluded} ${plural(excluded, ['платёж', 'платежа', 'платежей'])} по редким регулярным`]
       : []),
