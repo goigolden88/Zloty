@@ -741,6 +741,9 @@ function People({ data }: { data: DebtsData }) {
 
       {(adding || editing) && (
         <PersonForm
+          // Форма помнит своё состояние: без ключа «Изменить» у другого
+          // человека переименовало бы его в прежнего (Р-91).
+          key={editing?.id ?? 'new'}
           data={data}
           record={editing}
           onSave={save}

@@ -1989,6 +1989,77 @@ async function scenario(profile) {
   const starred = await screen()
   check('важный в списке людей помечен «★»', has(starred, '★ Боря'), line(starred, 'Боря'))
 
+  // ── «Изменить» у другой записи, пока форма открыта (Р-91): в форме та, у
+  //    которой нажали, а прежняя в базе цела. Смотрим записи, а не только
+  //    экран: порча была молчаливой. К концу шага записи — как до него.
+  const stored = (store) => run(`(async () => {
+    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    const all = await new Promise((done, fail) => { const ask = base.transaction(${JSON.stringify(store)}).objectStore(${JSON.stringify(store)}).getAll(); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    base.close();
+    return all.filter((each) => !each.deleted);
+  })()`)
+  const pressEdit = (name) => act(`
+    const button = [...document.querySelectorAll('li.line')]
+      .filter((el) => el.textContent.includes(${JSON.stringify(name)}))
+      .flatMap((el) => [...el.querySelectorAll('button')])
+      .find((el) => el.textContent.trim() === 'Изменить');
+    button.click();
+  `)
+  /** Дописывает к первому полю формы: чужое имя в поле так и останется чужим. */
+  const appendToFirst = (tail) => act(`
+    const field = document.querySelector('.form input');
+    set(field, field.value + ${JSON.stringify(tail)});
+  `)
+  const personForm = () => run(`(() => {
+    const [name, self, starred] = document.querySelectorAll('.form input');
+    return name ? [name.value, self.checked, starred.checked].join('|') : 'формы нет';
+  })()`)
+  const personIn = (list, id) => {
+    const one = (list ?? []).find((each) => each.id === id)
+    return one ? [one.name, one.self === true, one.starred === true].join('|') : 'записи нет'
+  }
+
+  const peopleBefore = await stored('people')
+  const anya = peopleBefore?.find((each) => each.name === 'Аня')
+  const borya = peopleBefore?.find((each) => each.name === 'Боря')
+  await pressEdit('Боря')
+  await sleep(400)
+  await pressEdit('Аня')
+  await sleep(400)
+  const otherPerson = await personForm()
+  check('открыт «Боря», «Изменить» у «Ани» — в форме Аня со своими пометками', otherPerson === 'Аня|true|false', String(otherPerson))
+  await appendToFirst(' П')
+  await sleep(300)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(700)
+  const peopleAfter = await stored('people')
+  check(
+    'в базе изменилась только Аня, а запись Бори прежняя',
+    peopleAfter?.length === peopleBefore?.length &&
+      personIn(peopleAfter, anya?.id) === 'Аня П|true|false' &&
+      borya !== undefined &&
+      JSON.stringify(peopleAfter?.find((each) => each.id === borya.id)) === JSON.stringify(borya),
+    JSON.stringify(peopleAfter),
+  )
+
+  // От начатого нового человека — к существующему; заодно имя возвращается.
+  await act(`byText('button', 'Завести человека').click();`)
+  await sleep(400)
+  await pressEdit('Аня П')
+  await sleep(400)
+  const afterNewPerson = await personForm()
+  check('«Завести человека», затем «Изменить» у существующего — в форме существующий', afterNewPerson === 'Аня П|true|false', String(afterNewPerson))
+  await act(`set(document.querySelector('.form input'), 'Аня');`)
+  await sleep(300)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(700)
+  const peopleBack = await stored('people')
+  check(
+    'и сохранился он, а новый человек не завёлся',
+    peopleBack?.length === peopleBefore?.length && personIn(peopleBack, anya?.id) === 'Аня|true|false',
+    JSON.stringify(peopleBack),
+  )
+
   // Разовый долг: три поля и дата сегодняшним числом.
   await act(`if (!byText('button', 'Записать долг')) startsWith('.fold__btn', 'Разовые долги').click();`)
   await sleep(400)
@@ -2246,6 +2317,11 @@ async function scenario(profile) {
       [...each.options].some((option) => option.value === 'weights'));
     set(how, 'weights');
     how.dispatchEvent(new Event('change', { bubbles: true }));
+    // Платит Боря, а не Аня, как за «Мячи»: ниже по плательщику видно, чья форма.
+    const payer = [...document.querySelectorAll('.form select')].find((each) =>
+      [...each.options].some((option) => option.textContent.trim() === 'Боря'));
+    set(payer, [...payer.options].find((option) => option.textContent.trim() === 'Боря').value);
+    payer.dispatchEvent(new Event('change', { bubbles: true }));
   `)
   await sleep(400)
   await act(`set(document.querySelector('input[aria-label="вес у Аня"]'), '2');`)
@@ -2274,8 +2350,73 @@ async function scenario(profile) {
     })()
   `)
   check('правка траты открывается с суммой и весом, а не с пустыми полями', opened === '900|2', String(opened))
-  await act(`byText('button', 'Отмена').click();`)
+
+  // Форма «Пиццы» открыта — «Изменить» у «Мячей» (Р-91): в форме «Мячи» со
+  // своими суммой, плательщиком и делением, и пишется только эта запись.
+  const spendForm = () => run(`(() => {
+    const fields = [...document.querySelectorAll('.form input')];
+    if (fields.length === 0) return 'формы нет';
+    const selects = [...document.querySelectorAll('.form select')];
+    const how = selects.find((each) => [...each.options].some((option) => option.value === 'weights'));
+    const payer = selects.find((each) => each !== how);
+    return [fields[0].value, fields.find((el) => el.inputMode === 'decimal').value,
+      payer.selectedOptions[0]?.textContent.trim(), how.value].join('|');
+  })()`)
+  /** Запись траты без названия и отметки времени — то, что правка названия не трогает. */
+  const spendRest = (spend) => {
+    if (!spend) return 'записи нет'
+    const { title, updatedAt, ...rest } = spend
+    return JSON.stringify(Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1)))
+  }
+  const spendsBefore = await stored('roomSpends')
+  const balls = spendsBefore?.find((each) => each.title === 'Мячи')
+  const pizza = spendsBefore?.find((each) => each.title === 'Пицца')
+  await pressEdit('Мячи')
+  await sleep(500)
+  const otherSpend = await spendForm()
+  check(
+    'открыта «Пицца», «Изменить» у «Мячей» — в форме «Мячи»: своя сумма, плательщик и деление',
+    otherSpend === 'Мячи|1000|Аня|equal',
+    String(otherSpend),
+  )
+  await appendToFirst(' П')
+  await sleep(300)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(800)
+  const spendsAfter = await stored('roomSpends')
+  const ballsAfter = spendsAfter?.find((each) => each.id === balls?.id)
+  check(
+    'в базе изменились только «Мячи», а запись «Пиццы» прежняя',
+    spendsAfter?.length === spendsBefore?.length &&
+      ballsAfter?.title === 'Мячи П' &&
+      spendRest(ballsAfter) === spendRest(balls) &&
+      pizza !== undefined &&
+      JSON.stringify(spendsAfter?.find((each) => each.id === pizza.id)) === JSON.stringify(pizza),
+    JSON.stringify(spendsAfter),
+  )
+
+  // От начатой новой траты — к существующей; заодно название возвращается.
+  await act(`byText('button', 'Добавить трату').click();`)
   await sleep(400)
+  await pressEdit('Мячи П')
+  await sleep(500)
+  const afterNewSpend = await spendForm()
+  check(
+    '«Добавить трату», затем «Изменить» у существующей — в форме существующая',
+    afterNewSpend === 'Мячи П|1000|Аня|equal',
+    String(afterNewSpend),
+  )
+  await act(`set(document.querySelector('.form input'), 'Мячи');`)
+  await sleep(300)
+  await act(`byText('button', 'Сохранить').click();`)
+  await sleep(800)
+  const spendsBack = await stored('roomSpends')
+  const ballsBack = spendsBack?.find((each) => each.id === balls?.id)
+  check(
+    'и сохранилась она, а новая трата не завелась',
+    spendsBack?.length === spendsBefore?.length && ballsBack?.title === 'Мячи' && spendRest(ballsBack) === spendRest(balls),
+    JSON.stringify(spendsBack),
+  )
 
   // Удаление траты — со второго нажатия: первое только спрашивает.
   const pizzaRow = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('Пицца'))`

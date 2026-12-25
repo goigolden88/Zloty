@@ -565,6 +565,9 @@ function EventCard({
 
       {adding || editing ? (
         <SpendForm
+          // Форма помнит своё состояние: без ключа «Изменить» у другой траты
+          // оставило бы в ней прежнюю, и «Сохранить» затёрло бы чужую (Р-91).
+          key={editing?.id ?? 'new'}
           event={event}
           people={data.people}
           currency={currency}
