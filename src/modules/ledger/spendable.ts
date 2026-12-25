@@ -14,9 +14,9 @@
  * — **не вошедшее названо:** без курса, без категории (Р-04, Р-07).
  */
 
-import { addDays } from '../../shared/core/dates.ts'
+import { addDays, formatDate } from '../../shared/core/dates.ts'
 import type { Money, Recurring } from '../../app/model.ts'
-import { convertTo, flowOf, type Missing, type MonthData, type MonthReport } from './month.ts'
+import { convertTo, coveredSpans, flowOf, type Missing, type MonthData, type MonthReport } from './month.ts'
 import { waitingIn, type RecurringData } from './recurring.ts'
 
 /**
@@ -163,6 +163,23 @@ function maybeCame(recurring: Recurring, data: MonthData, list: readonly Recurri
       flowOf(each, data).amount !== 0 &&
       !list.some((one) => one.id === each.recurringId && !one.deleted),
   )
+}
+
+/**
+ * Дни месяца, записанные итогом за период, а не операциями: их траты в число
+ * не вошли, и оно больше, чем есть (Р-90). Число от этого не меняется. Таких
+ * дней нет — null.
+ */
+export function coveredWords({ periodTotals, month }: Pick<MonthReport, 'periodTotals' | 'month'>): string | null {
+  const spans = coveredSpans(periodTotals, month).map(({ from, to }) =>
+    from === to ? dayMonth(from) : `${dayMonth(from)}–${dayMonth(to)}`,
+  )
+  return spans.length === 0 ? null : `траты за ${spans.join(', ')} записаны итогом и сюда не вошли`
+}
+
+/** «19.12»: год у текущего месяца лишний. */
+export function dayMonth(day: string): string {
+  return formatDate(day).slice(0, 5)
 }
 
 /**

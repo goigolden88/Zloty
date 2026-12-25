@@ -4,6 +4,8 @@ import type { Account, Money } from '../app/model.ts'
 import type { Recorded } from '../modules/ledger/entries.ts'
 import { basisWords, isEmptySum, provisional, type MonthReport } from '../modules/ledger/month.ts'
 import {
+  coveredWords,
+  dayMonth,
   expectedWords,
   overspentWords,
   type Spendable,
@@ -43,6 +45,7 @@ export function SpendableBlock({
   /** Сумма записи — в своей валюте. */
   own: (money: Money) => string
 }) {
+  const covered = coveredWords(report)
   return (
     <Fold
       id="month:spendable"
@@ -59,6 +62,7 @@ export function SpendableBlock({
             </p>
           )}
           <Through from={spend.from} recorded={recorded} paused={paused} now={now} />
+          {covered !== null && <p className="basis">{covered}</p>}
           <MissingNote list={[...report.income.missing, ...report.expense.missing]} />
         </>
       ) : (
@@ -203,9 +207,4 @@ function problemText(problem: SpendProblem, recorded: Recorded | null): ReactNod
     case 'no-rate':
       return 'Доход — в валюте, у которой нет курса: считать не из чего. «Подтянуть курсы» — ниже.'
   }
-}
-
-/** «19.12»: год у текущего месяца лишний. */
-function dayMonth(day: string): string {
-  return formatDate(day).slice(0, 5)
 }

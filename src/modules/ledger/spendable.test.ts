@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Category, Currency, Entry, Money, Rate, Recurring } from '../../app/model.ts'
 import { monthReport, ratesToAsk, type MonthData } from './month.ts'
-import { expectedWords, overspentWords, spendable, type Spendable, type SpendNumber } from './spendable.ts'
+import { coveredWords, expectedWords, overspentWords, spendable, type Spendable, type SpendNumber } from './spendable.ts'
 
 /** Суммы, названия и категории выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-12-24T10:00:00.000Z'
@@ -174,6 +174,26 @@ describe('можно тратить до конца месяца (Р-84)', () =>
     const { date: _date, ...rest } = entry('expense', 90_000)
     const total: Entry = { ...rest, period: { from: '2026-12-01', to: '2026-12-31' } }
     expect(problem({ entries: [SALARY, total] })).toBe('covered')
+  })
+
+  it('часть дней записана итогом — дни названы, а число прежнее (Р-90)', () => {
+    const total = (from: string, to: string, kind: Entry['kind'] = 'expense'): Entry => {
+      const { date: _date, ...rest } = entry(kind, 7_000)
+      return { ...rest, period: { from, to } }
+    }
+    const words = (...totals: Entry[]) => {
+      const entries = [SALARY, SPENT, ...totals]
+      expect(number({ entries }).amount).toBe(kop(47_650))
+      const data: MonthData = { entries, currencies: [RUB, USD], rates: [], base: 'RUB' }
+      return coveredWords(monthReport(data, '2026-12', '2026-12-24', '2026-12-18'))
+    }
+    expect(words()).toBeNull()
+    expect(words(total('2026-12-03', '2026-12-07', 'income'))).toBeNull()
+    expect(words(total('2026-12-03', '2026-12-07'))).toBe('траты за 03.12–07.12 записаны итогом и сюда не вошли')
+    // Край чужого месяца не называется, задетые дважды дни — один раз.
+    expect(words(total('2026-12-09', '2026-12-09'), total('2026-11-28', '2026-12-02'), total('2026-12-02', '2026-12-04'))).toBe(
+      'траты за 01.12–04.12, 09.12 записаны итогом и сюда не вошли',
+    )
   })
 
   it('дохода нет, и ждать его не из чего — причина, а не минус', () => {

@@ -20,6 +20,7 @@ import {
   ownsMonth,
   provisional,
   savingsRate,
+  sharesApart,
   usualMonth,
   type Missing,
   type MonthData,
@@ -172,19 +173,23 @@ function monthRow({ report, marks }: MonthLine, show: Show): string {
   const { income, expense, specialExpense } = report
   const covered = report.savedProblem === 'covered'
   const noIncome = noIncomeWords(income)
+  // Одна доля в чужой трате — не расход месяца, записанного итогом (Р-90).
+  const spent = (sum: Sum) => (report.byPeriod ? 'записан итогом за период' : show(sum.amount))
+  const apart = report.byPeriod ? sharesApart(expense, show) : null
 
   const notes = [
     ...marks,
     ...(income.entries > 0 ? [`доход — по ${basisWords(income)}`] : []),
-    ...(isEmptySum(expense) ? [] : [`расход — по ${basisWords(expense)}`]),
+    ...(isEmptySum(expense) || report.byPeriod ? [] : [`расход — по ${basisWords(expense)}`]),
     ...(covered ? ['расход месяца записан итогом за период, помесячно он неизвестен'] : []),
+    ...(apart === null ? [] : [apart]),
     ...lackWords([...income.missing, ...expense.missing]),
   ]
   const cells = [
     formatMonth(report.month),
     income.entries === 0 ? noIncome : show(income.amount),
-    covered && isEmptySum(expense) ? 'записан итогом за период' : show(expense.amount),
-    show(specialExpense.amount),
+    spent(expense),
+    spent(specialExpense),
     report.saved === null ? 'не посчитано' : `${show(report.saved)}${rateText(report)}`,
     notes.join('; '),
   ]

@@ -27,8 +27,10 @@ import type { Recorded } from './entries.ts'
 import {
   againstUsual,
   basisWords,
+  BY_PERIOD,
   deltaWords,
   provisional,
+  sharesApart,
   spanBasis,
   spanWords,
   type CategoryGrowth,
@@ -199,9 +201,12 @@ function totals(input: ReportInput, show: Show): string[] {
       ? '- Доход: не внесён — это не ноль, а «считать не из чего»'
       : `- Доход: ${show(report.income.amount)} по ${report.income.entries} ${ops(report.income.entries)}`,
   )
+  const apart = sharesApart(report.expense, show)
   out.push(
-    `- Расход: ${show(report.expense.amount)} по ${basisWords(report.expense)}` +
-      ` — обычный ${show(report.usualExpense.amount)}, особый ${show(report.specialExpense.amount)}`,
+    report.byPeriod
+      ? `- Расход этого месяца ${BY_PERIOD}${apart === null ? '' : `; ${apart}`}`
+      : `- Расход: ${show(report.expense.amount)} по ${basisWords(report.expense)}` +
+          ` — обычный ${show(report.usualExpense.amount)}, особый ${show(report.specialExpense.amount)}`,
   )
 
   if (report.savedProblem === 'covered') {
@@ -235,12 +240,13 @@ function totals(input: ReportInput, show: Show): string[] {
         ` ${ops(debts.cut.entries)} — это чужие доли, их вернут`,
     )
   }
-  // И обратное: расход больше списаний по банку (Р-74).
+  // И обратное: расход больше списаний по банку (Р-74). Расход записан
+  // периодом — суммы, в которую доля вошла бы, нет (Р-90).
   const friends = report.expense.friends
   if (friends) {
     out.push(
       `- За вас платили другие: ${show(friends.amount)} по ${friends.count}` +
-        ` ${plural(friends.count, ['трате', 'тратам', 'тратам'])} — в расходе, долг за них в «Долгах»`,
+        ` ${plural(friends.count, ['трате', 'тратам', 'тратам'])} — ${report.byPeriod ? '' : 'в расходе, '}долг за них в «Долгах»`,
     )
   }
   if (debts) {
