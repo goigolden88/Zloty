@@ -14,23 +14,24 @@
  * который лежит в `src/` сейчас. Падает с кодом 1, если браузер сообщил
  * об ошибке или проверка не сошлась.
  *
- * Сценарий пишется в функции `scenario` ниже.
+ * Сценарии идут частями — несколько браузеров разом (`smoke-parts.mjs`), у
+ * каждой части своя пустая база. Состав частей — `PARTS` внизу файла; новый
+ * сценарий — функция `…Scenario`, вписанная туда, иначе прогон упадёт.
+ * Одна часть: `npm run smoke -- debts`.
  */
 
 import { spawn } from 'node:child_process'
 import { build, preview } from 'vite'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { reportPart, runSteps, splitRun } from './smoke-parts.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Адрес собранного приложения. Заполняется, когда поднимется сервер. */
 let APP = ''
-
-/** Свой порт отладки, чтобы не столкнуться с открытым браузером. */
-const DEBUG_PORT = 9333
 
 /** Где искать браузер. Годится любой на Chromium. Свой путь — CHROME_PATH. */
 const BROWSERS = [
@@ -86,16 +87,13 @@ function findBrowser() {
 }
 
 /**
- * Собирает и поднимает просмотр через API Vite, а не `npm run preview`:
+ * Поднимает просмотр через API Vite, а не `npm run preview`:
  * на Windows Node не запускает `.cmd` без оболочки. Адрес — у самого
  * сервера, вместе с `base` из vite.config.ts.
- *
- * Собираем сами, а не полагаемся на dist от прошлого раза: прогон, который
- * молча проверяет вчерашнюю сборку, показывает зелёное на сломанном коде.
  */
 async function startServer() {
-  await build({ root: ROOT, logLevel: 'warn' })
-  const server = await preview({ root: ROOT })
+  // Порт — любой свободный: части идут разом, и рядом может идти другой прогон.
+  const server = await preview({ root: ROOT, preview: { port: 0 } })
   const url = server.resolvedUrls?.local?.[0]
   if (!url) {
     await server.close()
@@ -105,11 +103,12 @@ async function startServer() {
   return server
 }
 
-/** Адрес вкладки в протоколе отладки. */
+/** Адрес вкладки в протоколе отладки. Порт браузер выбирает сам и пишет в профиль. */
 async function pageSocket() {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 120; i++) {
     try {
-      const tabs = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then((r) => r.json())
+      const port = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]
+      const tabs = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json())
       const page = tabs.find((tab) => tab.type === 'page')
       if (page) return page.webSocketDebuggerUrl
     } catch {
@@ -289,12 +288,20 @@ async function go(hash) {
   await sleep(700)
 }
 
-/** Ждёт, пока выражение на странице станет истинным. */
+/**
+ * Ждёт, пока выражение на странице станет истинным. Страница посреди
+ * перезагрузки не отвечает или отвечает исключением — это не конец, опрос
+ * идёт дальше; исключение, державшееся до самого срока, — ошибка прогона.
+ */
 async function waitFor(expression, ms = 10_000) {
+  let thrown
   for (let spent = 0; spent < ms; spent += 250) {
-    if ((await run(`Boolean(${expression})`)) === true) return true
+    const reply = await send('Runtime.evaluate', { expression: `Boolean(${expression})`, awaitPromise: true, returnByValue: true })
+    if (reply?.result?.value === true) return true
+    thrown = reply?.exceptionDetails
     await sleep(250)
   }
+  if (thrown) problems.push(thrown.exception?.description ?? thrown.text)
   return false
 }
 
@@ -312,10 +319,26 @@ async function offline(on) {
 // ─── Сценарий ──────────────────────────────────────────────────────────────
 
 /**
- * Обычный путь человека. Ровно то, что делают каждый день; экраны, куда
- * никто не ходит, сюда добавлять незачем.
+ * Выдуманная выписка: настоящих данных в прогоне нет и быть не должно. Грузит её
+ * `scenario`, второй раз — после правки и слияния — `incomeScenario`.
  */
-async function scenario(profile) {
+const FILE = JSON.stringify({
+  format: 'zloty-import',
+  version: 1,
+  categories: [{ name: 'Транспорт', side: 'expense' }],
+  // Второй счёт: у наличных выписки нет и не будет — на них проверяется
+  // правило Р-16 «перевод проходит по сверке одной стороны».
+  accounts: [{ name: 'Наличные', currency: 'RUB', kind: 'savings' }],
+  entries: [
+    { kind: 'expense', account: 'Синий банк', amount: 120.5, date: '2026-09-18', category: 'Транспорт', bankText: 'МЕТРО 120.50' },
+    { kind: 'income', account: 'Синий банк', amount: 30, date: '2026-09-18', category: 'Кэшбэк', bankText: 'КЭШБЭК' },
+  ],
+  // Сверка (Р-16): без неё операции счёта не загрузятся вовсе.
+  checks: [{ account: 'Синий банк', from: '2026-09-18', to: '2026-09-18', income: 30, expense: 120.5 }],
+})
+
+/** Вкладка до первой загрузки: протокол, скачивание, часы. С этого начинается каждая часть. */
+async function preparePage() {
   await send('Runtime.enable')
   await send('Page.enable')
 
@@ -327,6 +350,17 @@ async function scenario(profile) {
   // await send('Browser.grantPermissions', { origin: new URL(APP).origin, permissions: ['notifications'] })
 
   await send('Page.addScriptToEvaluateOnNewDocument', { source: PIN_CLOCK })
+
+  // Запросы считаются с первой загрузки: `githubHits`, `bellHits`.
+  await send('Network.enable')
+}
+
+/**
+ * Обычный путь человека. Ровно то, что делают каждый день; экраны, куда
+ * никто не ходит, сюда добавлять незачем.
+ */
+async function scenario() {
+  await preparePage()
 
   await send('Page.navigate', { url: APP })
   // Ждём приветствие, а не фиксированные секунды: на медленном сервере оно
@@ -609,22 +643,6 @@ async function scenario(profile) {
     has(importScreen, 'берите выписку с этого дня'),
     line(importScreen, 'берите выписку'),
   )
-
-  // Выдуманная выписка: настоящих данных в прогоне нет и быть не должно.
-  const FILE = JSON.stringify({
-    format: 'zloty-import',
-    version: 1,
-    categories: [{ name: 'Транспорт', side: 'expense' }],
-    // Второй счёт: у наличных выписки нет и не будет — на них проверяется
-    // правило Р-16 «перевод проходит по сверке одной стороны».
-    accounts: [{ name: 'Наличные', currency: 'RUB', kind: 'savings' }],
-    entries: [
-      { kind: 'expense', account: 'Синий банк', amount: 120.5, date: '2026-09-18', category: 'Транспорт', bankText: 'МЕТРО 120.50' },
-      { kind: 'income', account: 'Синий банк', amount: 30, date: '2026-09-18', category: 'Кэшбэк', bankText: 'КЭШБЭК' },
-    ],
-    // Сверка (Р-16): без неё операции счёта не загрузятся вовсе.
-    checks: [{ account: 'Синий банк', from: '2026-09-18', to: '2026-09-18', income: 30, expense: 120.5 }],
-  })
 
   await act(`
     const field = document.querySelector('.import__text');
@@ -1412,6 +1430,42 @@ async function scenario(profile) {
     line(resumed, 'доведены'),
   )
 
+}
+
+/**
+ * Удалённое в `scenario` обязано не вернуться после перезагрузки: регулярная
+ * и особый период. Остальные удаления — в `debtsScenario`, со своей перезагрузкой.
+ */
+async function deletedScenario() {
+  await send('Page.navigate', { url: APP })
+  await waitFor(`(document.querySelector('#root')?.innerText ?? '').includes('Месяц')`, 20_000)
+  await sleep(1000)
+
+  await go('/books')
+  const booksReloaded = await screen()
+  check(
+    'после перезагрузки удалённой регулярной «Подписка» нет, а «Связь» на месте',
+    !has(booksReloaded, 'Подписка') && has(booksReloaded, 'Связь'),
+    line(booksReloaded, 'Подписка') || line(booksReloaded, 'Связь'),
+  )
+
+  await go('/')
+  const monthReloaded = await screen()
+  check(
+    'после перезагрузки удалённого особого периода нет, блок на месте',
+    !has(monthReloaded, 'Прогон: поездка') && has(monthReloaded, 'Особых периодов пока нет'),
+    line(monthReloaded, 'Прогон: поездка') || line(monthReloaded, 'Особых периодов'),
+  )
+}
+
+/**
+ * Дальше «Месяц» с доходом: регулярные, «Можно тратить», отчёт и «Спросить ИИ»;
+ * потом «Операции» — правка, поиск, слияние, итог дохода и архивный счёт.
+ */
+async function incomeScenario() {
+  // Первого числа у месяца ещё нет ни дней, ни отставания выписок.
+  const firstOfMonth = TODAY.endsWith('-01')
+
   // ── Доход, которого ждали и не дождались (Р-23). Доходная регулярная,
   //    не отмеченная за месяц, — не догадка о полноте данных, а факт:
   //    шаблон сам сказал, чего ждать. Категория «Кэшбэк» к этому месту уже
@@ -1918,6 +1972,9 @@ async function scenario(profile) {
   await sleep(600)
   await go('/entries')
 
+}
+
+async function debtsScenario() {
   // ── Долги: люди, разовый долг с возвратом, комната с событием и тратой.
   // Экранов долгов тестами не покрыть — их проверяет только этот прогон.
   await go('/debts')
@@ -2495,22 +2552,6 @@ async function scenario(profile) {
   await waitFor(`(document.querySelector('#root')?.innerText ?? '').includes('Месяц')`, 20_000)
   await sleep(1000)
 
-  await go('/books')
-  const booksReloaded = await screen()
-  check(
-    'после перезагрузки удалённой регулярной «Подписка» нет, а «Связь» на месте',
-    !has(booksReloaded, 'Подписка') && has(booksReloaded, 'Связь'),
-    line(booksReloaded, 'Подписка') || line(booksReloaded, 'Связь'),
-  )
-
-  await go('/')
-  const monthReloaded = await screen()
-  check(
-    'после перезагрузки удалённого особого периода нет, блок на месте',
-    !has(monthReloaded, 'Прогон: поездка') && has(monthReloaded, 'Особых периодов пока нет'),
-    line(monthReloaded, 'Прогон: поездка') || line(monthReloaded, 'Особых периодов'),
-  )
-
   await go('/debts')
   await sleep(400)
   const debtsReloaded = await screen()
@@ -2572,6 +2613,9 @@ async function scenario(profile) {
   check('удалённой комнаты в «Долгах» нет', !has(afterRemove, 'Дача'), line(afterRemove, 'Дача'))
   check('а комната со связью осталась', has(afterRemove, 'Лето'), line(afterRemove, 'Лето'))
 
+}
+
+async function capitalScenario() {
   // ── Капитал (Этап 4): снимки, курсы через доллар, отложенный платёж,
   //    заметки, «Новый снимок» строкой. Экран тестами не покрыть — только
   //    прогоном. Проверяются сами числа, а не слова рядом с ними: слова
@@ -2855,6 +2899,9 @@ async function scenario(profile) {
   ratesReply = null
   check('после записи сказано, куда легли курсы: 2 — на 21.09.2026', has(written, 'Записано курсов: 2 — на 21.09.2026'), line(written, 'Записано курсов'))
 
+}
+
+async function helpScenario() {
   // ── Справка: числа в ней собираются из констант кода, и это видно глазами.
   await go('/help')
   const help = await screen()
@@ -2901,6 +2948,10 @@ async function scenario(profile) {
     line(helpCapital, 'спрашивает'),
   )
 
+}
+
+/** После долгов: «О приложении» считает записи, заведённые в `debtsScenario`. */
+async function settingsScenario() {
   // ── Настройки: синхронизация и копия — экраны ядра, счётчики — свои.
   await go('/settings')
   const settings = await screen()
@@ -3022,32 +3073,10 @@ async function scenario(profile) {
       line(about, 'Товарные категории'),
     ].join(' · '),
   )
+}
 
-  await receiptsScenario()
-
-  await basketScenario()
-
-  await goodsScenario()
-
-  await splitScenario()
-
-  await tripScenario()
-
-  await accountCheckScenario()
-
-  await sortOutScenario()
-
-  await yearScenario()
-
-  await broughtScenario()
-
-  await whatsNewScenario()
-
-  await nearbyScenario()
-
-  // Сосед лежит в общей базе и сейчас: проверка «в демо блока нет» — внутри.
-  await demoScenario()
-
+/** Последним в своей части: дальше сети нет. Сосед в общей базе — от `nearbyScenario`. */
+async function offlineScenario() {
   // Строка соседа — только для этих проверок: остальным она чужая.
   await neighbour(null)
   await reopen()
@@ -5014,11 +5043,241 @@ async function sortOutScenario() {
   check('получатель — уже в категории: ждущих не прибавилось', (await waiting()) === before, String(await waiting()))
 }
 
+// ─── Начало части ──────────────────────────────────────────────────────────
+
+/*
+ * То, что прежние сценарии оставляют следующим. Части идут порознь, поэтому
+ * каждая, кроме первой, кладёт это в свою базу сама — мимо экрана: через экран
+ * то же самое проверяют `scenario`, `debtsScenario` и `capitalScenario`.
+ * Поменялась модель или числа в них — поправить и здесь.
+ */
+
+/** Идентификатор записи по её номеру: ULID, раньше всех созданных прогоном. */
+const seedId = (number) => `01JSEED${String(number).padStart(19, '0')}`
+const BLUE = seedId(1)
+const CASH = seedId(2)
+const TABLE = seedId(3)
+const GREEN = seedId(4)
+const NOTEBOOK = seedId(5)
+const WALLET = seedId(6)
+const PLATFORM = seedId(7)
+const FOOD = seedId(11)
+const TRANSPORT = seedId(12)
+const CASHBACK = seedId(13)
+const VET = seedId(14)
+const TECH = seedId(15)
+const PROFILE = seedId(20)
+const CONNECTION = seedId(31)
+const ANYA = seedId(61)
+const BORYA = seedId(62)
+const LOAN = seedId(63)
+/** Новее любой комнаты, заведённой прогоном: чек на Аню и Борю ложится в неё, а не в «Боря, Вера». */
+const SUMMER = '01ZSEED0000000000000000065'
+const COURT = seedId(66)
+const BALLS = seedId(67)
+
+/** Кладёт записи в базу «zloty»: `{ хранилище: [записи] }`. Базу к этому времени завело приложение. */
+async function put(stores) {
+  await run(`(async () => {
+    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    const stores = ${JSON.stringify(stores)};
+    const tx = base.transaction(Object.keys(stores), 'readwrite');
+    for (const [store, rows] of Object.entries(stores)) for (const row of rows) {
+      tx.objectStore(store).put(store === 'settings' ? row : { updatedAt: '2026-08-31T09:00:00.000Z', ...row });
+    }
+    await new Promise((done, fail) => { tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+    base.close();
+  })()`)
+  await reopen()
+}
+
+/** После `scenario`: справочники, операции, история прежней таблицы, чек без операции. */
+async function seedRecords() {
+  await preparePage()
+  await send('Page.navigate', { url: APP })
+  const ready = await waitFor(`document.body.innerText.replace(/\\u00A0/g, ' ').toLowerCase().includes('с чего начать')`, 20_000)
+  if (!ready) throw new Error('начало части: приложение не открылось на пустой базе')
+
+  const rub = (amount) => ({ amount, currency: 'RUB' })
+  const spent = (number, accountId, amount, date, categoryId, more) => ({ id: seedId(number), kind: 'expense', accountId, money: rub(amount), date, categoryId, ...more })
+  const imported = (accountId, date, amount, text = '') => ({ ext: `${accountId}:${date}::${amount}:${text}:0` })
+  const total = (number, accountId, amount, from, to, more) => ({ id: seedId(number), kind: 'expense', accountId, money: rub(amount), period: { from, to }, ...imported(accountId, to, amount), ...more })
+  const month = TODAY.slice(0, 7)
+
+  await put({
+    settings: [
+      { key: 'demoOffered', value: true },
+      { key: 'welcomeDone', value: true },
+    ],
+    currencies: [{ id: seedId(10), order: 0, code: 'RUB', name: 'Рубль', decimals: 2 }],
+    profile: [{ id: PROFILE, baseCurrency: 'RUB' }],
+    accounts: [
+      { id: BLUE, order: 0, name: 'Синий банк', currency: 'RUB', kind: 'savings', loadedThrough: '2026-09-20' },
+      { id: CASH, order: 1, name: 'Наличные', currency: 'RUB', kind: 'savings', cash: true },
+      { id: TABLE, order: 2, name: 'Старая таблица', currency: 'RUB', kind: 'savings', ledgerOnly: true },
+      { id: GREEN, order: 3, name: 'Зелёный банк', currency: 'RUB', kind: 'savings', loadedThrough: '2026-09-10' },
+      { id: NOTEBOOK, order: 4, name: 'Тетрадь', currency: 'RUB', kind: 'savings' },
+    ],
+    categories: [
+      { id: FOOD, name: 'Еда', side: 'expense', order: 0 },
+      { id: TRANSPORT, name: 'Транспорт', side: 'expense', order: 1 },
+      { id: CASHBACK, name: 'Кэшбэк', side: 'income', order: 0 },
+      { id: VET, name: 'Ветеринар', side: 'expense', order: 2 },
+      { id: TECH, name: 'Техника', side: 'expense', order: 3 },
+    ],
+    recurring: [
+      { id: CONNECTION, order: 0, name: 'Связь', categoryId: FOOD, expected: rub(60000), every: { months: 1 }, from: month, accountId: BLUE },
+      { id: seedId(32), order: 1, name: 'Подписка', categoryId: FOOD, expected: rub(30000), every: { months: 1 }, from: month, accountId: BLUE, deleted: true },
+    ],
+    entries: [
+      spent(101, BLUE, 60000, TODAY, FOOD, { recurringId: CONNECTION, for: month }),
+      spent(102, BLUE, 50000, TODAY, FOOD),
+      // Две записи выписки `FILE`: по ключу `ext` она узнаёт их и второй раз не грузит.
+      spent(103, BLUE, 12050, '2026-09-18', TRANSPORT, { bankText: 'МЕТРО 120.50', ...imported(BLUE, '2026-09-18', 12050, 'метро 120.50') }),
+      { id: seedId(104), kind: 'income', accountId: BLUE, money: rub(3000), date: '2026-09-18', categoryId: CASHBACK, bankText: 'КЭШБЭК', ...imported(BLUE, '2026-09-18', 3000, 'кэшбэк') },
+      spent(105, BLUE, 4000, '2026-09-19', TRANSPORT, { bankText: 'ТРОЛЛЕЙБУС 40.00', ...imported(BLUE, '2026-09-19', 4000, 'троллейбус 40.00') }),
+      { id: seedId(106), kind: 'transfer', accountId: CASH, money: rub(500000), date: '2026-09-20', toAccountId: BLUE, bankText: 'ВНЕСЕНИЕ НАЛИЧНЫХ', ...imported(CASH, '2026-09-20', 500000, 'внесение наличных') },
+      total(107, TABLE, 2000000, '2026-07-01', '2026-07-31', { note: 'Обычные траты таблицы' }),
+      total(108, TABLE, 500000, '2026-07-01', '2026-07-31', { note: 'Особые траты таблицы', special: true }),
+      total(109, TABLE, 4155900, '2026-08-01', '2026-09-01', { note: 'Край периода' }),
+      { id: seedId(110), kind: 'income', accountId: BLUE, money: rub(10000000), date: TODAY, categoryId: CASHBACK },
+      spent(111, GREEN, 30000, '2026-09-10', FOOD, imported(GREEN, '2026-09-10', 30000)),
+      spent(112, GREEN, 20000, '2026-09-08', VET, imported(GREEN, '2026-09-08', 20000)),
+      total(113, NOTEBOOK, 100000, '2026-08-05', '2026-09-03'),
+      spent(114, BLUE, 100000, '2026-03-08', FOOD, imported(BLUE, '2026-03-08', 100000)),
+      spent(115, BLUE, 100000, '2026-04-08', FOOD, imported(BLUE, '2026-04-08', 100000)),
+      spent(116, BLUE, 100000, '2026-05-08', FOOD, imported(BLUE, '2026-05-08', 100000)),
+      spent(117, BLUE, 2000000, '2026-03-20', TECH, imported(BLUE, '2026-03-20', 2000000)),
+      { id: seedId(118), kind: 'income', accountId: BLUE, money: rub(5000), date: '2026-05-14', categoryId: CASHBACK, ...imported(BLUE, '2026-05-14', 5000) },
+    ],
+    specials: [{ id: seedId(40), from: '2026-09-18', to: '2026-09-18', title: 'Прогон: поездка', deleted: true }],
+    goodsCategories: [
+      { id: 'goods-молочное-и-яйца', name: 'Молочное и яйца', order: 2 },
+      { id: 'goods-хлеб-и-выпечка', name: 'Хлеб и выпечка', order: 3 },
+    ],
+    receipts: [
+      {
+        id: seedId(50), date: '2026-09-18', time: '19:05', shop: 'Магазин у дома', accountId: CASH, total: rub(16000),
+        lines: [
+          { text: 'МОЛОКО', qty: 1, unit: 'pcs', sum: 10000, goodsCategoryId: 'goods-молочное-и-яйца' },
+          { text: 'БАТОН', qty: 1, unit: 'pcs', sum: 5000, goodsCategoryId: 'goods-хлеб-и-выпечка' },
+        ],
+        ext: `${CASH}:2026-09-18:19:05:16000:магазин у дома`,
+      },
+    ],
+  })
+}
+
+/** После `debtsScenario`: Аня — «я», долг Бори с возвратом, комната «Лето» с тратой, связанной с операцией. */
+async function seedDebts() {
+  const both = [ANYA, BORYA]
+  await put({
+    people: [
+      { id: ANYA, name: 'Аня', self: true },
+      { id: BORYA, name: 'Боря', starred: true },
+    ],
+    loans: [
+      { id: LOAN, personId: BORYA, direction: 'lent', money: { amount: 500000, currency: 'RUB' }, date: TODAY },
+      { id: seedId(64), personId: BORYA, direction: 'lent', money: { amount: 10000, currency: 'RUB' }, date: TODAY, note: 'прогон: долг на удаление', deleted: true },
+    ],
+    repayments: [{ id: seedId(71), loanId: LOAN, money: { amount: 200000, currency: 'RUB' }, date: TODAY }],
+    rooms: [
+      { id: SUMMER, name: 'Лето', currency: 'RUB', personIds: both },
+      { id: seedId(72), name: 'Дача', currency: 'RUB', personIds: both, closed: true, deleted: true },
+    ],
+    roomEvents: [{ id: COURT, roomId: SUMMER, name: 'Корт', date: TODAY, personIds: both }],
+    roomSpends: [
+      { id: BALLS, eventId: COURT, date: TODAY, title: 'Мячи', payerId: ANYA, amount: 100000, split: both.map((personId) => ({ personId })) },
+      { id: seedId(73), eventId: COURT, date: TODAY, title: 'Пицца', payerId: ANYA, amount: 90000, split: [{ personId: ANYA, weight: 2 }, { personId: BORYA }], deleted: true },
+    ],
+    roomTransfers: [{ id: seedId(74), roomId: SUMMER, date: TODAY, fromId: BORYA, toId: ANYA, amount: 50000 }],
+    entries: [{ id: seedId(119), kind: 'expense', accountId: BLUE, money: { amount: 100000, currency: 'RUB' }, date: TODAY, categoryId: FOOD, refs: [BALLS] }],
+  })
+}
+
+/** После `incomeScenario` и `capitalScenario`: ещё две регулярные, снимки, курсы и вторая валюта; товарная категория — от чеков. */
+async function seedCapital() {
+  const balance = (number, accountId, date, amount, more) => ({ id: seedId(number), accountId, date, amount, ...more })
+  const rate = (number, date, from, to, value, source) => ({ id: seedId(number), date, from, to, rate: value, source })
+  await put({
+    settings: [
+      { key: 'syncEnabled', value: false },
+      // Закрытые комнаты раскрыты: `splitScenario` ищет свою двумя проходами, а вложены они глубже.
+      { key: 'folds', value: Object.fromEntries(['', `:${TODAY.slice(0, 4)}`, `:${TODAY.slice(0, 7)}`].map((each) => [`debts:rooms:closed${each}`, false])) },
+    ],
+    currencies: [
+      { id: seedId(21), order: 1, code: 'USD', name: 'Доллар', decimals: 2 },
+      { id: seedId(22), order: 2, code: 'BTC', name: 'Биткойн', decimals: 8, unit: { name: 'mBTC', factor: 100000 } },
+    ],
+    profile: [{ id: PROFILE, baseCurrency: 'RUB', showCurrency: 'USD' }],
+    accounts: [
+      { id: WALLET, order: 5, name: 'Кошелёк', currency: 'BTC', kind: 'savings' },
+      { id: PLATFORM, order: 6, name: 'Площадка', currency: 'USD', kind: 'investment' },
+    ],
+    recurring: [
+      { id: seedId(33), order: 1, name: 'Стипендия', categoryId: CASHBACK, expected: { amount: 2500000, currency: 'RUB' }, every: { months: 1 }, from: TODAY.slice(0, 7), accountId: BLUE },
+      { id: seedId(34), order: 2, name: 'Страховка', categoryId: FOOD, expected: { amount: 1200000, currency: 'RUB' }, every: { months: 12 }, from: TODAY.slice(0, 7), accountId: BLUE },
+    ],
+    entries: [{ id: seedId(120), kind: 'expense', accountId: BLUE, money: { amount: 250000, currency: 'RUB' }, date: TODAY, categoryId: FOOD }],
+    rates: [
+      rate(81, '2026-09-01', 'USD', 'RUB', 90, 'import'),
+      rate(82, '2026-09-01', 'BTC', 'USD', 50000, 'import'),
+      rate(83, '2026-09-21', 'USD', 'RUB', 80, 'currency-api'),
+      rate(84, '2026-09-21', 'BTC', 'RUB', 5000000, 'currency-api'),
+      rate(85, TODAY, 'BTC', 'RUB', 6000000, 'manual'),
+    ],
+    balances: [
+      balance(91, BLUE, '2026-09-01', 1200000, { part: 'на счёте' }),
+      balance(92, BLUE, '2026-09-01', -500000, { part: 'кредитка' }),
+      balance(93, WALLET, '2026-09-01', 1000000),
+      balance(94, PLATFORM, '2026-09-01', 10000),
+      balance(95, BLUE, TODAY, 1200000, { part: 'на счёте' }),
+      balance(96, BLUE, TODAY, -500000, { part: 'кредитка' }),
+      balance(97, WALLET, TODAY, 1000000),
+      balance(98, PLATFORM, TODAY, 11000),
+      balance(99, PLATFORM, TODAY, 0, { deleted: true }),
+    ],
+    goodsCategories: [{ id: 'goods-прочее', name: 'Прочее', order: 14 }],
+    notes: [
+      { id: seedId(41), about: 'capital', date: '2026-09-01', text: 'прогон: заметка из файла' },
+      { id: seedId(42), about: 'capital', date: TODAY, text: 'прогон: заметка руками' },
+    ],
+  })
+}
+
 // ─── Прогон ────────────────────────────────────────────────────────────────
+
+/**
+ * Части прогона: идут разом, у каждой свой браузер и пустая база, внутри —
+ * шаги подряд. Каждый `…Scenario` — ровно в одной части, забытый роняет прогон.
+ *
+ * Новый сценарий — в конец той части, чьи данные ему нужны; своих данных
+ * не ждёт — в самую короткую (время частей — в конце вывода). Сценарии
+ * одной части видят записи друг друга, разных — нет.
+ */
+const PARTS = {
+  // Пустая база: справочники → операции → импорт → «Месяц»; каждый шаг ждёт прежний.
+  start: [scenario, deletedScenario],
+  capital: [seedRecords, incomeScenario, seedDebts, capitalScenario, helpScenario],
+  // «О приложении» в «Настройках» считает людей и комнаты из «Долгов».
+  debts: [seedRecords, debtsScenario, settingsScenario],
+  split: [seedRecords, seedDebts, seedCapital, splitScenario],
+  // «Поездка» считает чеки, которые ждут после «Корзины»; сверке счёта нужны её наличные,
+  // «Что принесла выписка» помнит получателя из «Разобрать».
+  trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
+  // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
+  demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],
+}
+
+// Собираем сами, а не полагаемся на dist от прошлого раза: прогон, который
+// молча проверяет вчерашнюю сборку, показывает зелёное на сломанном коде.
+const steps = await splitRun(import.meta.url, PARTS, () => build({ root: ROOT, logLevel: 'warn' }))
 
 let server
 let browser
 let profile
+
+process.on('exit', () => browser?.kill())
 
 try {
   server = await startServer()
@@ -5027,7 +5286,7 @@ try {
     findBrowser(),
     [
       '--headless=new',
-      `--remote-debugging-port=${DEBUG_PORT}`,
+      '--remote-debugging-port=0',
       // Пустой временный профиль: своей базы у прогона нет и быть не должно.
       `--user-data-dir=${profile}`,
       '--no-first-run',
@@ -5038,7 +5297,7 @@ try {
   )
 
   await connect(await pageSocket())
-  await scenario(profile)
+  await runSteps(steps, checks)
 } catch (failure) {
   problems.push(failure instanceof Error ? failure.message : String(failure))
 } finally {
@@ -5072,8 +5331,9 @@ if (problems.length > 0) {
 const bad = failed.length > 0 || problems.length > 0
 console.log(
   bad
-    ? `\nПрогон не прошёл: проверок ${checks.length}, не сошлось ${failed.length}, ошибок ${problems.length}`
-    : `\nПрогон прошёл: ${checks.length} проверок, ошибок нет`,
+    ? `\nЧасть не прошла: проверок ${checks.length}, не сошлось ${failed.length}, ошибок ${problems.length}`
+    : `\nЧасть прошла: ${checks.length} проверок, ошибок нет`,
 )
 
+await reportPart(checks, problems)
 process.exit(bad ? 1 : 0)
