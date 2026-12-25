@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { SYNCED_STORES, type Account, type Category, type Currency, type Entry, type Recurring } from './app/model.ts'
+import { SYNCED_STORES, type Account, type Balance, type Category, type Currency, type Entry, type Recurring } from './app/model.ts'
 import { DELETED_SOFT, deletedRows, MAYBE_MERGED } from './deleted.ts'
+import { snapshotRemoval } from './modules/capital/row.ts'
 import type { Data } from './registry.ts'
 import { deletions } from './shared/core/deleted.ts'
 import { MERGE_DAYS, mergeEntries } from './summary/entry-merge.ts'
@@ -119,6 +120,35 @@ describe('итог периода, заменённый выпиской', () =>
     ['записанные раньше удаления', { updatedAt: AT }],
   ])('операции %s — итог виден', (_name, over) => {
     expect(titles(base({ entries: [total, { ...inside, updatedAt: LATER, ...over }] }))).toHaveLength(1)
+  })
+})
+
+describe('удалённый снимок (Р-99)', () => {
+  const part = (id: string, amount: number, over: Partial<Balance> = {}): Balance => ({
+    id,
+    updatedAt: AT,
+    accountId: BANK.id,
+    date: '2026-12-10',
+    amount,
+    ...over,
+  })
+  const old = part('old', 100000, { deleted: true, updatedAt: GONE_AT })
+  const now = [part('card', 200000, { part: 'карта' }), part('credit', -50000, { part: 'кредитка' })]
+  const removed = snapshotRemoval([old, ...now], '2026-12-10', LATER)
+
+  it('одна строка со всеми частями; заменённый прежний снимок в списке не появляется', () => {
+    expect(list(base({ balances: [old, ...removed] })).map((each) => each.records.map((record) => record.id))).toEqual([['card', 'credit']])
+  })
+
+  it('время частей разошлось на долю секунды — ни одна не потерялась', () => {
+    const [first, ...rest] = removed
+    if (!first) throw new Error('снимок пуст')
+    const shifted = { ...first, updatedAt: new Date(Date.parse(LATER) + 1000).toISOString() }
+    expect(titles(base({ balances: [shifted, ...rest] }))).toHaveLength(2)
+  })
+
+  it('на дату уже записан новый — прежний не предлагается', () => {
+    expect(titles(base({ balances: [...removed, part('fresh', 1)] }))).toEqual([])
   })
 })
 

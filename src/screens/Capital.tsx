@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
 import type { Account, Currency, Entry, Note, Rate } from '../app/model.ts'
@@ -10,6 +10,7 @@ import {
   removable,
   rowTotal,
   rowWrites,
+  snapshotRemoval,
   unchanged,
   wasShown,
   withDeferred,
@@ -49,6 +50,8 @@ import { capitalSeries, fullCapitalOn, type FullCapital, type FullData } from '.
 import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { FetchRates } from './FetchRates.tsx'
+import { snapshotDateQuestion } from './odd-date.ts'
+import { OddDate } from './OddDate.tsx'
 import { closing, FORM, useTyped } from './typed.ts'
 
 /**
@@ -934,23 +937,81 @@ function Points({
     <Fold id="capital:points" title="Все снимки" summary={<span className="muted">{series.length}</span>} folded>
       <ul className="plain">
         {[...series].reverse().map((point) => (
-          <li key={point.date} className="line">
-            <div className="line__main">
-              {point.date === chosen ? <b>{formatDateLoose(point.date)}</b> : formatDateLoose(point.date)}
-              {point.change !== null && <div className="basis">{percent(point.change)} к прошлому</div>}
-            </div>
-            <div className="row">
-              {show(point.net)}
-              {point.date !== chosen && (
-                <button type="button" className="btn" onClick={() => onChoose(point.date)}>
-                  Открыть
-                </button>
-              )}
-            </div>
-          </li>
+          <PointLine
+            key={point.date}
+            point={point}
+            open={point.date === chosen}
+            only={series.length === 1}
+            show={show}
+            onChoose={onChoose}
+          />
         ))}
       </ul>
     </Fold>
+  )
+}
+
+/** Какие формы закроются вместе со снимком: у открытого — форма его даты, у единственного — все (Р-97). */
+function closedWith(open: boolean, only: boolean): string[] {
+  if (!open) return []
+  return only ? [FORM.rate, FORM.noteEdit, FORM.note, FORM.snapshot] : [FORM.rate, FORM.noteEdit]
+}
+
+function PointLine({
+  point,
+  open,
+  only,
+  show,
+  onChoose,
+}: {
+  point: ReturnType<typeof capitalSeries>[number]
+  open: boolean
+  only: boolean
+  show: (amount: number) => string
+  onChoose: (date: string) => void
+}) {
+  const [sure, setSure] = useState(false)
+  const [error, setError] = useState('')
+  const { busy, once } = useOnce()
+
+  // Остатки даты — из базы, а не с экрана (Р-60), и одной пачкой (Р-99).
+  async function remove() {
+    await once(async () => {
+      setError('')
+      await db.putMany('balances', snapshotRemoval(await db.getAll('balances'), point.date, nowIso()))
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+
+  return (
+    <li className="line">
+      <div className="line__main">
+        {open ? <b>{formatDateLoose(point.date)}</b> : formatDateLoose(point.date)}
+        {point.change !== null && <div className="basis">{percent(point.change)} к прошлому</div>}
+        {error && <p className="error">{error}</p>}
+      </div>
+      <div className="row row--wrap">
+        {show(point.net)}
+        {!open && (
+          <button type="button" className="btn" onClick={() => onChoose(point.date)}>
+            Открыть
+          </button>
+        )}
+        {sure ? (
+          <button
+            type="button"
+            className="btn btn--danger"
+            disabled={busy}
+            onClick={() => closing(closedWith(open, only), () => void remove())}
+          >
+            Точно удалить
+          </button>
+        ) : (
+          <button type="button" className="btn" onClick={() => setSure(true)}>
+            Удалить
+          </button>
+        )}
+      </div>
+    </li>
   )
 }
 
@@ -974,6 +1035,10 @@ function SnapshotForm({
   const [opened] = useState({ date, rows })
   useTyped(FORM.snapshot, differs(opened, { date, rows }))
   const [problems, setProblems] = useState<RowProblem[]>([])
+  // О какой дате спросили (Р-99): поменяли дату — вопроса больше нет.
+  const [asked, setAsked] = useState('')
+  const question = asked === date ? snapshotDateQuestion(date, today()) : null
+  const dateField = useRef<HTMLInputElement>(null)
   const { busy, once } = useOnce()
 
   // Счёт поправили — отказ по нему устарел: новый скажет следующая запись.
@@ -987,13 +1052,14 @@ function SnapshotForm({
 
   // Прежние снимки даты — из базы, а не с экрана (Р-60): строка, записанная
   // вторым тапом до обновления экрана, легла бы рядом и удвоила капитал.
-  async function save() {
+  async function save(sure = false) {
     await once(async () => {
       const fresh = await db.getAll('balances')
       const result = rowWrites(rows, { accounts, balances: fresh, currencies }, date, { newId: ulid, now: nowIso() })
       if (result.problems.length > 0) return setProblems(result.problems)
       if (result.put.length === 0) return setProblems([{ accountId: '', reason: 'все поля пусты — записывать нечего' }])
       setProblems([])
+      if (!sure && snapshotDateQuestion(date, today())) return setAsked(date)
       await db.putMany('balances', [...result.removed, ...result.put])
       onDone(date)
     }).catch((error: unknown) => setProblems([{ accountId: '', reason: notSaved(error) }]))
@@ -1017,7 +1083,7 @@ function SnapshotForm({
       </p>
       <label className="field">
         Дата
-        <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+        <input ref={dateField} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
       </label>
 
       {rows.length === 0 && (
@@ -1112,14 +1178,26 @@ function SnapshotForm({
         </p>
       ))}
 
-      <div className="form__actions">
-        <button type="button" className="btn" onClick={() => onDone(null)}>
-          Отмена
-        </button>
-        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
-          Записать снимок
-        </button>
-      </div>
+      {question ? (
+        <OddDate
+          question={question}
+          busy={busy}
+          onFix={() => {
+            setAsked('')
+            dateField.current?.focus()
+          }}
+          onWrite={() => void save(true)}
+        />
+      ) : (
+        <div className="form__actions">
+          <button type="button" className="btn" onClick={() => onDone(null)}>
+            Отмена
+          </button>
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
+            Записать снимок
+          </button>
+        </div>
+      )}
     </div>
   )
 }

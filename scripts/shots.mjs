@@ -98,6 +98,11 @@ const SCREENS = [
   { name: 'snapshoterased', path: '/capital', title: 'Капитал', prepare: openErased, crop: `document.querySelector('.form')`, widths: [320, 390] },
   // Часть с нулём (Р-94): «Убрать часть» под её полем. Не записывается.
   { name: 'droppart', path: '/capital', title: 'Капитал', prepare: openDropPart, crop: `document.querySelector('.snapshot-row')`, widths: [320, 390] },
+  // «Все снимки» (Р-99): у неоткрытого — «Открыть» и нажатое «Удалить». Не удаляется.
+  { name: 'dropsnapshot', path: '/capital', title: 'Капитал', prepare: openDropSnapshot, crop: foldOf('Все снимки'), widths: [320, 390] },
+  // Опечатка в годе (Р-99): вопрос вместо кнопок формы — у снимка и у операции. Не записывается.
+  { name: 'oddsnapshot', path: '/capital', title: 'Капитал', prepare: () => openOddDate('Новый снимок', 'Записать снимок'), crop: `document.querySelector('.form')`, widths: [320, 390] },
+  { name: 'oddentry', path: '/entries', title: 'Операции', prepare: () => openOddDate('Внести', 'Записать'), crop: `document.querySelector('.form')`, widths: [320, 390] },
   // «Сверка с записями» (Р-79): у наличных разница и «Записать расходом», банк сходится, у брокерского записей нет.
   { name: 'checks', path: '/capital', title: 'Капитал', prepare: () => openFold('Сверка с записями'), crop: foldOf('Сверка с записями'), widths: [320, 390] },
   // Перевод между валютами: «Сколько пришло» (Р-79). Не записывается.
@@ -459,6 +464,26 @@ async function openLoanPay() {
 async function openSnapshot() {
   await pressText('Новый снимок')
   await waitFor(`document.querySelector('.snapshot-row')`, 'форма снимка')
+}
+
+/** «Все снимки»: первое нажатие «Удалить» у второго сверху — в его строке и «Открыть», и «Точно удалить». */
+async function openDropSnapshot() {
+  await openFold('Все снимки')
+  await run(`(() => {
+    const row = ${foldOf('Все снимки')}.querySelectorAll('li.line')[1];
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
+  })()`)
+  await waitFor(`${foldOf('Все снимки')}.querySelector('.btn--danger')`, '«Точно удалить»')
+}
+
+/** Форма с датой в 2062 году: вопрос на месте её кнопок. */
+async function openOddDate(open, save) {
+  await pressText(open)
+  await waitFor(`document.querySelector('.form input[type="date"]')`, 'форма')
+  if (open === 'Внести') await type('1234,56', '450')
+  await fillField(`document.querySelector('.form input[type="date"]')`, '2062-12-24')
+  await pressText(save)
+  await waitFor(`[...document.querySelectorAll('.form button')].some((el) => el.textContent.trim() === 'Записать всё равно')`, 'вопрос о дате')
 }
 
 /** Форма перевода с рублёвого счёта на долларовый: поле «Сколько пришло». */

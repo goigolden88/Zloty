@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { db } from '../app/core.ts'
 import { entryDate, type Category, type Entry, type GoodsCategory, type Receipt, type SpecialPeriod } from '../app/model.ts'
@@ -45,6 +45,8 @@ import { Fold } from '../shared/ui/Fold.tsx'
 import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { Found } from './Found.tsx'
+import { entryDateQuestion } from './odd-date.ts'
+import { OddDate } from './OddDate.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
 import { SortOut } from './SortOut.tsx'
 import { closing, FORM, useTyped } from './typed.ts'
@@ -933,6 +935,10 @@ function EntryForm({
   const [forMonth, setForMonth] = useState(start.forMonth)
   const [note, setNote] = useState(start.note)
   const [error, setError] = useState('')
+  // О какой дате спросили (Р-99): поменяли дату — вопроса больше нет. У итога периода даты нет.
+  const [asked, setAsked] = useState('')
+  const question = !total && asked === date ? entryDateQuestion(date, today()) : null
+  const dateField = useRef<HTMLInputElement>(null)
   const { busy, once } = useOnce()
 
   const accounts = choicesWith(offered, ledger.accounts, record?.accountId, ACCOUNT_WORDS)
@@ -986,11 +992,12 @@ function EntryForm({
   })
   useTyped(FORM.entry, differs(draftOfFields(start), draft))
 
-  async function save() {
+  async function save(sure = false) {
     const result = record ? editEntry(record, draft, data) : makeEntry(draft, data)
     if ('problem' in result) return setError(result.problem)
 
     setError('')
+    if (!sure && !total && entryDateQuestion(date, today())) return setAsked(date)
     // Не записалось — форма остаётся с введённым, кнопка снова доступна.
     await once(async () => {
       await db.put('entries', result.entry)
@@ -1094,7 +1101,7 @@ function EntryForm({
       ) : (
         <label className="field">
           Дата
-          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <input ref={dateField} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
         </label>
       )}
 
@@ -1159,14 +1166,26 @@ function EntryForm({
 
       {error && <p className="error">{error}</p>}
 
-      <div className="form__actions">
-        <button type="button" className="btn" onClick={onDone}>
-          Отмена
-        </button>
-        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
-          {record ? 'Сохранить' : 'Записать'}
-        </button>
-      </div>
+      {question ? (
+        <OddDate
+          question={question}
+          busy={busy}
+          onFix={() => {
+            setAsked('')
+            dateField.current?.focus()
+          }}
+          onWrite={() => void save(true)}
+        />
+      ) : (
+        <div className="form__actions">
+          <button type="button" className="btn" onClick={onDone}>
+            Отмена
+          </button>
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
+            {record ? 'Сохранить' : 'Записать'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

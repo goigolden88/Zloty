@@ -21,6 +21,13 @@ export const DELETED_SOFT: readonly string[] = ['entryId', 'recurringId']
 /** Начало подписи у операции, похожей на двойника из «Слить с…». */
 export const MAYBE_MERGED = 'Такая же есть — станет две: '
 
+/**
+ * Части одного снимка уходят вместе, но у записи «из будущего» время удаления
+ * сдвинуто на случайную долю секунды (`stampAfter` ядра). Заменить снимок
+ * и удалить новый быстрее двух секунд человеку не успеть.
+ */
+const ONE_SNAPSHOT_MS = 2000
+
 const sum = (data: Data, money: Money) => formatMoney(money, findCurrency(data.currencies, money.currency))
 const person = (data: Data, id: string) => data.people.find((each) => each.id === id)?.name ?? 'человек удалён'
 const live = <T extends { deleted?: boolean }>(list: readonly T[], test: (each: T) => boolean) =>
@@ -91,7 +98,11 @@ export const deletedRows: DeletedRows<StoreRecord> = {
     return `${warn}${row.title}, ${formatDateLoose(row.date)} · ${row.detail}`
   },
   balances: (balance, data) => {
-    if (live(data.balances, (each) => each.accountId === balance.accountId && each.date === balance.date)) return null
+    const same = data.balances.filter((each) => each.accountId === balance.accountId && each.date === balance.date)
+    // Предлагается последний остаток счёта на дату. Прежний заменили новым снимком: удалили
+    // и новый (Р-99) — вернуть надо его, а не исправленное.
+    const at = Date.parse(balance.updatedAt)
+    if (same.some((each) => !each.deleted || Date.parse(each.updatedAt) - at > ONE_SNAPSHOT_MS)) return null
     const account = data.accounts.find((each) => each.id === balance.accountId)
     const amount = account ? sum(data, { amount: balance.amount, currency: account.currency }) : String(balance.amount)
     return `Остаток: ${account?.name ?? 'счёт удалён'}, ${amount}, ${formatDateLoose(balance.date)}`

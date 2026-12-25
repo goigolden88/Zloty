@@ -168,6 +168,17 @@ export type RowWrites = {
   problems: RowProblem[]
 }
 
+/**
+ * Снимок даты целиком — в надгробия (Р-99): все живые остатки дня, все части
+ * всех счетов, и архивных, и счетов истории, которых в капитале не видно.
+ * Писать одной пачкой: так «Недавно удалённое» вернёт их одним действием.
+ */
+export function snapshotRemoval(balances: readonly Balance[], day: string, now: string): Balance[] {
+  return balances
+    .filter((each) => !each.deleted && each.date === day)
+    .map((each) => ({ ...each, deleted: true, updatedAt: now }))
+}
+
 /** Как назвать часть в отказе: по имени, а имя стёрто — по месту в строке. */
 function partName(row: RowDraft, index: number): string | undefined {
   const part = row.parts[index]

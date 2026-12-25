@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Balance, Currency } from '../../app/model.ts'
-import { capitalOn, latestOf } from './capital.ts'
+import { capitalDates, capitalOn, latestOf } from './capital.ts'
 import {
   DEFERRED_PART,
   draftRow,
@@ -9,6 +9,7 @@ import {
   removable,
   rowTotal,
   rowWrites,
+  snapshotRemoval,
   unchanged,
   wasShown,
   withDeferred,
@@ -399,6 +400,51 @@ describe('часть с нулём можно убрать (Р-94)', () => {
       [day, 'на счёте', true],
       [day, 'кредитка', true],
     ])
+  })
+})
+
+describe('удалить снимок (Р-99)', () => {
+  const day = '2062-12-24'
+  const typo: Balance[] = [
+    balance('bank', day, 2000000, 'на счёте'),
+    balance('bank', day, -100000, 'кредитка'),
+    balance('new', day, 700),
+    balance('old', day, 500),
+    balance('history', day, 1),
+  ]
+  const replaced: Balance = { ...balance('new', day, 5), deleted: true }
+  const store = [...balances, ...typo, replaced]
+  const removal = snapshotRemoval(store, day, ctx.now)
+  const apply = (from: readonly Balance[], writes: readonly Balance[]) =>
+    from.map((each) => writes.find((write) => write.id === each.id) ?? each)
+  const capital = (from: readonly Balance[]) => {
+    const all = { accounts, balances: from, currencies, rates: [], base: 'RUB' }
+    const dates = capitalDates(all)
+    return { dates, on: capitalOn(all, dates.at(-1) ?? '') }
+  }
+
+  it('уходят все части всех счетов даты — и архивного, и счёта истории', () => {
+    expect(removal.map((each) => each.id)).toEqual(typo.map((each) => each.id))
+    expect(removal.every((each) => each.deleted === true && each.updatedAt === ctx.now)).toBe(true)
+  })
+
+  it('чужие даты и прежние надгробия не тронуты', () => {
+    const ids = removal.map((each) => each.id)
+    expect([...balances, replaced].filter((each) => ids.includes(each.id))).toEqual([])
+  })
+
+  it('капитал открывается на последней из оставшихся дат и равен прежнему', () => {
+    expect(capital(store).dates).toEqual(['2026-08-01', day])
+    expect(capital(apply(store, removal))).toEqual(capital(balances))
+  })
+
+  it('вернули — капитал тот же, что до удаления', () => {
+    const back = removal.map(({ deleted: _deleted, ...rest }) => rest)
+    expect(capital(apply(apply(store, removal), back))).toEqual(capital(store))
+  })
+
+  it('удалён единственный — дат не осталось', () => {
+    expect(capital(apply(balances, snapshotRemoval(balances, '2026-08-01', ctx.now))).dates).toEqual([])
   })
 })
 
