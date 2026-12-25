@@ -274,6 +274,11 @@ export function recurringProblem(
   return null
 }
 
+/** То же по готовой записи: какой она вышла после слияния с базой (Р-102). */
+export function recurringRecordProblem(data: RecurringData, record: Recurring): string | null {
+  return recurringProblem(data, { ...record, everyMonths: record.every.months }, record.id)
+}
+
 export function createRecurring(list: readonly Recurring[], draft: RecurringDraft): Recurring {
   return fill(draft, { id: ulid(), updatedAt: nowIso(), order: nextOrder(list) })
 }

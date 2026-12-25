@@ -163,7 +163,12 @@ export function goodsToWrite(list: readonly GoodsCategory[], name: string, id?: 
   }
   const record = recordOf(list, id)
   if (!record) return { problem: 'такой товарной категории нет — её удалили на другом устройстве' }
-  return { record: { ...record, updatedAt: nowIso(), name: cleanName(name) } }
+  return { record: renamedGoods(record, name) }
+}
+
+/** Та же товарная категория под другим именем. Годится ли имя — `goodsProblem`. */
+export function renamedGoods(record: GoodsCategory, name: string): GoodsCategory {
+  return { ...record, updatedAt: nowIso(), name: cleanName(name) }
 }
 
 /**

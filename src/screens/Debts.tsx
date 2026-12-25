@@ -28,10 +28,13 @@ import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount } from '../modules/money/money.ts'
 import { formatDateLoose, monthName, today } from '../shared/core/dates.ts'
+import { EditedNote } from '../shared/ui/EditedNote.tsx'
+import type { FieldNames } from '../shared/ui/edited.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { closing, FORM, useTyped } from './typed.ts'
+import { useEdited } from './useEdited.ts'
 
 /**
  * «Долги» — кто мне должен, кому я, и что лежит в комнатах (Р-01, Р-30).
@@ -554,6 +557,11 @@ function LoanForm({
 
 // ─── Комнаты ───────────────────────────────────────────────────────────────
 
+/** Закрыть или открыть — поверх лежащей комнаты, а не с экрана (Р-102). */
+async function closeRoom(id: string, value: boolean): Promise<void> {
+  await db.update('rooms', id, (fresh) => setClosed(fresh, value))
+}
+
 function Rooms({ data, ledger }: { data: DebtsData; ledger: LedgerData }) {
   const [adding, setAdding] = useState(false)
   const live = data.rooms.filter((each) => !each.deleted)
@@ -585,7 +593,7 @@ function Rooms({ data, ledger }: { data: DebtsData; ledger: LedgerData }) {
               </span>
             </div>
             <div className="row row--wrap">
-              <button type="button" className="btn" onClick={() => void db.put('rooms', setClosed(room, true))}>
+              <button type="button" className="btn" onClick={() => void closeRoom(room.id, true)}>
                 Закрыть
               </button>
             </div>
@@ -615,7 +623,7 @@ function Rooms({ data, ledger }: { data: DebtsData; ledger: LedgerData }) {
                   <Link to={`/debts/${room.id}`}>{room.name}</Link>
                 </div>
                 <div className="row row--wrap">
-                  <button type="button" className="btn" onClick={() => void db.put('rooms', setClosed(room, false))}>
+                  <button type="button" className="btn" onClick={() => void closeRoom(room.id, false)}>
                     Открыть
                   </button>
                 </div>
@@ -714,13 +722,6 @@ function People({ data }: { data: DebtsData }) {
   const [editing, setEditing] = useState<Person | null>(null)
   const live = sortedPeople(data.people)
 
-  async function save(draft: PersonDraft) {
-    const record = editing ? updatePerson(editing, draft) : createPerson(draft)
-    await db.put('people', record)
-    setEditing(null)
-    setAdding(false)
-  }
-
   // «Изменить» у того же человека форму не закрывает — спрашивать не о чем (Р-97).
   const edit = (person: Person) =>
     person.id === editing?.id ? setEditing(person) : closing([FORM.person], () => setEditing(person))
@@ -759,8 +760,7 @@ function People({ data }: { data: DebtsData }) {
           key={editing?.id ?? 'new'}
           data={data}
           record={editing}
-          onSave={save}
-          onCancel={() => {
+          onDone={() => {
             setEditing(null)
             setAdding(false)
           }}
@@ -778,31 +778,36 @@ function People({ data }: { data: DebtsData }) {
   )
 }
 
-function PersonForm({
-  data,
-  record,
-  onSave,
-  onCancel,
-}: {
-  data: DebtsData
-  record: Person | null
-  onSave: (draft: PersonDraft) => Promise<void>
-  onCancel: () => void
-}) {
+/** Чем называть поля человека, когда их изменили и в другом окне. */
+const PERSON_NAMES: FieldNames<Person> = { name: 'имя', self: 'пометка «это я»', starred: '«Важный»' }
+
+function PersonForm({ data, record, onDone }: { data: DebtsData; record: Person | null; onDone: () => void }) {
   const [name, setName] = useState(record?.name ?? '')
   const [self, setSelf] = useState(record?.self === true)
   const [starred, setStarred] = useState(record?.starred === true)
-  const [opened] = useState({ name, self, starred })
-  useTyped(FORM.person, differs(opened, { name, self, starred }))
+  const draft: PersonDraft = { name, self, starred }
+  const edited = useEdited(FORM.person, 'people', record, draft, onDone)
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
-  async function submit() {
-    const draft: PersonDraft = { name, self, starred }
-    const problem = personProblem(data.people, draft, record?.id)
-    if (problem) return setError(problem)
+  async function submit(revive = false) {
     setError('')
-    await once(() => onSave(draft)).catch((failure: unknown) => setError(notSaved(failure)))
+    await once(async () => {
+      if (!edited.opened) {
+        const problem = personProblem(data.people, draft)
+        if (problem) return setError(problem)
+        await db.put('people', createPerson(draft))
+        return onDone()
+      }
+      const done = await edited.save(
+        {
+          make: (typed, was) => ({ record: updatePerson(was, typed) }),
+          check: (merged, people) => personProblem(people, { name: merged.name, self: merged.self === true }, merged.id),
+        },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -828,9 +833,10 @@ function PersonForm({
       <p className="muted">Важные идут сразу за вами везде, где выбирают людей, — не нужно искать их в алфавите.</p>
 
       {error && <p className="error">{error}</p>}
+      <EditedNote result={edited.result} names={PERSON_NAMES} onRevive={() => void submit(true)} onClose={edited.close} />
 
       <div className="form__actions">
-        <button type="button" className="btn" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
         <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>

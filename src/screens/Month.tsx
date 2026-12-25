@@ -92,8 +92,9 @@ import { addMonths, days, formatDate, formatMonth, MONTHS_SHORT, monthOf, nowIso
 import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
 import { DemoOffer } from '../shared/ui/Demo.tsx'
+import { EditedNote } from '../shared/ui/EditedNote.tsx'
+import type { FieldNames } from '../shared/ui/edited.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
-import { differs } from '../shared/ui/leave.ts'
 import { Nearby } from '../shared/ui/Nearby.tsx'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { AskAiLink } from '../shared/screens/AskAi.tsx'
@@ -105,7 +106,8 @@ import { FetchRates } from './FetchRates.tsx'
 import { MissingNote } from './MissingNote.tsx'
 import { freshDebts, ReceiptSplit } from './ReceiptSplit.tsx'
 import { SpendableBlock } from './SpendableBlock.tsx'
-import { closing, FORM, useTyped } from './typed.ts'
+import { closing, FORM } from './typed.ts'
+import { useEdited, useHold, useOpenedRows } from './useEdited.ts'
 import { Welcome } from './Welcome.tsx'
 import { YearBlock } from './YearBlock.tsx'
 
@@ -873,8 +875,9 @@ function inMonth(sum: Sum): string {
 function SpecialsBlock({ list, month }: { list: readonly SpecialPeriod[]; month: string }) {
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
+  const { rows, hold } = useOpenedRows(list)
   // Свежие сверху: правят обычно последнюю поездку.
-  const shown = [...list].reverse()
+  const shown = [...rows].reverse()
 
   return (
     <Fold
@@ -892,7 +895,7 @@ function SpecialsBlock({ list, month }: { list: readonly SpecialPeriod[]; month:
           {shown.map((each) =>
             editing === each.id ? (
               <li key={each.id}>
-                <SpecialForm record={each} list={list} month={month} onDone={() => setEditing(null)} />
+                <SpecialForm record={each} hold={hold} month={month} onDone={() => setEditing(null)} />
               </li>
             ) : (
               <SpecialPeriodLine
@@ -910,7 +913,7 @@ function SpecialsBlock({ list, month }: { list: readonly SpecialPeriod[]; month:
         </ul>
       )}
       {adding ? (
-        <SpecialForm record={null} list={list} month={month} onDone={() => setAdding(false)} />
+        <SpecialForm record={null} hold={hold} month={month} onDone={() => setAdding(false)} />
       ) : (
         <div className="row">
           <button
@@ -1165,16 +1168,19 @@ function SpecialPeriodLine({ period, onEdit }: { period: SpecialPeriod; onEdit: 
   )
 }
 
+/** Чем называть поля периода, когда их изменили и в другом окне. */
+const SPECIAL_NAMES: FieldNames<SpecialPeriod> = { from: 'первый день', to: 'последний день', title: 'название' }
+
 /** Форма периода: с, по, название. Новый период — от сегодня, если месяц текущий, иначе от первого числа. */
 function SpecialForm({
   record,
-  list,
+  hold,
   month,
   onDone,
 }: {
   /** Период, который правят. Null — заводят новый. */
   record: SpecialPeriod | null
-  list: readonly SpecialPeriod[]
+  hold: (record: SpecialPeriod) => () => void
   month: string
   onDone: () => void
 }) {
@@ -1182,25 +1188,34 @@ function SpecialForm({
   const [from, setFrom] = useState(record?.from ?? start)
   const [to, setTo] = useState(record?.to ?? start)
   const [title, setTitle] = useState(record?.title ?? '')
-  // С чем открылась, а не `start`: он меняется с месяцем на экране (Р-97).
-  const [opened] = useState({ from, to, title })
-  useTyped(FORM.special, differs(opened, { from, to, title }))
+  const draft = { from, to, title }
+  useHold(record ? () => hold(record) : undefined)
+  // Сравнивает с тем, с чем открылась, а не со `start`: он меняется с месяцем на экране (Р-97).
+  const edited = useEdited(FORM.special, 'specials', record, draft, onDone)
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60).
   const { busy, once } = useOnce()
 
-  async function save() {
-    const draft = { from, to, title }
-    const problem = specialProblem(draft, list, record?.id)
-    if (problem) return setError(`Не сохраняется: ${problem}.`)
+  async function save(revive = false) {
     setError('')
     // Пересечение — по периодам из базы, а не с экрана: второй быстрый тап
-    // приходит раньше, чем экран перерисуется (Р-60).
+    // приходит раньше, чем экран перерисуется (Р-60). У правки — после слияния (Р-102).
     await once(async () => {
-      const made = specialToWrite(draft, await db.getAll('specials'), record)
-      if ('problem' in made) return setError(`Не сохраняется: ${made.problem}.`)
-      await db.put('specials', made.record)
-      onDone()
+      if (!edited.opened) {
+        const made = specialToWrite(draft, await db.getAll('specials'), null)
+        if ('problem' in made) return setError(`Не сохраняется: ${made.problem}.`)
+        await db.put('specials', made.record)
+        return onDone()
+      }
+      const done = await edited.save(
+        {
+          make: (typed, was) => specialToWrite(typed, [], was),
+          together: [['from', 'to']],
+          check: (merged, specials) => specialProblem(merged, specials, merged.id),
+        },
+        revive,
+      )
+      if ('problem' in done) setError(`Не сохраняется: ${done.problem}.`)
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
@@ -1225,6 +1240,7 @@ function SpecialForm({
         Отдельную трату из периода исключить нельзя.
       </p>
       {error && <p className="error">{error}</p>}
+      <EditedNote result={edited.result} names={SPECIAL_NAMES} onRevive={() => void save(true)} onClose={edited.close} />
       <div className="form__actions">
         <button type="button" className="btn" onClick={onDone}>
           Отмена

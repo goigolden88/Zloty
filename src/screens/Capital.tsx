@@ -28,11 +28,13 @@ import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { useRates } from '../modules/ledger/useRates.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { RATE_SOURCE } from '../modules/money/currency-api.ts'
-import { rateProblem, ratesOn, rateToWrite, rateWrite } from '../modules/money/rate-records.ts'
+import { rateEditProblem, rateProblem, ratesOn, rateToWrite, updateRate } from '../modules/money/rate-records.ts'
 import { RATE_MAX_AGE_DAYS, type RateLeg } from '../modules/money/rates.ts'
 import { addDays, days, formatDate, formatDateLoose, nowIso, plural, today } from '../shared/core/dates.ts'
 import { ulid } from '../shared/core/id.ts'
 import { BarChart, type BarItem } from '../shared/ui/BarChart.tsx'
+import { EditedNote } from '../shared/ui/EditedNote.tsx'
+import type { FieldNames } from '../shared/ui/edited.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import {
   answerText,
@@ -53,6 +55,7 @@ import { FetchRates } from './FetchRates.tsx'
 import { snapshotDateQuestion } from './odd-date.ts'
 import { OddDate } from './OddDate.tsx'
 import { closing, FORM, useTyped } from './typed.ts'
+import { useEdited, useHold, useOpenedRows } from './useEdited.ts'
 
 /**
  * «Капитал» — сколько у меня всего и как это растёт (Р-05, Р-35…Р-40).
@@ -636,7 +639,8 @@ function RecordDifference({ check, ledger }: { check: AccountCheck; ledger: Ledg
 // ─── Заметки к дате ────────────────────────────────────────────────────────
 
 function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
-  const list = notesOn(notes, date)
+  const { rows, hold } = useOpenedRows(notes)
+  const list = notesOn(rows, date)
   const [text, setText] = useState('')
   useTyped(FORM.note, differs('', text))
   const [error, setError] = useState('')
@@ -660,7 +664,7 @@ function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
       {list.length === 0 && <p className="muted">Заметок к этой дате нет.</p>}
       <ul className="plain">
         {list.map((each) => (
-          <NoteLine key={each.id} note={each} />
+          <NoteLine key={each.id} note={each} hold={hold} />
         ))}
       </ul>
       <div className="form">
@@ -679,50 +683,59 @@ function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
   )
 }
 
-function NoteLine({ note }: { note: Note }) {
+const NOTE_NAMES: FieldNames<Note> = { text: 'текст' }
+
+/** Правка заметки. Открывается с тем, что в записи сейчас (Р-100). */
+function NoteEdit({ note, hold, onDone }: { note: Note; hold: (note: Note) => () => void; onDone: () => void }) {
+  const [text, setText] = useState(note.text)
+  useHold(() => hold(note))
+  const edited = useEdited(FORM.noteEdit, 'notes', note, text, onDone)
+  const [error, setError] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
+
+  async function save(revive = false) {
+    setError('')
+    await once(async () => {
+      const done = await edited.save(
+        {
+          make: (typed, was) => ({ record: updateNote(was, typed) }),
+          check: (merged) => noteProblem(merged.text, merged.date),
+        },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+
+  return (
+    <li className="form">
+      <textarea rows={2} value={text} onChange={(event) => setText(event.target.value)} />
+      {error && <p className="error">{error}</p>}
+      <EditedNote result={edited.result} names={NOTE_NAMES} onRevive={() => void save(true)} onClose={edited.close} />
+      <div className="form__actions">
+        <button type="button" className="btn" onClick={onDone}>
+          Отмена
+        </button>
+        <button type="button" className="btn btn--primary" disabled={busy || !text.trim()} onClick={() => void save()}>
+          Сохранить
+        </button>
+      </div>
+    </li>
+  )
+}
+
+function NoteLine({ note, hold }: { note: Note; hold: (note: Note) => () => void }) {
   const [editing, setEditing] = useState(false)
-  // Набранное; не тронуто — `null`, и поле идёт за записью (Р-100).
-  const [typed, setTyped] = useState<string | null>(null)
-  const text = typed ?? note.text
-  useTyped(FORM.noteEdit, editing && differs(note.text, text))
   const [sure, setSure] = useState(false)
 
-  if (editing) {
-    return (
-      <li className="form">
-        <textarea rows={2} value={text} onChange={(event) => setTyped(event.target.value)} />
-        <div className="form__actions">
-          <button type="button" className="btn" onClick={() => setEditing(false)}>
-            Отмена
-          </button>
-          <button
-            type="button"
-            className="btn btn--primary"
-            disabled={!text.trim()}
-            onClick={() => {
-              setEditing(false)
-              if (typed !== null) void db.put('notes', updateNote(note, typed))
-            }}
-          >
-            Сохранить
-          </button>
-        </div>
-      </li>
-    )
-  }
+  if (editing) return <NoteEdit note={note} hold={hold} onDone={() => setEditing(false)} />
 
   return (
     <li className="line">
       <div className="line__main">{note.text}</div>
       <div className="row">
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            setTyped(null)
-            setEditing(true)
-          }}
-        >
+        <button type="button" className="btn" onClick={() => setEditing(true)}>
           Изменить
         </button>
         {sure ? (
@@ -755,7 +768,8 @@ function sourceText(source: string): string {
  * проходит ту же проверку, что выписка, и записывается по кнопке (Р-09).
  */
 function Rates({ date, data, series }: { date: string; data: FullData; series: ReturnType<typeof capitalSeries> }) {
-  const list = ratesOn(data.rates, date)
+  const { rows, hold } = useOpenedRows(data.rates)
+  const list = ratesOn(rows, date)
   const codes = [...new Set([...data.currencies.filter((each) => !each.deleted).map((each) => each.code)])].filter(
     (code) => code !== data.base,
   )
@@ -767,7 +781,7 @@ function Rates({ date, data, series }: { date: string; data: FullData; series: R
       {list.length === 0 && <p className="muted">На эту дату курсов нет — пересчёт берёт ближайший более ранний.</p>}
       <ul className="plain">
         {list.map((each) => (
-          <RateLine key={each.id} rate={each} all={data.rates} />
+          <RateLine key={each.id} rate={each} hold={hold} />
         ))}
       </ul>
       <RateForm key={date} date={date} codes={codes} base={data.base} all={data.rates} />
@@ -791,43 +805,59 @@ function Rates({ date, data, series }: { date: string; data: FullData; series: R
   )
 }
 
-function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
-  const [editing, setEditing] = useState(false)
-  // Набранное; не тронуто — `null`, и поле идёт за записью (Р-100).
-  const [typed, setTyped] = useState<string | null>(null)
-  const value = typed ?? String(rate.rate)
+/** Дату и пару форма не меняет, а источник идёт вместе с курсом. */
+const RATE_NAMES: FieldNames<Rate> = { rate: 'курс', source: 'курс' }
+
+/** Правка курса. Открывается с тем, что в записи сейчас (Р-100). */
+function RateEdit({ rate, hold, onDone }: { rate: Rate; hold: (rate: Rate) => () => void; onDone: () => void }) {
+  const [value, setValue] = useState(String(rate.rate))
+  useHold(() => hold(rate))
   // Числом: вписанное «87,5» после записи — тот же курс, что 87.5.
-  useTyped(FORM.rate, editing && differs(rate.rate, Number(value.replace(',', '.'))))
+  const edited = useEdited(FORM.rate, 'rates', rate, Number(value.replace(',', '.')), onDone)
   const [error, setError] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
+
+  async function save(revive = false) {
+    setError('')
+    await once(async () => {
+      const done = await edited.save(
+        {
+          make: (typed, was) => ({ record: updateRate(was, typed) }),
+          together: [['rate', 'source']],
+          check: (merged, rates) => rateEditProblem(rates, merged, revive),
+        },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+
+  return (
+    <li className="form">
+      <label className="field">
+        Сколько {rate.to} за один {rate.from}
+        <input inputMode="decimal" value={value} onChange={(event) => setValue(event.target.value)} />
+      </label>
+      {error && <p className="error">{error}</p>}
+      <EditedNote result={edited.result} names={RATE_NAMES} onRevive={() => void save(true)} onClose={edited.close} />
+      <div className="form__actions">
+        <button type="button" className="btn" onClick={onDone}>
+          Отмена
+        </button>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
+          Сохранить
+        </button>
+      </div>
+    </li>
+  )
+}
+
+function RateLine({ rate, hold }: { rate: Rate; hold: (rate: Rate) => () => void }) {
+  const [editing, setEditing] = useState(false)
   const [sure, setSure] = useState(false)
 
-  if (editing) {
-    const save = async () => {
-      if (typed === null) return setEditing(false)
-      const draft = { date: rate.date, from: rate.from, to: rate.to, rate: Number(value.replace(',', '.')) }
-      const problem = rateProblem(all, draft, rate.id)
-      if (problem) return setError(problem)
-      await db.put('rates', rateWrite(all, draft))
-      setEditing(false)
-    }
-    return (
-      <li className="form">
-        <label className="field">
-          Сколько {rate.to} за один {rate.from}
-          <input inputMode="decimal" value={value} onChange={(event) => setTyped(event.target.value)} />
-        </label>
-        {error && <p className="error">{error}</p>}
-        <div className="form__actions">
-          <button type="button" className="btn" onClick={() => setEditing(false)}>
-            Отмена
-          </button>
-          <button type="button" className="btn btn--primary" onClick={() => void save()}>
-            Сохранить
-          </button>
-        </div>
-      </li>
-    )
-  }
+  if (editing) return <RateEdit rate={rate} hold={hold} onDone={() => setEditing(false)} />
 
   return (
     <li className="line">
@@ -839,11 +869,7 @@ function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
         <button
           type="button"
           className="btn"
-          onClick={() => {
-            setTyped(null)
-            setError('')
-            setEditing(true)
-          }}
+          onClick={() => setEditing(true)}
         >
           Изменить
         </button>

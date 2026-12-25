@@ -43,6 +43,27 @@ export function rateToWrite(list: readonly Rate[], draft: RateDraft, selfId?: st
   return problem ? { problem } : { record: rateWrite(list, draft) }
 }
 
+/**
+ * Правка записанного курса (Р-102): поправленный руками — «внесён руками»,
+ * а нетронутый остаётся со своим источником. Новой записи, в отличие
+ * от `rateWrite`, не заводит: удалённый в другом окне курс не воскресает.
+ */
+export function updateRate(record: Rate, rate: number): Rate {
+  return rate === record.rate ? record : { ...record, updatedAt: nowIso(), rate, source: 'manual' }
+}
+
+/**
+ * Почему поправленный курс хранить нельзя; `null` — можно. `revived` — его
+ * возвращают после удаления, а пару на эту дату за это время могли завести заново.
+ */
+export function rateEditProblem(list: readonly Rate[], record: Rate, revived: boolean): string | null {
+  const twin = list.some(
+    (each) => !each.deleted && each.id !== record.id && each.date === record.date && each.from === record.from && each.to === record.to,
+  )
+  if (revived && twin) return 'на эту дату такой курс уже записан заново — поправьте его'
+  return rateProblem(list, record, record.id)
+}
+
 /** Живые курсы на дату, по паре — чтобы список на экране не прыгал. */
 export function ratesOn(list: readonly Rate[], date: string): Rate[] {
   return list

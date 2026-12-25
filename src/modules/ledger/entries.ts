@@ -22,6 +22,7 @@
  */
 
 import { formatDate, lastDayOf, nowIso } from '../../shared/core/dates.ts'
+import type { FieldOf } from '../../shared/core/edited.ts'
 import { ulid } from '../../shared/core/id.ts'
 import type { Account, Currency, CurrencyCode, Entry, Money } from '../../app/model.ts'
 import { majorText, parseAmount } from '../money/money.ts'
@@ -180,6 +181,33 @@ export function editEntry(entry: Entry, draft: EntryDraft, data: EntryData): Mad
   if (entry.recurringId) next.recurringId = entry.recurringId
   if (entry.refs) next.refs = entry.refs
   return { entry: next }
+}
+
+/** Сумма — в валюте счёта, пришедшее — в валюте второго: порознь они неверны. */
+const SUM_FIELDS = ['accountId', 'money', 'toAccountId', 'toMoney'] as const
+/** День, время и период: операция и итог — одно вместо другого. */
+const WHEN_FIELDS = ['date', 'time', 'period'] as const
+
+/**
+ * Какие поля берутся из формы все сразу, если изменено одно (Р-102).
+ * `versions` — открытая запись, набранная и лежащая в базе.
+ *
+ * Вид тянет за собой категорию, «особую» и счета — всё, что есть не у каждого
+ * вида. Но только когда вид где-то сменили: иначе правка категории здесь
+ * стирала бы сумму, поправленную в другом окне.
+ */
+export function entryTogether(versions: readonly Entry[]): readonly (readonly FieldOf<Entry>[])[] {
+  const sameKind = versions.every((each) => each.kind === versions[0]?.kind)
+  return sameKind ? [SUM_FIELDS, WHEN_FIELDS] : [['kind', 'categoryId', 'special', ...SUM_FIELDS], WHEN_FIELDS]
+}
+
+/** Почему такую запись хранить нельзя — те же правила, что у формы, но по готовой записи (Р-102). */
+export function entryProblem(entry: Entry, data: EntryData): string | null {
+  const decimalsOf = (code: string | undefined) =>
+    data.currencies.find((each) => each.code === code && !each.deleted)?.decimals ?? 2
+  const made = makeEntry(draftOf(entry, decimalsOf(entry.money.currency), decimalsOf(entry.toMoney?.currency)), data, entry.id)
+  if ('problem' in made) return made.problem
+  return made.entry.money.currency === entry.money.currency ? null : 'сумма — не в валюте счёта'
 }
 
 /**
