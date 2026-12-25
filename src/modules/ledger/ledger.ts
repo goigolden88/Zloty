@@ -272,10 +272,11 @@ export function accountToWrite(
   data: { accounts: readonly Account[]; currencies: readonly Currency[] },
   draft: AccountDraft,
   record: Account | null,
+  fresh: Account | null = record,
 ): { record: Account } | { problem: string } {
   const problem = accountProblem(data, draft, record?.id)
   if (problem) return { problem }
-  return { record: record ? updateAccount(record, draft) : createAccount(data.accounts, draft) }
+  return { record: record ? updateAccount(record, draft, fresh ?? record) : createAccount(data.accounts, draft) }
 }
 
 /**
@@ -287,12 +288,15 @@ export function accountToWrite(
  * Пауза (Р-62) начинается с дня, по который выписка уже загружена, и при
  * повторном сохранении этот день не сдвигается. Счёт истории на паузу
  * не ставится: срока он не задаёт и так.
+ *
+ * `fresh` — что лежит в базе: выписку могли загрузить, пока форма была
+ * открыта, и пауза начинается с её дня, а не с прежнего (Р-102).
  */
-export function updateAccount(record: Account, draft: AccountDraft): Account {
+export function updateAccount(record: Account, draft: AccountDraft, fresh: Account = record): Account {
   const next = fillAccount(draft, { id: record.id, updatedAt: nowIso(), order: record.order })
   if (record.loadedThrough) next.loadedThrough = record.loadedThrough
   if (record.archived) next.archived = true
-  if (draft.paused && canPause(next)) next.pausedSince = record.pausedSince ?? next.loadedThrough
+  if (draft.paused && canPause(next)) next.pausedSince = record.pausedSince ?? fresh.loadedThrough
   return next
 }
 

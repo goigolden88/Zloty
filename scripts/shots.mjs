@@ -165,6 +165,10 @@ const SCREENS = [
   { name: 'sharemonth', path: '/', title: 'Месяц', prepare: openShareMonth, crop: blockOf('Из чего это вышло'), writes: true, widths: [320, 390] },
   { name: 'sharebars', path: '/', title: 'Месяц', prepare: makeShareMonth, crop: blockOf('Расход по месяцам'), writes: true, widths: [320, 390] },
   { name: 'sharespend', path: '/', title: 'Месяц', prepare: makeShareMonth, crop: foldOf('Можно тратить до конца месяца'), writes: true, widths: [320, 390] },
+  // Запись изменили или удалили в другом окне, пока форма открыта (Р-102): ответ формы и имени в строке списка.
+  { name: 'editover', path: '/entries', title: 'Операции', prepare: () => openEdited(false), crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
+  { name: 'editgone', path: '/entries', title: 'Операции', prepare: () => openEdited(true), crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
+  { name: 'renamegone', path: '/books', title: 'Счета и категории', prepare: openRenameGone, crop: `document.querySelector('.line__note').closest('li')`, writes: true, widths: [320, 390] },
   // Закрытую комнату держат разделённый чек кафе и доля в «Ужине», за который платил Боря (Р-101):
   // чек назван, совета «Снять деление» нет.
   { name: 'keptcheck', path: '/debts', title: 'Долги', prepare: openKeptCheck, crop: `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Удаление').closest('section')`, writes: true, widths: [320, 390] },
@@ -571,6 +575,63 @@ async function openKeptSnapshot() {
   })()`)
   await pressText('Записать снимок')
   await waitFor(KEPT_NOTE, 'счета, у которых оставлено записанное')
+}
+
+/** Поправить запись мимо открытого экрана: `change` — функция текстом, отдаёт новую запись или ложь — «не эта». */
+function changeAside(store, change) {
+  return run(`(async () => {
+    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty-demo'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    const tx = base.transaction('${store}', 'readwrite');
+    const rows = await new Promise((done) => { const ask = tx.objectStore('${store}').getAll(); ask.onsuccess = () => done(ask.result); });
+    const next = rows.filter((each) => !each.deleted).map((each) => (${change})(each)).find(Boolean);
+    tx.objectStore('${store}').put({ ...next, updatedAt: new Date().toISOString() });
+    await new Promise((done, fail) => { tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+    base.close();
+  })()`)
+}
+
+/** Вписать в поле, заданное выражением. */
+function fill(field, value) {
+  return run(`(() => {
+    const field = ${field};
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+}
+
+/** Правка операции, которую за это время изменили (`gone` — удалили) в другом окне, и «Сохранить». */
+async function openEdited(gone) {
+  const NOTE = `[...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith('Заметка')).querySelector('input')`
+  // Операция — своя, по метке в заметке: записи демо остаются как были.
+  const mark = `снимок: ${Date.now()}`
+  await pressText('Внести')
+  await waitFor(`document.querySelector('.form')`, 'форма операции')
+  await fill(`document.querySelector('.form input[placeholder="1234,56"]')`, '640')
+  await pick('Категория', 'Продукты')
+  await fill(NOTE, mark)
+  await pressText('Записать')
+  const LINE = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('${mark}'))`
+  await waitFor(LINE, 'записанная операция')
+  await run(`[...${LINE}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Изменить').click()`)
+  await waitFor(`document.querySelector('.form')`, 'правка операции')
+  await fill(`document.querySelector('.form input[placeholder="1234,56"]')`, '710')
+  await changeAside('entries', `(each) => each.note === '${mark}' && { ...each, ${gone ? 'deleted: true' : "money: { ...each.money, amount: 72000 }"} }`)
+  await pressText('Сохранить')
+  await waitFor(`document.querySelector('.form [role="alert"]')`, 'ответ формы')
+}
+
+/** Имя категории, которую за это время удалили в другом окне: ответ под полем в строке списка. */
+async function openRenameGone() {
+  const FIELD = `document.querySelector('li.line > input.line__main')`
+  await run(`(() => { for (const each of document.querySelectorAll('.fold__btn[aria-expanded="false"]')) each.click(); })()`)
+  await settle()
+  await pressText('Переименовать')
+  await waitFor(FIELD, 'поле имени')
+  const name = await run(`${FIELD}.value`)
+  await fill(FIELD, 'Продукты и хозяйство')
+  await changeAside('categories', `(each) => each.name === ${JSON.stringify(name)} && { ...each, deleted: true }`)
+  await run(`${FIELD}.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))`)
+  await waitFor(`document.querySelector('.line__note [role="alert"]')`, 'ответ под именем')
 }
 
 /** «Новый снимок», где стёрты все суммы, и «Записать снимок» без выбора. */

@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Account, Category, Currency, GoodsCategory, Profile, Recurring } from '../app/model.ts'
+import type { Account, Category, Currency, GoodsCategory, Profile, Recurring, StoreRecord } from '../app/model.ts'
 import {
   accountProblem,
   accountToWrite,
@@ -11,6 +11,7 @@ import {
   canPause,
   categoryProblem,
   categoryToWrite,
+  cleanName,
   currencyDraftProblem,
   currencyToWrite,
   perMajorOf,
@@ -24,7 +25,7 @@ import {
   type CurrencyDraft,
 } from '../modules/ledger/ledger.ts'
 import { goalShown, profileToWrite, readProfile, type ProfileEdit } from '../modules/ledger/profile.ts'
-import { recurringProblem, recurringToWrite, type RecurringDraft } from '../modules/ledger/recurring.ts'
+import { recurringRecordProblem, recurringToWrite, type RecurringDraft } from '../modules/ledger/recurring.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount, suggestDecimals } from '../modules/money/money.ts'
 import {
@@ -35,15 +36,22 @@ import {
   goodsToWrite,
   OTHER_GOODS,
   OTHER_GOODS_ID,
+  renamedGoods,
+  starterGoodsRecord,
+  type GoodsChoice,
   type GoodsWrite,
 } from '../modules/receipts/goods.ts'
 import { GOODS_FORMS } from '../modules/receipts/import.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, monthOf, plural, today } from '../shared/core/dates.ts'
+import { EditedNote } from '../shared/ui/EditedNote.tsx'
+import type { FieldNames } from '../shared/ui/edited.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
+import type { EditHow, Made } from './edited.ts'
 import { closing, FORM, useTyped } from './typed.ts'
+import { useEdited, useHold, useOpenedRows } from './useEdited.ts'
 import { waitingOffer, WaitingReceipts, type WaitingOffer } from './WaitingReceipts.tsx'
 
 /**
@@ -106,20 +114,10 @@ function Accounts({ data }: { data: LedgerData }) {
   const gone = archived(data.accounts)
   const currencies = sortedCurrencies(data.currencies)
 
-  // Двойник — по счетам из базы, а не с экрана: второй быстрый тап
-  // приходит раньше, чем экран перерисуется (Р-60).
-  async function save(draft: AccountDraft): Promise<string | null> {
-    const fresh = { accounts: await db.getAll('accounts'), currencies: await db.getAll('currencies') }
-    const made = accountToWrite(fresh, draft, editing)
-    if ('problem' in made) return made.problem
-    await db.put('accounts', made.record)
-    setEditing(null)
-    setAdding(false)
-    // Пометку включили, а чеки счёта уже ждут выписку (Р-73): сами они
-    // операциями не становятся — предлагаем. Сняли — прежнее не меняется.
-    const before = fresh.accounts.find((each) => each.id === made.record.id)
-    setOffer(made.record.cash && before && !before.cash ? await waitingOffer(made.record) : null)
-    return null
+  // Пометку включили, а чеки счёта уже ждут выписку (Р-73): сами они
+  // операциями не становятся — предлагаем. Сняли — прежнее не меняется.
+  async function offerWaiting(record: Account, before: Account | undefined) {
+    setOffer(record.cash && before && !before.cash ? await waitingOffer(record) : null)
   }
 
   function open(record: Account | null) {
@@ -162,13 +160,13 @@ function Accounts({ data }: { data: LedgerData }) {
               )}
             </div>
             <div className="row row--wrap">
-              <button type="button" className="btn" onClick={() => void moveAccount(data.accounts, account.id, -1)} disabled={at === 0} aria-label="Выше">
+              <button type="button" className="btn" onClick={() => void moveAccount(account.id, -1)} disabled={at === 0} aria-label="Выше">
                 ↑
               </button>
               <button
                 type="button"
                 className="btn"
-                onClick={() => void moveAccount(data.accounts, account.id, 1)}
+                onClick={() => void moveAccount(account.id, 1)}
                 disabled={at === live.length - 1}
                 aria-label="Ниже"
               >
@@ -177,7 +175,7 @@ function Accounts({ data }: { data: LedgerData }) {
               <button type="button" className="btn" onClick={() => edit(account)}>
                 Изменить
               </button>
-              <button type="button" className="btn" onClick={() => void db.put('accounts', setArchived(account, true))}>
+              <button type="button" className="btn" onClick={() => void archiveAccount(account.id, true)}>
                 В архив
               </button>
             </div>
@@ -192,8 +190,8 @@ function Accounts({ data }: { data: LedgerData }) {
           key={editing?.id ?? 'new'}
           data={data}
           record={editing}
-          onSave={save}
-          onCancel={() => {
+          onWrote={offerWaiting}
+          onDone={() => {
             setEditing(null)
             setAdding(false)
           }}
@@ -219,7 +217,7 @@ function Accounts({ data }: { data: LedgerData }) {
                 <div className="line__main">
                   {account.name} <span className="muted">· {account.currency}</span>
                 </div>
-                <button type="button" className="btn" onClick={() => void db.put('accounts', setArchived(account, false))}>
+                <button type="button" className="btn" onClick={() => void archiveAccount(account.id, false)}>
                   Вернуть
                 </button>
               </li>
@@ -231,28 +229,49 @@ function Accounts({ data }: { data: LedgerData }) {
   )
 }
 
+/*
+ * Порядок и архив — поверх лежащих записей, а не с экрана (Р-102): имя
+ * и «загружено по», поправленные в другом окне, кнопка не откатывает.
+ */
+
 /** Перестановка — две записи, а не перенумерованный список (`ledger.moved`). */
-async function moveAccount(list: readonly Account[], id: string, delta: -1 | 1): Promise<void> {
-  const two = moved(list, id, delta)
-  if (two.length > 0) await db.putMany('accounts', two)
+async function moveAccount(id: string, delta: -1 | 1): Promise<void> {
+  await db.updateMany('accounts', (list) => moved(list, id, delta))
 }
 
-async function moveCategory(list: readonly Category[], id: string, delta: -1 | 1): Promise<void> {
-  const two = moved(list, id, delta)
-  if (two.length > 0) await db.putMany('categories', two)
+async function moveCategory(id: string, delta: -1 | 1): Promise<void> {
+  await db.updateMany('categories', (list) => moved(list, id, delta))
+}
+
+async function archiveAccount(id: string, value: boolean): Promise<void> {
+  await db.update('accounts', id, (fresh) => setArchived(fresh, value))
+}
+
+async function archiveCategory(id: string, value: boolean): Promise<void> {
+  await db.update('categories', id, (fresh) => setArchived(fresh, value))
+}
+
+/** Чем называть поля счёта, когда их изменили и в другом окне. */
+const ACCOUNT_NAMES: FieldNames<Account> = {
+  name: 'название',
+  currency: 'валюта',
+  kind: 'что это за счёт',
+  ledgerOnly: 'счёт истории',
+  cash: '«Выписок не будет»',
+  pausedSince: 'пауза',
 }
 
 function AccountForm({
   data,
   record,
-  onSave,
-  onCancel,
+  onWrote,
+  onDone,
 }: {
   data: LedgerData
   record: Account | null
-  /** Пишет и закрывает форму; вернула текст — не записалось, почему. */
-  onSave: (draft: AccountDraft) => Promise<string | null>
-  onCancel: () => void
+  /** Правка записана: какой счёт стал и каким был. */
+  onWrote: (record: Account, before: Account | undefined) => Promise<void>
+  onDone: () => void
 }) {
   const currencies = sortedCurrencies(data.currencies)
   const [name, setName] = useState(record?.name ?? '')
@@ -270,17 +289,31 @@ function AccountForm({
 
   // «Выписок не будет» (Р-73) — у счёта истории флажка нет: чеков на нём не бывает.
   const draft: AccountDraft = { name, currency, kind, ledgerOnly, cash: !ledgerOnly && cash, paused: pausable && paused }
-  const [opened] = useState(draft)
-  useTyped(FORM.account, differs(opened, draft))
+  const edited = useEdited(FORM.account, 'accounts', record, draft, onDone)
 
-  async function submit() {
-    const problem = accountProblem(data, draft, record?.id)
-    if (problem) return setError(problem)
+  // Двойник — по счетам из базы, а не с экрана: второй быстрый тап
+  // приходит раньше, чем экран перерисуется (Р-60).
+  async function submit(revive = false) {
     setError('')
     // Не записалось — форма остаётся с введённым, кнопка снова доступна.
     await once(async () => {
-      const late = await onSave(draft)
-      if (late) setError(late)
+      const currencies = await db.getAll('currencies')
+      if (!edited.opened) {
+        const made = accountToWrite({ accounts: await db.getAll('accounts'), currencies }, draft, null)
+        if ('problem' in made) return setError(made.problem)
+        await db.put('accounts', made.record)
+        return onDone()
+      }
+      const done = await edited.save(
+        {
+          make: (typed, was, fresh) => accountToWrite({ accounts: [], currencies }, typed, was, fresh),
+          together: [['ledgerOnly', 'cash']],
+          check: (merged, accounts) => accountProblem({ accounts, currencies }, merged, merged.id),
+          wrote: onWrote,
+        },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
@@ -346,9 +379,10 @@ function AccountForm({
       )}
 
       {error && <p className="error">{error}</p>}
+      <EditedNote result={edited.result} names={ACCOUNT_NAMES} onRevive={() => void submit(true)} onClose={edited.close} />
 
       <div className="form__actions">
-        <button type="button" className="btn" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
         <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
@@ -359,7 +393,7 @@ function AccountForm({
   )
 }
 
-// ─── Категории ─────────────────────────────────────────────────────────────
+// ─── Категории─────────────────────────────────────────────────────────────
 
 function Categories({ data }: { data: LedgerData }) {
   const live = data.categories.filter((each) => !each.deleted && !each.archived)
@@ -387,7 +421,7 @@ function Categories({ data }: { data: LedgerData }) {
                 <div className="line__main">
                   {each.name} <span className="muted">· {each.side === 'income' ? 'доход' : 'расход'}</span>
                 </div>
-                <button type="button" className="btn" onClick={() => void db.put('categories', setArchived(each, false))}>
+                <button type="button" className="btn" onClick={() => void archiveCategory(each.id, false)}>
                   Вернуть
                 </button>
               </li>
@@ -406,7 +440,9 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
   const [editing, setEditing] = useState<Category | null>(null)
   // Одна запись за раз (Р-60): у добавления и переименования флаг общий.
   const { busy, once } = useOnce()
-  const live = activeCategories(data.categories, side)
+  const saving = useRef<Saving>(null)
+  const { rows, hold } = useOpenedRows(data.categories)
+  const live = activeCategories(rows, side)
 
   // Двойник — по категориям из базы, а не с экрана: второй быстрый тап
   // приходит раньше, чем экран перерисуется (Р-60).
@@ -426,19 +462,12 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
   /**
    * Переименование. Нужно чаще, чем кажется: недостающие категории заводит
    * импорт, называя их так, как разобрала беседа. Id при этом не меняется —
-   * история остаётся привязанной к той же записи (02-Архитектура).
+   * история остаётся привязанной к той же записи (02-Архитектура). Двойник
+   * ищется после слияния с базой (Р-102), поэтому `make` списка не видит.
    */
-  async function rename(record: Category, next: string) {
-    const draft: CategoryDraft = { name: next, side: record.side }
-    const problem = categoryProblem(data.categories, draft, record.id)
-    if (problem) return setError(problem)
-    setError('')
-    setEditing(null)
-    await once(async () => {
-      const made = categoryToWrite(await db.getAll('categories'), draft, record)
-      if ('problem' in made) return setError(made.problem)
-      await db.put('categories', made.record)
-    }).catch((failure: unknown) => setError(notSaved(failure)))
+  const rename: EditHow<Category, string> = {
+    make: (next, was) => categoryToWrite([], { name: next, side: was.side }, was),
+    check: (merged, categories) => categoryProblem(categories, merged, merged.id),
   }
 
   /** Открыть поле имени у категории или закрыть его; отказ прежнему имени уходит вместе с ним. */
@@ -457,9 +486,14 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
             {editing?.id === each.id ? (
               <RenameField
                 form={FORM.rename(side)}
-                value={each.name}
-                onSave={(next) => void rename(each, next)}
-                onCancel={() => showRename(null)}
+                store="categories"
+                record={each}
+                how={rename}
+                names={CATEGORY_NAMES}
+                saving={saving}
+                hold={hold}
+                onError={setError}
+                onDone={() => showRename(null)}
               />
             ) : (
               <div className="line__main">{each.name}</div>
@@ -468,23 +502,23 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
               {editing?.id === each.id ? (
                 <KeepNameButton onClick={() => showRename(null)} />
               ) : (
-                <button type="button" className="btn" onClick={() => closing([FORM.rename(side)], () => showRename(each))}>
+                <button type="button" className="btn" onClick={() => void openNext(saving, FORM.rename(side), () => showRename(each))}>
                   Переименовать
                 </button>
               )}
-              <button type="button" className="btn" onClick={() => void moveCategory(data.categories, each.id, -1)} disabled={at === 0} aria-label="Выше">
+              <button type="button" className="btn" onClick={() => void moveCategory(each.id, -1)} disabled={at === 0} aria-label="Выше">
                 ↑
               </button>
               <button
                 type="button"
                 className="btn"
-                onClick={() => void moveCategory(data.categories, each.id, 1)}
+                onClick={() => void moveCategory(each.id, 1)}
                 disabled={at === live.length - 1}
                 aria-label="Ниже"
               >
                 ↓
               </button>
-              <button type="button" className="btn" onClick={() => void db.put('categories', setArchived(each, true))}>
+              <button type="button" className="btn" onClick={() => void archiveCategory(each.id, true)}>
                 В архив
               </button>
             </div>
@@ -526,7 +560,9 @@ function GoodsCategories() {
   const [editing, setEditing] = useState<string | null>(null)
   // Одна запись за раз (Р-60): у добавления, переименования и архива флаг общий.
   const { busy, once } = useOnce()
-  const live = goodsChoices(receipts.goods)
+  const saving = useRef<Saving>(null)
+  const { rows, hold } = useOpenedRows(receipts.goods)
+  const live = goodsChoices(rows)
   const gone = archivedGoods(receipts.goods)
 
   // Двойник — по товарным категориям из базы, а не с экрана: второй быстрый
@@ -555,14 +591,20 @@ function GoodsCategories() {
     setError('')
   }
 
-  async function rename(id: string, current: string, next: string) {
-    // Имя прежнее — писать нечего: стартовая не получает запись от одного взгляда.
-    if (next.trim().replace(/\s+/g, ' ') === current) return showRename(null)
-    const problem = goodsProblem(receipts.goods, next, id)
-    // Имя не принято — поле остаётся с набранным (Р-98).
-    if (problem) return setError(problem)
-    showRename(null)
-    await write((fresh) => goodsToWrite(fresh, next, id))
+  // Имя не принято — поле остаётся с набранным (Р-98).
+  const rename: EditHow<GoodsCategory, string> = {
+    make: (next, was) => ({ record: renamedGoods(was, next) }),
+    check: (merged, goods) => goodsProblem(goods, merged.name, merged.id),
+  }
+
+  /**
+   * Стартовой без записи переименование её заводит — но не от одного взгляда:
+   * имя прежнее — писать нечего. Запись уже есть — это правка: `null`.
+   */
+  async function firstRename({ id, name: current }: GoodsChoice, next: string): Promise<Made<GoodsCategory> | 'same' | null> {
+    if (await db.get('goodsCategories', id)) return null
+    if (cleanName(next) === current) return 'same'
+    return goodsToWrite(await db.getAll('goodsCategories'), next, id)
   }
 
   async function archive(id: string, value: boolean) {
@@ -593,9 +635,15 @@ function GoodsCategories() {
                 {editing === each.id ? (
                   <RenameField
                     form={FORM.rename('goods')}
-                    value={each.name}
-                    onSave={(next) => void rename(each.id, each.name, next)}
-                    onCancel={() => showRename(null)}
+                    store="goodsCategories"
+                    record={each.record ?? starterGoodsRecord(each.name, '')}
+                    how={rename}
+                    first={(next) => firstRename(each, next)}
+                    names={GOODS_NAMES}
+                    saving={saving}
+                    hold={hold}
+                    onError={setError}
+                    onDone={() => showRename(null)}
                   />
                 ) : (
                   <div className="line__main">
@@ -611,7 +659,7 @@ function GoodsCategories() {
                       <button
                         type="button"
                         className="btn"
-                        onClick={() => closing([FORM.rename('goods')], () => showRename(each.id))}
+                        onClick={() => void openNext(saving, FORM.rename('goods'), () => showRename(each.id))}
                       >
                         Переименовать
                       </button>
@@ -662,33 +710,109 @@ function GoodsCategories() {
   )
 }
 
+const CATEGORY_NAMES: FieldNames<Category> = { name: 'название' }
+const GOODS_NAMES: FieldNames<GoodsCategory> = { name: 'название' }
+
+/**
+ * Последняя запись имени и чем она кончилась: поле закрылось, осталось
+ * с ответом «изменили» или «удалили там» — или имя не принято.
+ */
+type Saving = Promise<'closed' | 'answered' | 'refused'> | null
+
+/**
+ * «Переименовать» у соседней строки. Нажатие увело фокус, и прежнее имя уже
+ * пишется: дождаться, чем кончилось, — иначе соседнее поле закрыло бы ответ
+ * раньше, чем его прочтут. Второе нажатие — ответ прочли, открывается.
+ */
+async function openNext(saving: RefObject<Saving>, form: string, open: () => void): Promise<void> {
+  const done = await saving.current
+  saving.current = null
+  if (done === 'closed') open()
+  else if (done !== 'answered') closing([form], open)
+}
+
 /** Поле переименования: сохраняется по Enter и по уходу с него, закрывается по Esc. */
-function RenameField({
+function RenameField<S extends 'categories' | 'goodsCategories'>({
   form,
-  value,
-  onSave,
-  onCancel,
+  store,
+  record,
+  how,
+  first,
+  names,
+  saving,
+  hold,
+  onError,
+  onDone,
 }: {
   /** Под каким именем поле говорит о несохранённом (Р-97). */
   form: string
-  value: string
-  onSave: (next: string) => void
-  onCancel: () => void
+  store: S
+  record: StoreRecord[S]
+  how: EditHow<StoreRecord[S], string>
+  /** Записи ещё нет — завести её; `same` — имя прежнее, заводить незачем; `null` — есть, правится она. */
+  first?: (next: string) => Promise<Made<StoreRecord[S]> | 'same' | null>
+  names: FieldNames<StoreRecord[S]>
+  saving: RefObject<Saving>
+  hold: (record: StoreRecord[S]) => () => void
+  onError: (text: string) => void
+  onDone: () => void
 }) {
-  const [text, setText] = useState(value)
-  useTyped(form, differs(value, text))
+  const [text, setText] = useState(record.name)
+  const writing = useRef(false)
+  useHold(() => hold(record))
+  const edited = useEdited(form, store, record, text, onDone)
+
+  async function write(revive: boolean) {
+    onError('')
+    const made = await first?.(text)
+    if (made === 'same' || (made && 'record' in made)) {
+      if (made !== 'same') await db.put(store, made.record)
+      onDone()
+      return 'closed'
+    }
+    const done = made ?? (await edited.save(how, revive))
+    if ('problem' in done) {
+      onError(done.problem)
+      return 'refused'
+    }
+    return done.kind === 'saved' ? 'closed' : 'answered'
+  }
+
+  // Одна запись за раз (Р-60): Enter, а следом уход фокуса.
+  function save(revive = false) {
+    if (writing.current) return
+    writing.current = true
+    saving.current = write(revive)
+      .catch((failure: unknown) => {
+        onError(notSaved(failure))
+        return 'refused' as const
+      })
+      .finally(() => {
+        writing.current = false
+      })
+  }
+
   return (
-    <input
-      className="line__main"
-      value={text}
-      autoFocus
-      onChange={(event) => setText(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') onSave(text)
-        if (event.key === 'Escape') onCancel()
-      }}
-      onBlur={() => onSave(text)}
-    />
+    <>
+      <input
+        className="line__main"
+        value={text}
+        autoFocus
+        onChange={(event) => {
+          saving.current = null
+          setText(event.target.value)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') save()
+          if (event.key === 'Escape') onDone()
+        }}
+        onBlur={() => save()}
+      />
+      {/* Нажатие на ответ не уводит фокус из поля: иначе оно записалось бы ещё раз, и кнопка пропала. */}
+      <div className="line__note" onMouseDown={(event) => event.preventDefault()}>
+        <EditedNote result={edited.result} names={names} onRevive={() => save(true)} onClose={edited.close} />
+      </div>
+    </>
   )
 }
 
@@ -719,15 +843,10 @@ function Recurrings({ data }: { data: LedgerData }) {
   const [sure, setSure] = useState<string | null>(null)
   const live = data.recurring.filter((each) => !each.deleted).sort((a, b) => a.order - b.order)
 
-  // Двойник — по шаблонам из базы, а не с экрана (Р-60).
-  async function save(draft: RecurringDraft): Promise<string | null> {
-    const fresh = { recurring: await db.getAll('recurring'), categories: data.categories, accounts: data.accounts, entries: [] }
-    const made = recurringToWrite(fresh, draft, editing)
-    if ('problem' in made) return made.problem
-    await db.put('recurring', made.record)
-    setEditing(null)
-    setAdding(false)
-    return null
+  async function remove(id: string) {
+    await db.remove('recurring', id)
+    // Удалили здесь же — форме этого шаблона спрашивать не о чем (Р-102).
+    setEditing((was) => (was?.id === id ? null : was))
   }
 
   // «Изменить» у того же шаблона форму не закрывает — спрашивать не о чем (Р-97).
@@ -767,7 +886,7 @@ function Recurrings({ data }: { data: LedgerData }) {
             <div className="row row--wrap">
               {sure === each.id ? (
                 <>
-                  <button type="button" className="btn btn--danger" onClick={() => void db.remove('recurring', each.id)}>
+                  <button type="button" className="btn btn--danger" onClick={() => void remove(each.id)}>
                     Точно удалить
                   </button>
                   <button type="button" className="btn" onClick={() => setSure(null)}>
@@ -794,8 +913,7 @@ function Recurrings({ data }: { data: LedgerData }) {
           key={editing?.id ?? 'new'}
           data={data}
           record={editing}
-          onSave={save}
-          onCancel={() => {
+          onDone={() => {
             setEditing(null)
             setAdding(false)
           }}
@@ -813,23 +931,32 @@ function Recurrings({ data }: { data: LedgerData }) {
   )
 }
 
+/** Чем называть поля шаблона, когда их изменили и в другом окне. */
+const RECURRING_NAMES: FieldNames<Recurring> = {
+  name: 'название',
+  categoryId: 'категория',
+  accountId: 'счёт',
+  expected: 'сумма',
+  every: 'раз в сколько месяцев',
+  from: 'с какого месяца',
+  to: 'по какой месяц',
+}
+
 function RecurringForm({
   data,
   record,
-  onSave,
-  onCancel,
+  onDone,
 }: {
   data: LedgerData
   record: Recurring | null
-  /** Пишет и закрывает форму; вернула текст — не записалось, почему. */
-  onSave: (draft: RecurringDraft) => Promise<string | null>
-  onCancel: () => void
+  onDone: () => void
 }) {
   const accounts = active(data.accounts)
   const categories = active(data.categories)
   const [name, setName] = useState(record?.name ?? '')
   const [categoryId, setCategoryId] = useState(record?.categoryId ?? categories[0]?.id ?? '')
-  const [accountId, setAccountId] = useState(record?.accountId ?? accounts[0]?.id ?? '')
+  // Счёт предлагается только новой: у записанной без счёта он молча записался бы сам.
+  const [accountId, setAccountId] = useState(record ? (record.accountId ?? '') : (accounts[0]?.id ?? ''))
   const [amount, setAmount] = useState(() => {
     if (!record) return ''
     const currency = findCurrency(data.currencies, record.expected.currency)
@@ -839,43 +966,58 @@ function RecurringForm({
   const [from, setFrom] = useState(record?.from ?? monthOf(today()))
   const [to, setTo] = useState(record?.to ?? '')
   const now = { name, categoryId, accountId, amount, everyMonths, from, to }
-  const [opened] = useState(now)
-  useTyped(FORM.recurring, differs(opened, now))
+  const edited = useEdited(FORM.recurring, 'recurring', record, now, onDone)
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60).
   const { busy, once } = useOnce()
 
-  async function submit() {
-    const account = accounts.find((each) => each.id === accountId)
-    if (!account) return setError('не выбран счёт')
-    const currency = findCurrency(data.currencies, account.currency)
-    if (!currency) return setError(`валюты ${account.currency} нет в справочнике`)
+  /** Набранное — в шаблон. Записанный без счёта вправе остаться без него: сумма тогда в прежней валюте. */
+  function make(typed: typeof now, recurring: readonly Recurring[], was: Recurring | null): Made<Recurring> {
+    const account = accounts.find((each) => each.id === typed.accountId)
+    const code = account?.currency ?? (was && !was.accountId && !typed.accountId ? was.expected.currency : null)
+    if (!code) return { problem: 'не выбран счёт' }
+    const currency = findCurrency(data.currencies, code)
+    if (!currency) return { problem: `валюты ${code} нет в справочнике` }
 
-    const parsed = parseAmount(amount, currency.decimals)
-    if (!parsed) return setError('ожидаемая сумма — положительное число')
+    const parsed = parseAmount(typed.amount, currency.decimals)
+    if (!parsed) return { problem: 'ожидаемая сумма — положительное число' }
 
     const draft: RecurringDraft = {
-      name,
-      categoryId,
-      accountId,
-      expected: { amount: parsed.amount, currency: account.currency },
-      everyMonths,
-      from,
+      name: typed.name,
+      categoryId: typed.categoryId,
+      expected: { amount: parsed.amount, currency: code },
+      everyMonths: typed.everyMonths,
+      from: typed.from,
     }
-    if (to) draft.to = to
+    if (account) draft.accountId = account.id
+    if (typed.to) draft.to = typed.to
+    return recurringToWrite({ ...books, recurring }, draft, was)
+  }
+  const books = { categories: data.categories, accounts: data.accounts, entries: [] }
 
-    const problem = recurringProblem(
-      { recurring: data.recurring, categories: data.categories, accounts: data.accounts, entries: [] },
-      draft,
-      record?.id,
-    )
-    if (problem) return setError(problem)
-
+  async function submit(revive = false) {
     setError('')
     // Не записалось — форма остаётся с введённым, кнопка снова доступна.
     await once(async () => {
-      const late = await onSave(draft)
-      if (late) setError(late)
+      if (!edited.opened) {
+        // Двойник — по шаблонам из базы, а не с экрана (Р-60).
+        const made = make(now, await db.getAll('recurring'), null)
+        if ('problem' in made) return setError(made.problem)
+        await db.put('recurring', made.record)
+        return onDone()
+      }
+      const done = await edited.save(
+        {
+          make: (typed, was) => make(typed, [], was),
+          together: [
+            ['expected', 'accountId'],
+            ['from', 'to', 'every'],
+          ],
+          check: (merged, recurring) => recurringRecordProblem({ ...books, recurring }, merged),
+        },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
@@ -900,6 +1042,7 @@ function RecurringForm({
       <label className="field">
         Счёт
         <select value={accountId} onChange={(event) => setAccountId(event.target.value)}>
+          {record && !record.accountId && <option value="">— не выбран —</option>}
           {accounts.map((each) => (
             <option key={each.id} value={each.id}>
               {each.name} · {each.currency}
@@ -939,9 +1082,10 @@ function RecurringForm({
       </div>
 
       {error && <p className="error">{error}</p>}
+      <EditedNote result={edited.result} names={RECURRING_NAMES} onRevive={() => void submit(true)} onClose={edited.close} />
 
       <div className="form__actions">
-        <button type="button" className="btn" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
         <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
@@ -955,7 +1099,8 @@ function RecurringForm({
 // ─── Валюты ────────────────────────────────────────────────────────────────
 
 function Currencies({ data }: { data: LedgerData }) {
-  const list = sortedCurrencies(data.currencies)
+  const { rows, hold } = useOpenedRows(data.currencies)
+  const list = sortedCurrencies(rows)
   const [code, setCode] = useState('')
   const [name, setName] = useState('')
   const [decimals, setDecimals] = useState<number | null>(null)
@@ -1013,7 +1158,7 @@ function Currencies({ data }: { data: LedgerData }) {
         {list.map((each) =>
           editing === each.id ? (
             <li key={each.id}>
-              <CurrencyEdit record={each} list={data.currencies} onDone={() => setEditing(null)} />
+              <CurrencyEdit record={each} hold={hold} onDone={() => setEditing(null)} />
             </li>
           ) : (
             <li key={each.id} className="line">
@@ -1103,29 +1248,45 @@ function UnitFields({
   )
 }
 
+const CURRENCY_NAMES: FieldNames<Currency> = { name: 'название', unit: 'единица показа' }
+
 /**
  * Правка валюты: название и единица показа. Код и число знаков не меняются —
  * на код ссылаются счета, а в числе знаков уже записаны суммы.
  */
-function CurrencyEdit({ record, list, onDone }: { record: Currency; list: readonly Currency[]; onDone: () => void }) {
+function CurrencyEdit({
+  record,
+  hold,
+  onDone,
+}: {
+  record: Currency
+  hold: (record: Currency) => () => void
+  onDone: () => void
+}) {
+  useHold(() => hold(record))
   const [name, setName] = useState(record.name)
   const [unitName, setUnitName] = useState(record.unit?.name ?? '')
   const [perMajor, setPerMajor] = useState(String(perMajorOf(record) ?? ''))
   const now = { name, unitName, perMajor: unitName.trim() && perMajor }
-  const [opened] = useState(now)
-  useTyped(FORM.currencyEdit, differs(opened, now))
+  const edited = useEdited(FORM.currencyEdit, 'currencies', record, now, onDone)
   const [error, setError] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
 
-  async function save() {
-    const unit = unitFromPerMajor(record.decimals, unitName, Number(perMajor.replace(',', '.')))
-    if ('problem' in unit) return setError(unit.problem)
-    const draft: CurrencyDraft = unit.unit
-      ? { code: record.code, name, decimals: record.decimals, unit: unit.unit }
-      : { code: record.code, name, decimals: record.decimals }
-    const problem = currencyDraftProblem(list, draft, record.id)
-    if (problem) return setError(problem)
-    await db.put('currencies', updateCurrency(record, draft))
-    onDone()
+  // Единица показа — имя вместе с множителем, одним полем записи: порознь их не взять.
+  function make(typed: typeof now, was: Currency): Made<Currency> {
+    const unit = unitFromPerMajor(was.decimals, typed.unitName, Number(typed.perMajor.replace(',', '.')))
+    if ('problem' in unit) return unit
+    const { code, decimals } = was
+    return { record: updateCurrency(was, { code, name: typed.name, decimals, ...(unit.unit ? { unit: unit.unit } : {}) }) }
+  }
+
+  async function save(revive = false) {
+    setError('')
+    await once(async () => {
+      const done = await edited.save({ make, check: (merged, list) => currencyDraftProblem(list, merged, merged.id) }, revive)
+      if ('problem' in done) setError(done.problem)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -1139,11 +1300,12 @@ function CurrencyEdit({ record, list, onDone }: { record: Currency; list: readon
       </label>
       <UnitFields code={record.code} name={unitName} perMajor={perMajor} onName={setUnitName} onPerMajor={setPerMajor} />
       {error && <p className="error">{error}</p>}
+      <EditedNote result={edited.result} names={CURRENCY_NAMES} onRevive={() => void save(true)} onClose={edited.close} />
       <div className="form__actions">
         <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
-        <button type="button" className="btn btn--primary" onClick={() => void save()}>
+        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
           Сохранить
         </button>
       </div>

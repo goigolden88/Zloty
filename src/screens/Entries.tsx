@@ -9,6 +9,8 @@ import {
   draftOfFields,
   editEntry,
   entriesOfMonth,
+  entryProblem,
+  entryTogether,
   fieldsOf,
   makeEntry,
   offeredAccountId,
@@ -41,15 +43,17 @@ import { addMonths, formatDate, formatMonth, monthOf, monthPeriod, nowIso, today
 import { feedDateText, feedHeading, filterFeed, groupFeed, recordsText } from '../shared/core/feed.ts'
 import { feedItems } from '../registry.ts'
 import { useFeed } from '../shared/screens/useFeed.ts'
+import { EditedNote } from '../shared/ui/EditedNote.tsx'
+import type { FieldNames } from '../shared/ui/edited.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
-import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { Found } from './Found.tsx'
 import { entryDateQuestion, periodDateQuestion } from './odd-date.ts'
 import { OddDate } from './OddDate.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
 import { SortOut } from './SortOut.tsx'
-import { closing, FORM, useTyped } from './typed.ts'
+import { closing, FORM } from './typed.ts'
+import { useEdited } from './useEdited.ts'
 
 /**
  * «Операции» — то, что внесено руками, и итоги периодов (Р-02).
@@ -67,7 +71,8 @@ export function Entries() {
   const receipts = useReceipts()
   const [month, setMonth] = useState(() => monthOf(today()))
   const [adding, setAdding] = useState(false)
-  const [opened, setEditing] = useState<Entry | null>(null)
+  // Удалили в другом окне — форма остаётся и спрашивает сама (Р-102).
+  const [editing, setEditing] = useState<Entry | null>(null)
   const [query, setQuery] = useState('')
   const searching = query.trim().length > 0
 
@@ -91,8 +96,8 @@ export function Entries() {
   const failed = ledger.status === 'failed' || entries.status === 'failed'
   const accounts = active(ledger.data.accounts)
   const shown = entriesOfMonth(entries.all, month)
-  // Запись удалили, пока её форма открыта: «Сохранить» вернуло бы удалённое.
-  const editing = entries.all.some((each) => each.id === opened?.id && each.deleted) ? null : opened
+  /** Удалили или слили здесь же — форме этой операции спрашивать не о чем. */
+  const removedHere = (id: string) => setEditing((was) => (was?.id === id ? null : was))
   // По всем операциям, а не по месяцу: доля траты делится между всеми, кто её оплатил (Р-72).
   const { amounts } = ownShares(entries.all, debts.data, receipts.all)
 
@@ -200,7 +205,7 @@ export function Entries() {
                 <Found ledger={ledger.data} entries={entries.all} specials={specials.all} receipts={receipts.all} />
               )}
 
-              <Periods list={shown.periods} ledger={ledger.data} onEdit={edit} />
+              <Periods list={shown.periods} ledger={ledger.data} onEdit={edit} onRemoved={removedHere} />
 
               <h2>Операции месяца</h2>
               {shown.operations.length === 0 ? (
@@ -223,6 +228,7 @@ export function Entries() {
                       entries={entries.all}
                       goods={receipts.goods}
                       onEdit={edit}
+                      onRemoved={removedHere}
                     />
                   ))}
                 </ul>
@@ -471,18 +477,20 @@ function LinkPicker({
   onDone: () => void
 }) {
   const choices = linkChoices(debts, ledger.currencies, entry.date, linkedByOthers(entry, entries, debts, receipts))
-  const [chosen, setChosen] = useState(entry.refs?.[0] ?? '')
+  const [was] = useState(entry.refs?.[0] ?? '')
+  const [chosen, setChosen] = useState(was)
   const taken = choices.some((each) => each.id === chosen && each.taken)
   const linkOf = entryLinks(debts, receipts)
   // Чем операция останется без ручной связи: разделённый чек вернёт свою.
   const { refs: _manual, ...bare } = entry
   const splitReceipt = linkOf(bare).byReceipt
 
+  // Одно поле — поверх лежащей записи (Р-102): сумму и заметку, поправленные
+  // в другом окне, связь не трогает, удалённую не возвращает.
   async function save() {
-    const next: Entry = { ...entry, updatedAt: nowIso() }
-    if (chosen) next.refs = [chosen]
-    else delete next.refs
-    await db.put('entries', next)
+    if (chosen !== was) {
+      await db.update('entries', entry.id, ({ refs: _refs, ...rest }) => (chosen ? { ...rest, refs: [chosen] } : rest))
+    }
     onDone()
   }
 
@@ -582,12 +590,14 @@ function MergePicker({
   receipts,
   ledger,
   onDone,
+  onRemoved,
 }: {
   entry: Entry
   entries: readonly Entry[]
   receipts: readonly Receipt[]
   ledger: LedgerData
   onDone: () => void
+  onRemoved: (id: string) => void
 }) {
   const [chosen, setChosen] = useState<Entry | null>(null)
   const [error, setError] = useState('')
@@ -608,6 +618,7 @@ function MergePicker({
       setError('')
       if (made.receipts.length > 0) await db.putMany('receipts', made.receipts)
       await db.putMany('entries', [made.keep, made.gone])
+      onRemoved(made.gone.id)
       onDone()
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
@@ -686,6 +697,7 @@ function EntryLine({
   entries,
   goods,
   onEdit,
+  onRemoved,
 }: {
   entry: Entry
   ledger: LedgerData
@@ -700,6 +712,7 @@ function EntryLine({
   entries: readonly Entry[]
   goods: readonly GoodsCategory[]
   onEdit: (entry: Entry) => void
+  onRemoved: (id: string) => void
 }) {
   const [asking, setAsking] = useState(false)
   const [linking, setLinking] = useState(false)
@@ -720,6 +733,7 @@ function EntryLine({
       const released = releaseReceipts(entry.id, await db.getAll('receipts'), nowIso())
       await db.putMany('receipts', released)
       await db.remove('entries', entry.id)
+      onRemoved(entry.id)
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
@@ -763,6 +777,7 @@ function EntryLine({
             receipts={receipts}
             ledger={ledger}
             onDone={() => setMerging(false)}
+            onRemoved={onRemoved}
           />
         )}
         {asking && receipt && <p className="basis">{releaseNote(receipt, paidByOthers(debts))}</p>}
@@ -815,7 +830,17 @@ function EntryLine({
  * по месяцам итог не дробится (Р-12, п. 6) — он называет период, за который
  * записан, а сопоставимость даст расход в день на экране «Месяц».
  */
-function Periods({ list, ledger, onEdit }: { list: Entry[]; ledger: LedgerData; onEdit: (entry: Entry) => void }) {
+function Periods({
+  list,
+  ledger,
+  onEdit,
+  onRemoved,
+}: {
+  list: Entry[]
+  ledger: LedgerData
+  onEdit: (entry: Entry) => void
+  onRemoved: (id: string) => void
+}) {
   if (list.length === 0) return null
 
   return (
@@ -828,7 +853,7 @@ function Periods({ list, ledger, onEdit }: { list: Entry[]; ledger: LedgerData; 
       </p>
       <ul className="plain">
         {list.map((entry) => (
-          <PeriodLine key={entry.id} entry={entry} ledger={ledger} onEdit={onEdit} />
+          <PeriodLine key={entry.id} entry={entry} ledger={ledger} onEdit={onEdit} onRemoved={onRemoved} />
         ))}
       </ul>
     </Fold>
@@ -836,7 +861,17 @@ function Periods({ list, ledger, onEdit }: { list: Entry[]; ledger: LedgerData; 
 }
 
 /** Итог периода с правкой и удалением — как у операции. Чеков у итогов не бывает. */
-function PeriodLine({ entry, ledger, onEdit }: { entry: Entry; ledger: LedgerData; onEdit: (entry: Entry) => void }) {
+function PeriodLine({
+  entry,
+  ledger,
+  onEdit,
+  onRemoved,
+}: {
+  entry: Entry
+  ledger: LedgerData
+  onEdit: (entry: Entry) => void
+  onRemoved: (id: string) => void
+}) {
   const [asking, setAsking] = useState(false)
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
@@ -845,6 +880,7 @@ function PeriodLine({ entry, ledger, onEdit }: { entry: Entry; ledger: LedgerDat
     await once(async () => {
       setError('')
       await db.remove('entries', entry.id)
+      onRemoved(entry.id)
     }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
@@ -888,6 +924,22 @@ function PeriodLine({ entry, ledger, onEdit }: { entry: Entry; ledger: LedgerDat
 /** Чего нет в списках новой записи, но стоит в правимой. */
 const ACCOUNT_WORDS = { deleted: 'удалён', missing: 'счёт не найден' }
 const CATEGORY_WORDS = { deleted: 'удалена', missing: 'категория не найдена' }
+
+/** Чем называть поля операции, когда их изменили и в другом окне. */
+const ENTRY_NAMES: FieldNames<Entry> = {
+  kind: 'вид',
+  accountId: 'счёт',
+  money: 'сумма',
+  date: 'дата',
+  time: 'время',
+  period: 'период',
+  categoryId: 'категория',
+  toAccountId: 'второй счёт',
+  toMoney: 'сколько пришло',
+  special: 'особая трата',
+  for: 'за какой месяц',
+  note: 'заметка',
+}
 
 function EntryForm({
   ledger,
@@ -994,9 +1046,12 @@ function EntryForm({
     forMonth,
     note,
   })
-  useTyped(FORM.entry, differs(draftOfFields(start), draft))
+  const edited = useEdited(FORM.entry, 'entries', record, draft, onDone)
+  // «Либо итог, либо операции» у правки проверяется после слияния с базой,
+  // а не по черновику (Р-102), — поэтому здесь записей для сверки нет.
+  const alone: EntryData = { ...data, entries: [] }
 
-  async function save(sure = false) {
+  async function save(sure = false, revive = false) {
     const odd = oddDate()
     // Дата, которой не прочесть, — раньше проверок формы: период с такого года
     // задел бы все операции счёта, и форма ругалась бы на них, а не на год.
@@ -1004,15 +1059,36 @@ function EntryForm({
       setError('')
       return setAsked(dates)
     }
-    const result = record ? editEntry(record, draft, data) : makeEntry(draft, data)
+    const result = edited.opened ? editEntry(edited.opened, draft, alone) : makeEntry(draft, data)
     if ('problem' in result) return setError(result.problem)
 
     setError('')
     if (!sure && odd) return setAsked(dates)
     // Не записалось — форма остаётся с введённым, кнопка снова доступна.
     await once(async () => {
-      await db.put('entries', result.entry)
-      onDone()
+      if (!edited.opened) {
+        await db.put('entries', result.entry)
+        return onDone()
+      }
+      const done = await edited.save(
+        {
+          make(typed, was) {
+            const made = editEntry(was, typed, alone)
+            return 'problem' in made ? made : { record: made.entry }
+          },
+          together: entryTogether,
+          check: async (merged, live) =>
+            entryProblem(merged, {
+              accounts: await db.getAll('accounts'),
+              currencies: await db.getAll('currencies'),
+              categories: await db.getAll('categories'),
+              entries: live,
+            }),
+          wrote: () => setAsked(''),
+        },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
     }).catch((problem: unknown) => setError(notSaved(problem)))
   }
 
@@ -1176,6 +1252,13 @@ function EntryForm({
       )}
 
       {error && <p className="error">{error}</p>}
+      <EditedNote
+        result={edited.result}
+        names={ENTRY_NAMES}
+        // О необычной дате уже ответили — второй раз не спрашивать.
+        onRevive={() => void save(asked === dates, true)}
+        onClose={edited.close}
+      />
 
       {question ? (
         <OddDate

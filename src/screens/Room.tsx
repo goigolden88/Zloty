@@ -45,6 +45,8 @@ import { useLedger } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount, toMajor } from '../modules/money/money.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { formatDate, plural, today } from '../shared/core/dates.ts'
+import { EditedNote } from '../shared/ui/EditedNote.tsx'
+import type { FieldNames } from '../shared/ui/edited.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { friendSum } from '../summary/friend-shares.ts'
 import { withoutGoneEntry } from '../summary/receipt-links.ts'
@@ -52,8 +54,10 @@ import { paidByOthers, payerProblem } from '../summary/receipt-split.ts'
 import { isHeld, receiptEntries, roomLinks, unsplitHelps, untieHelps } from '../summary/room-links.ts'
 import { CopyText } from './CopyText.tsx'
 import { roomById } from './Debts.tsx'
+import { chosenInOrder, type Made } from './edited.ts'
 import { ReceiptLines } from './ReceiptLines.tsx'
 import { closing, FORM, useTyped } from './typed.ts'
+import { useEdited, useHold, useOpenedRows } from './useEdited.ts'
 import { differs, leaveQuietly } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 
@@ -79,7 +83,11 @@ export function Room() {
   const debts = useDebts()
   const ledger = useLedger()
   const receipts = useReceipts()
-  const room = roomById(debts.data.rooms, roomId)
+  // Комнату или событие удалили в другом окне — открытая здесь правка остаётся
+  // на экране и скажет об этом сама (Р-102).
+  const { rows: rooms, hold: holdRoom } = useOpenedRows(debts.data.rooms)
+  const { rows: roomEvents, hold: holdEvent, drop: dropEvent } = useOpenedRows(debts.data.roomEvents)
+  const room = roomById(rooms, roomId)
 
   if (debts.status === 'loading') return <p className="muted">Читаю…</p>
   if (debts.status === 'failed') return <p className="error">{debts.error}</p>
@@ -92,7 +100,7 @@ export function Room() {
     )
   }
 
-  const events = eventsOf(debts.data.roomEvents, room.id).sort((a, b) => b.date.localeCompare(a.date))
+  const events = eventsOf(roomEvents, room.id).sort((a, b) => b.date.localeCompare(a.date))
   const spends = events.flatMap((event) => spendsOf(debts.data.roomSpends, event.id))
   const transfers = transfersOf(debts.data.roomTransfers, room.id).sort((a, b) => b.date.localeCompare(a.date))
   const currency = findCurrency(ledger.data.currencies, room.currency)
@@ -126,6 +134,11 @@ export function Room() {
         data={debts.data}
         currency={currency}
         checks={{ receipts: receipts.all, goods: receipts.goods, currencies: ledger.data.currencies }}
+        hold={(event) => {
+          const release = [holdRoom(room), holdEvent(event)]
+          return () => release.forEach((each) => each())
+        }}
+        onRemoved={dropEvent}
       />
 
       <Transfers room={room} transfers={transfers} people={debts.data.people} money={money} currency={currency} />
@@ -376,25 +389,28 @@ function SureDelete({
   )
 }
 
+/** Держать событие и его комнату на экране, пока открыта правка (Р-102). */
+type HoldEvent = (event: RoomEvent) => () => void
+
 function Events({
   room,
   events,
   data,
   currency,
   checks,
+  hold,
+  onRemoved,
 }: {
   room: { id: string; personIds: string[] }
   events: readonly RoomEvent[]
   data: DebtsData
   currency: Currency | null
   checks: Checks
+  hold: HoldEvent
+  /** Событие удалили здесь же: держать его незачем. */
+  onRemoved: (eventId: string) => void
 }) {
   const [adding, setAdding] = useState(false)
-
-  async function save(draft: EventDraft) {
-    await db.put('roomEvents', createEvent(room.id, draft))
-    setAdding(false)
-  }
 
   return (
     <div className="unit">
@@ -415,17 +431,13 @@ function Events({
           currency={currency}
           checks={checks}
           folded={index > 0}
+          hold={() => hold(event)}
+          onRemoved={() => onRemoved(event.id)}
         />
       ))}
 
       {adding ? (
-        <EventForm
-          room={room}
-          people={data.people}
-          record={null}
-          onSave={save}
-          onCancel={() => setAdding(false)}
-        />
+        <EventForm room={room} data={data} record={null} onDone={() => setAdding(false)} />
       ) : (
         <div className="row">
           <button type="button" className="btn btn--primary" onClick={() => setAdding(true)}>
@@ -444,13 +456,17 @@ function EventCard({
   currency,
   checks,
   folded,
+  hold,
+  onRemoved,
 }: {
   event: RoomEvent
-  room: { personIds: string[] }
+  room: { id: string; personIds: string[] }
   data: DebtsData
   currency: Currency | null
   checks: Checks
   folded: boolean
+  hold: () => () => void
+  onRemoved: () => void
 }) {
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<RoomSpend | null>(null)
@@ -464,22 +480,15 @@ function EventCard({
   const receiptOfSpend = (spend: RoomSpend) =>
     others.has(spend.id) ? (checks.receipts.find((each) => each.id === spend.id) ?? null) : null
 
-  async function saveSpend(draft: SpendDraft): Promise<string | null> {
-    const me = selfOf(data.people)
-    if (editing && me && draft.payerId !== editing.payerId) {
-      // Трата чека с операцией: платил я, иначе операции бы не было (Р-71).
-      // Удалённая операция не в счёт — отвязывать её не нужно.
-      const fresh = await db.get('receipts', editing.id)
-      const entry = fresh?.entryId ? await db.get('entries', fresh.entryId) : undefined
-      const receipt = fresh && withoutGoneEntry(fresh, entry ? [entry] : [])
-      const problem = payerProblem(receipt, draft.payerId, me.id)
-      if (problem) return problem
-    }
-    const record = editing ? updateSpend(editing, draft) : createSpend(event.id, draft)
-    await db.put('roomSpends', record)
-    setEditing(null)
-    setAdding(false)
-    return null
+  async function removeEvent() {
+    await db.put('roomEvents', removed(event))
+    onRemoved()
+  }
+
+  async function removeSpend(spend: RoomSpend) {
+    await db.put('roomSpends', removed(spend))
+    // Удалили здесь же — форме этой траты спрашивать не о чем (Р-102).
+    setEditing((was) => (was?.id === spend.id ? null : was))
   }
 
   return (
@@ -496,16 +505,7 @@ function EventCard({
       }
     >
       {renaming ? (
-        <EventForm
-          room={room}
-          people={data.people}
-          record={event}
-          onSave={async (draft) => {
-            await db.put('roomEvents', updateEvent(event, draft))
-            setRenaming(false)
-          }}
-          onCancel={() => setRenaming(false)}
-        />
+        <EventForm room={room} data={data} record={event} hold={hold} onDone={() => setRenaming(false)} />
       ) : sure ? (
         // Удалённое событие прячет и свои траты, а вернуть его нечем — поэтому со второго нажатия.
         <div className="row row--wrap">
@@ -513,7 +513,7 @@ function EventCard({
             spendIds={spends.map((each) => each.id)}
             data={data}
             money={money}
-            onDelete={() => void db.put('roomEvents', removed(event))}
+            onDelete={() => void removeEvent()}
             onCancel={() => setSure(false)}
           />
         </div>
@@ -541,6 +541,7 @@ function EventCard({
             onEdit={(next) =>
               next.id === editing?.id ? setEditing(next) : closing([FORM.spend(event.id)], () => setEditing(next))
             }
+            onDelete={() => void removeSpend(spend)}
           />
         ))}
       </ul>
@@ -575,11 +576,11 @@ function EventCard({
           // оставило бы в ней прежнюю, и «Сохранить» затёрло бы чужую (Р-91).
           key={editing?.id ?? 'new'}
           event={event}
-          people={data.people}
+          data={data}
           currency={currency}
           record={editing}
-          onSave={saveSpend}
-          onCancel={() => {
+          hold={editing ? hold : undefined}
+          onDone={() => {
             setEditing(null)
             setAdding(false)
           }}
@@ -623,6 +624,7 @@ function SpendLine({
   receipt,
   checks,
   onEdit,
+  onDelete,
 }: {
   spend: RoomSpend
   event: RoomEvent
@@ -632,6 +634,7 @@ function SpendLine({
   receipt: Receipt | null
   checks: Checks
   onEdit: (spend: RoomSpend) => void
+  onDelete: () => void
 }) {
   const { people } = data
   const [sure, setSure] = useState(false)
@@ -667,7 +670,7 @@ function SpendLine({
             spendIds={[spend.id]}
             data={data}
             money={money}
-            onDelete={() => void db.put('roomSpends', removed(spend))}
+            onDelete={onDelete}
             onCancel={() => setSure(false)}
           />
         ) : (
@@ -695,25 +698,30 @@ function SpendLine({
   )
 }
 
+/** Чем называть поля события, когда их изменили и в другом окне. */
+const EVENT_NAMES: FieldNames<RoomEvent> = { name: 'название', date: 'дата', personIds: 'кто участвовал' }
+
 function EventForm({
   room,
-  people,
+  data,
   record,
-  onSave,
-  onCancel,
+  hold,
+  onDone,
 }: {
-  room: { personIds: string[] }
-  people: readonly Person[]
+  room: { id: string; personIds: string[] }
+  data: DebtsData
   record: RoomEvent | null
-  onSave: (draft: EventDraft) => Promise<void>
-  onCancel: () => void
+  hold?: (() => () => void) | undefined
+  onDone: () => void
 }) {
+  const { people } = data
+  useHold(hold)
   const [name, setName] = useState(record?.name ?? '')
   const [date, setDate] = useState(record?.date ?? today())
   const [chosen, setChosen] = useState<string[]>(record ? [...record.personIds] : [...room.personIds])
-  const typed = { name, date, ids: [...chosen].sort() }
-  const [opened] = useState(typed)
-  useTyped(FORM.event, differs(opened, typed))
+  const [was] = useState(chosen)
+  const draft: EventDraft = { name, date, personIds: chosenInOrder(was, chosen) }
+  const edited = useEdited(FORM.event, 'roomEvents', record, draft, onDone)
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
@@ -721,13 +729,22 @@ function EventForm({
     setChosen((was) => (was.includes(id) ? was.filter((each) => each !== id) : [...was, id]))
   }
 
-  async function submit() {
-    const draft: EventDraft = { name, date, personIds: chosen }
-    const problem = eventProblem(draft)
-    if (problem) return setError(problem)
+  async function submit(revive = false) {
     setError('')
     // Не записалось — форма остаётся с введённым, кнопка снова доступна.
-    await once(() => onSave(draft)).catch((failure: unknown) => setError(notSaved(failure)))
+    await once(async () => {
+      if (!edited.opened) {
+        const problem = eventProblem(draft)
+        if (problem) return setError(problem)
+        await db.put('roomEvents', createEvent(room.id, draft))
+        return onDone()
+      }
+      const done = await edited.save(
+        { make: (typed, opened) => ({ record: updateEvent(opened, typed) }), check: (merged) => eventProblem(merged) },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -756,9 +773,16 @@ function EventForm({
       </p>
 
       {error && <p className="error">{error}</p>}
+      <EditedNote
+        result={edited.result}
+        names={EVENT_NAMES}
+        // Удалили и комнату — событие вернулось бы туда, где его никто не увидит.
+        onRevive={roomById(data.rooms, room.id) ? () => void submit(true) : undefined}
+        onClose={edited.close}
+      />
 
       <div className="form__actions">
-        <button type="button" className="btn" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
         <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
@@ -798,22 +822,46 @@ function field(value: number): string {
   return String(value).replace('.', ',')
 }
 
+/** Чем называть поля траты, когда их изменили и в другом окне. */
+const SPEND_NAMES: FieldNames<RoomSpend> = {
+  title: 'название',
+  date: 'дата',
+  payerId: 'кто заплатил',
+  amount: 'сумма',
+  split: 'доли',
+}
+
+/**
+ * Можно ли поменять плательщика. Трата чека с операцией: платил я, иначе
+ * операции бы не было (Р-71). Удалённая операция не в счёт — отвязывать
+ * её не нужно.
+ */
+async function newPayerProblem(spend: RoomSpend, people: readonly Person[]): Promise<string | null> {
+  const me = selfOf(people)
+  if (!me) return null
+  const fresh = await db.get('receipts', spend.id)
+  const entry = fresh?.entryId ? await db.get('entries', fresh.entryId) : undefined
+  const receipt = fresh && withoutGoneEntry(fresh, entry ? [entry] : [])
+  return payerProblem(receipt, spend.payerId, me.id)
+}
+
 function SpendForm({
   event,
-  people,
+  data,
   currency,
   record,
-  onSave,
-  onCancel,
+  hold,
+  onDone,
 }: {
   event: RoomEvent
-  people: readonly Person[]
+  data: DebtsData
   currency: Currency | null
   record: RoomSpend | null
-  /** Почему не записано — или null. */
-  onSave: (draft: SpendDraft) => Promise<string | null>
-  onCancel: () => void
+  hold: (() => () => void) | undefined
+  onDone: () => void
 }) {
+  const { people } = data
+  useHold(hold)
   const decimals = currency?.decimals ?? 0
   const [title, setTitle] = useState(record?.title ?? '')
   const [date, setDate] = useState(record?.date ?? event.date)
@@ -833,9 +881,9 @@ function SpendForm({
     }
     return out
   })
-  const now = { title, date, payerId, amount, mode, ids: [...chosen].sort(), typed }
-  const [opened] = useState(now)
-  useTyped(FORM.spend(event.id), differs(opened, now))
+  const [was] = useState(chosen)
+  const now = { title, date, payerId, amount, mode, ids: chosenInOrder(was, chosen), typed }
+  const edited = useEdited(FORM.spend(event.id), 'roomSpends', record, now, onDone)
   const [error, setError] = useState('')
   const { busy, once } = useOnce()
 
@@ -853,43 +901,64 @@ function SpendForm({
     setError('')
   }
 
-  async function submit() {
-    if (!currency) return setError('у комнаты валюта, которой нет в справочнике')
-    if (title.trim() === '') return setError('не сказано, за что платили')
-    const parsed = parseAmount(amount, currency.decimals)
-    if (!parsed || parsed.amount === 0) return setError('сумма — положительное число')
-    if (chosen.length === 0) return setError('не выбрано, на кого делится')
+  /** Набранное — в трату; `opened` — null у новой. */
+  function make(form: typeof now, opened: RoomSpend | null): Made<RoomSpend> {
+    if (!currency) return { problem: 'у комнаты валюта, которой нет в справочнике' }
+    if (form.title.trim() === '') return { problem: 'не сказано, за что платили' }
+    const parsed = parseAmount(form.amount, currency.decimals)
+    if (!parsed || parsed.amount === 0) return { problem: 'сумма — положительное число' }
+    if (form.ids.length === 0) return { problem: 'не выбрано, на кого делится' }
 
     const split: SpendDraft['split'] = []
-    for (const personId of chosen) {
-      const text = (typed[personId] ?? '').trim()
-      if (mode === 'equal' || text === '') {
+    for (const personId of form.ids) {
+      const text = (form.typed[personId] ?? '').trim()
+      if (form.mode === 'equal' || text === '') {
         split.push({ personId })
         continue
       }
-      if (mode === 'amounts') {
+      if (form.mode === 'amounts') {
         const share = parseAmount(text, currency.decimals)
-        if (!share) return setError(`сумма у «${nameOf(people, personId)}» — число в ${currency.code} или пусто`)
+        if (!share) return { problem: `сумма у «${nameOf(people, personId)}» — число в ${currency.code} или пусто` }
         split.push({ personId, share: share.amount })
         continue
       }
       const weight = parseWeight(text)
-      if (weight === null) return setError(`вес у «${nameOf(people, personId)}» — число порций или пусто`)
+      if (weight === null) return { problem: `вес у «${nameOf(people, personId)}» — число порций или пусто` }
       split.push(weight === 1 ? { personId } : { personId, weight })
     }
 
-    const draft: SpendDraft = { title, date, payerId, amount: parsed.amount, split }
-    const problem = spendProblem({
-      id: record?.id ?? 'draft',
-      updatedAt: '',
-      eventId: event.id,
-      ...draft,
-    })
-    if (problem) return setError(problem)
-
-    setError('')
-    await once(async () => setError((await onSave(draft)) ?? '')).catch((failure: unknown) => setError(notSaved(failure)))
+    const draft: SpendDraft = { title: form.title, date: form.date, payerId: form.payerId, amount: parsed.amount, split }
+    return { record: opened ? updateSpend(opened, draft) : createSpend(event.id, draft) }
   }
+
+  async function submit(revive = false) {
+    setError('')
+    await once(async () => {
+      if (!edited.opened) {
+        const made = make(now, null)
+        if ('problem' in made) return setError(made.problem)
+        const problem = spendProblem(made.record)
+        if (problem) return setError(problem)
+        await db.put('roomSpends', made.record)
+        return onDone()
+      }
+      const done = await edited.save(
+        {
+          make,
+          together: [['amount', 'payerId', 'split']],
+          async check(merged, _spends, lying) {
+            const owner = await db.get('roomEvents', merged.eventId)
+            if (!owner || owner.deleted) return 'событие этой траты удалили в другом окне или на другом устройстве'
+            const problem = spendProblem(merged)
+            return problem ?? (merged.payerId === lying?.payerId ? null : newPayerProblem(merged, people))
+          },
+        },
+        revive,
+      )
+      if ('problem' in done) setError(done.problem)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
+  }
+  const ownerAlive = data.roomEvents.some((each) => each.id === event.id && !each.deleted)
 
   return (
     <div className="form">
@@ -951,9 +1020,16 @@ function SpendForm({
       <p className="muted">{MODE_HINT[mode]}</p>
 
       {error && <p className="error">{error}</p>}
+      <EditedNote
+        result={edited.result}
+        names={SPEND_NAMES}
+        // Удалили и событие — трата вернулась бы туда, где её никто не увидит.
+        onRevive={ownerAlive ? () => void submit(true) : undefined}
+        onClose={edited.close}
+      />
 
       <div className="form__actions">
-        <button type="button" className="btn" onClick={onCancel}>
+        <button type="button" className="btn" onClick={onDone}>
           Отмена
         </button>
         <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void submit()}>
