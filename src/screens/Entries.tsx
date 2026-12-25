@@ -42,10 +42,12 @@ import { feedDateText, feedHeading, filterFeed, groupFeed, recordsText } from '.
 import { feedItems } from '../registry.ts'
 import { useFeed } from '../shared/screens/useFeed.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { Found } from './Found.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
 import { SortOut } from './SortOut.tsx'
+import { closing, FORM, useTyped } from './typed.ts'
 
 /**
  * «Операции» — то, что внесено руками, и итоги периодов (Р-02).
@@ -92,6 +94,17 @@ export function Entries() {
   // По всем операциям, а не по месяцу: доля траты делится между всеми, кто её оплатил (Р-72).
   const { amounts } = ownShares(entries.all, debts.data, receipts.all)
 
+  // Что закроет каждая кнопка (Р-97): форма операции живёт выше месяца и поиска,
+  // а деление чека стоит в строке — месяц и поиск убирают его с экрана.
+  const splits = receipts.all.map((each) => FORM.split(each.id))
+  const toMonth = (next: string) => closing(splits, () => setMonth(next))
+  const edit = (entry: Entry) =>
+    entry.id === editing?.id ? setEditing(entry) : closing([FORM.entry], () => setEditing(entry))
+  const search = (text: string) =>
+    !searching && text.trim().length > 0
+      ? closing([...splits, FORM.subscription], () => setQuery(text))
+      : setQuery(text)
+
   return (
     <>
       <header className="screen-head">
@@ -113,11 +126,11 @@ export function Entries() {
 
       {!searching && (
         <div className="row month-row">
-          <button type="button" className="btn" onClick={() => setMonth(addMonths(month, -1))} aria-label="Прошлый месяц">
+          <button type="button" className="btn" onClick={() => toMonth(addMonths(month, -1))} aria-label="Прошлый месяц">
             ←
           </button>
           <b>{formatMonth(month)}</b>
-          <button type="button" className="btn" onClick={() => setMonth(addMonths(month, 1))} aria-label="Следующий месяц">
+          <button type="button" className="btn" onClick={() => toMonth(addMonths(month, 1))} aria-label="Следующий месяц">
             →
           </button>
         </div>
@@ -160,7 +173,7 @@ export function Entries() {
           <div className="row">
             <input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => search(event.target.value)}
               placeholder="Найти по всей истории"
               aria-label="Найти по всей истории"
             />
@@ -175,7 +188,7 @@ export function Entries() {
           <SortOut ledger={ledger.data} entries={entries.all} receipts={receipts.all} hidden={searching} />
 
           {searching ? (
-            <Search query={query} entries={entries.all} onEdit={setEditing} editing={editing} />
+            <Search query={query} entries={entries.all} onEdit={edit} editing={editing} />
           ) : (
             <>
               <RecurringBlock ledger={ledger.data} entries={entries.all} month={month} />
@@ -185,7 +198,7 @@ export function Entries() {
                 <Found ledger={ledger.data} entries={entries.all} specials={specials.all} receipts={receipts.all} />
               )}
 
-              <Periods list={shown.periods} ledger={ledger.data} onEdit={setEditing} />
+              <Periods list={shown.periods} ledger={ledger.data} onEdit={edit} />
 
               <h2>Операции месяца</h2>
               {shown.operations.length === 0 ? (
@@ -207,7 +220,7 @@ export function Entries() {
                       receipts={receipts.all}
                       entries={entries.all}
                       goods={receipts.goods}
-                      onEdit={setEditing}
+                      onEdit={edit}
                     />
                   ))}
                 </ul>
@@ -769,7 +782,12 @@ function EntryLine({
             Изменить
           </button>
           {receipt && (
-            <button type="button" className="btn" aria-expanded={lines} onClick={() => setLines((was) => !was)}>
+            <button
+              type="button"
+              className="btn"
+              aria-expanded={lines}
+              onClick={() => closing([FORM.split(receipt.id)], () => setLines((was) => !was))}
+            >
               Чек
             </button>
           )}
@@ -890,12 +908,15 @@ function EntryForm({
   // нельзя, внесённое руками ключа импорта не имеет, и следующая выписка
   // принесёт дубль (Р-12, «Цена», п. 2).
   const decimalsOf = (code: string | undefined) => (code ? findCurrency(ledger.currencies, code)?.decimals : undefined) ?? 2
-  const was = record ? draftOf(record, decimalsOf(record.money.currency), decimalsOf(record.toMoney?.currency)) : null
-  const start = fieldsOf(was, {
-    accountId: offeredAccountId(offered, entries, madeByReceipt),
-    date: monthOf(today()) === month ? today() : `${month}-01`,
-    ...monthPeriod(month),
-  })
+  // Один раз, при открытии: предложенное зависит от месяца на экране и последней
+  // операции, а набранное сравнивается с тем, с чем форма открылась (Р-97).
+  const [start] = useState(() =>
+    fieldsOf(record ? draftOf(record, decimalsOf(record.money.currency), decimalsOf(record.toMoney?.currency)) : null, {
+      accountId: offeredAccountId(offered, entries, madeByReceipt),
+      date: monthOf(today()) === month ? today() : `${month}-01`,
+      ...monthPeriod(month),
+    }),
+  )
 
   const [kind, setKind] = useState(start.kind)
   // Итог — не вид, а «период вместо даты»: расход он или доход, говорит `kind`.
@@ -946,25 +967,26 @@ function EntryForm({
     entries,
   }
 
-  async function save() {
-    const draft = draftOfFields({
-      kind,
-      total,
-      accountId,
-      toAccountId,
-      amount,
-      toAmount,
-      date,
-      // Операция стала итогом — время операции итогу не принадлежит.
-      time: total === start.total ? start.time : '',
-      from,
-      to,
-      categoryId,
-      special,
-      forMonth,
-      note,
-    })
+  const draft = draftOfFields({
+    kind,
+    total,
+    accountId,
+    toAccountId,
+    amount,
+    toAmount,
+    date,
+    // Операция стала итогом — время операции итогу не принадлежит.
+    time: total === start.total ? start.time : '',
+    from,
+    to,
+    categoryId,
+    special,
+    forMonth,
+    note,
+  })
+  useTyped(FORM.entry, differs(draftOfFields(start), draft))
 
+  async function save() {
     const result = record ? editEntry(record, draft, data) : makeEntry(draft, data)
     if ('problem' in result) return setError(result.problem)
 
