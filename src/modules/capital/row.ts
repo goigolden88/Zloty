@@ -6,7 +6,8 @@
  * пишется ничего. Пустое поле, где суммы и не было, — снимка нет. У счёта
  * с частями — поле на каждую часть; отложенный платёж вписывается суммой
  * к возврату, а хранится со знаком минус (Р-35). Погашенный — ноль — им
- * и остаётся: признак берётся из прошлых снимков (Р-83).
+ * и остаётся: признак берётся из прошлых снимков (Р-83). Часть с нулём
+ * можно убрать: снимок запишется без неё (Р-94).
  *
  * Сохранить строку на дату, где у счёта уже есть снимок, — значит поправить
  * его: прежние записи этой даты уходят в надгробия, иначе две записи одной
@@ -34,7 +35,12 @@ export type PartDraft = {
   deferred: boolean
 }
 
-export type RowDraft = { accountId: string; parts: PartDraft[] }
+export type RowDraft = {
+  accountId: string
+  parts: PartDraft[]
+  /** Прошлые суммы убранных частей (Р-94), как в `was`; частей без прошлой суммы здесь нет. */
+  dropped?: string[]
+}
 
 /**
  * Черновик строки на дату: каждый живой счёт капитала, кроме архивных,
@@ -89,8 +95,32 @@ export function withDeferred(row: RowDraft): RowDraft {
   return { ...row, parts: [...parts, { part: DEFERRED_PART, value: '', was: '', deferred: true }] }
 }
 
-/** Все поля строки остались как были. Пустая строка прежней не считается — её просто нет. */
+/**
+ * Можно ли убрать часть из нового снимка (Р-94): в её поле ноль, а у другой
+ * части счёта сумма вписана. Без неё счёт в снимок не попал бы вовсе,
+ * и в капитале осталась бы прежняя сумма. Округлённое до нуля — не ноль.
+ */
+export function removable(row: RowDraft, index: number, currency: Currency): boolean {
+  const part = row.parts[index]
+  const zero = part ? parseShown(part.value, currency) : null
+  if (!zero || zero.amount !== 0 || zero.rounded) return false
+  return row.parts.some((each, at) => at !== index && parseShown(each.value, currency) !== null)
+}
+
+/** Строка без части (Р-94). Убрать нельзя — строка прежняя. */
+export function withoutPart(row: RowDraft, index: number, currency: Currency): RowDraft {
+  if (!removable(row, index, currency)) return row
+  const was = row.parts[index]?.was.trim() ?? ''
+  const parts = row.parts.filter((_, at) => at !== index)
+  return was === '' ? { ...row, parts } : { ...row, parts, dropped: [...(row.dropped ?? []), was] }
+}
+
+/**
+ * Все поля строки остались как были. Пустая строка прежней не считается —
+ * её просто нет; убрана часть, где в прошлый раз лежали деньги, — строка изменена.
+ */
 export function unchanged(row: RowDraft): boolean {
+  if (row.dropped?.some((was) => /[1-9]/.test(was))) return false
   return row.parts.some((each) => each.value.trim() !== '') && row.parts.every((each) => each.value.trim() === each.was.trim())
 }
 
@@ -176,9 +206,13 @@ export function rowWrites(
     }
 
     const filled = row.parts.filter((each) => each.value.trim() !== '')
-    if (filled.length === 0) continue
-
     const problem = (reason: string) => problems.push({ accountId: account.id, reason })
+    if (filled.length === 0) {
+      // Часть убрана, а сумму рядом потом стёрли: пропустить счёт — оставить в капитале прежнюю.
+      if (row.dropped) problem('часть убрана, а другой суммы нет — впишите сумму или ноль')
+      continue
+    }
+
     const currency = findCurrency(data.currencies, account.currency)
     if (!currency) {
       problem(`валюты ${account.currency} нет в справочнике`)

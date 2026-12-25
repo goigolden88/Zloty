@@ -96,6 +96,8 @@ const SCREENS = [
   { name: 'snapshot', path: '/capital', title: 'Капитал', prepare: openSnapshot, crop: `document.querySelector('.form')`, widths: [320, 390] },
   // Стёртые суммы (Р-78): «Как было» и «Ноль» под каждым полем и отказ со счетами. Не записывается.
   { name: 'snapshoterased', path: '/capital', title: 'Капитал', prepare: openErased, crop: `document.querySelector('.form')`, widths: [320, 390] },
+  // Часть с нулём (Р-94): «Убрать часть» под её полем. Не записывается.
+  { name: 'droppart', path: '/capital', title: 'Капитал', prepare: openDropPart, crop: `document.querySelector('.snapshot-row')`, widths: [320, 390] },
   // «Сверка с записями» (Р-79): у наличных разница и «Записать расходом», банк сходится, у брокерского записей нет.
   { name: 'checks', path: '/capital', title: 'Капитал', prepare: () => openFold('Сверка с записями'), crop: foldOf('Сверка с записями'), widths: [320, 390] },
   // Перевод между валютами: «Сколько пришло» (Р-79). Не записывается.
@@ -494,6 +496,21 @@ async function openErased() {
   await settle()
   await pressText('Записать снимок')
   await waitFor(`[...document.querySelectorAll('.form .error')].some((el) => el.textContent.includes('как было или ноль?'))`, 'отказ')
+}
+
+/** «Новый снимок», где у первого счёта вторая часть с нулём: кнопка «Убрать часть». */
+async function openDropPart() {
+  await openSnapshot()
+  await pressText('+ отложенный платёж (кредитка)')
+  await run(`(() => {
+    const field = [...document.querySelector('.snapshot-row').querySelectorAll('input[inputmode="decimal"]')].at(-1);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '0');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await waitFor(
+    `[...document.querySelectorAll('.snapshot-row button')].some((el) => el.textContent.trim() === 'Убрать часть' && el.getBoundingClientRect().height >= 44)`,
+    '«Убрать часть» не ниже 44 px',
+  )
 }
 
 /**

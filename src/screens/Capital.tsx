@@ -7,11 +7,13 @@ import { createNote, noteProblem, notesOn, updateNote } from '../modules/capital
 import {
   draftRow,
   erased,
+  removable,
   rowTotal,
   rowWrites,
   unchanged,
   wasShown,
   withDeferred,
+  withoutPart,
   type PartDraft,
   type RowDraft,
   type RowProblem,
@@ -1059,6 +1061,13 @@ function SnapshotForm({
                     </button>
                     <button type="button" className="btn" onClick={() => changePart(row, index, { value: '0' })}>
                       Ноль
+                    </button>
+                  </div>
+                )}
+                {currency && removable(row, index, currency) && (
+                  <div className="row row--wrap">
+                    <button type="button" className="btn" onClick={() => change(withoutPart(row, index, currency))}>
+                      Убрать часть
                     </button>
                   </div>
                 )}

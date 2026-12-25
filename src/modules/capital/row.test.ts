@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Balance, Currency } from '../../app/model.ts'
-import { latestOf } from './capital.ts'
+import { capitalOn, latestOf } from './capital.ts'
 import {
   DEFERRED_PART,
   draftRow,
   erased,
   MAIN_PART,
+  removable,
   rowTotal,
   rowWrites,
   unchanged,
   wasShown,
   withDeferred,
+  withoutPart,
   type RowDraft,
 } from './row.ts'
 
@@ -305,6 +307,98 @@ describe('стёртая сумма — вопрос: как было или н�
     expect(shown('150')).toBe('150')
     expect(shown('0,00012345')).toBe('0,00012345')
     expect(shown('12000', true)).toBe('12 000 к возврату')
+  })
+})
+
+describe('часть с нулём можно убрать (Р-94)', () => {
+  const day = '2026-09-23'
+  const RUB = currencies[0]!
+  const part = (name: string, value: string, was = value, deferred = false) => ({ part: name, value, was, deferred })
+  const bank = (...parts: RowDraft['parts']): RowDraft => ({ accountId: 'bank', parts })
+  const written = (from: RowDraft, list = balances) => rowWrites([from], { ...data, balances: list }, day, ctx)
+  const two = bank(part('карта', '100'), part('копилка', '0'))
+
+  it('ноль из двух частей — в записи одна, имя её прежнее; и в следующем снимке одна', () => {
+    const result = written(withoutPart(two, 1, RUB))
+    expect(result.problems).toEqual([])
+    expect(result.put.map((each) => [each.part, each.amount])).toEqual([['карта', 10000]])
+    const next = row('bank', draftRow(accounts, [...balances, ...result.put], currencies, '2026-10-23'))
+    expect(next.parts).toEqual([part('карта', '100')])
+  })
+
+  it('не ноль, пусто, не сумма и округлённое до нуля — убрать нельзя', () => {
+    for (const value of ['5', '', '  ', 'сто', '-0', '0,001']) {
+      const other = bank(part('карта', '100'), part('копилка', value, '0'))
+      expect(removable(other, 1, RUB), value).toBe(false)
+      expect(withoutPart(other, 1, RUB)).toBe(other)
+    }
+    for (const value of ['0', '0,00', ' 0 ']) {
+      expect(removable(bank(part('карта', '100'), part('копилка', value, '5')), 1, RUB), value).toBe(true)
+    }
+  })
+
+  it('последняя часть и часть, рядом с которой сумм нет, остаются; ноль рядом — тоже сумма', () => {
+    expect(removable(bank(part('карта', '0')), 0, RUB)).toBe(false)
+    for (const value of ['', 'сто']) {
+      expect(removable(bank(part('карта', '0'), part('кредитка', value, '', true)), 0, RUB)).toBe(false)
+    }
+    const zeros = bank(part('карта', '0'), part('копилка', '0'))
+    const left = withoutPart(zeros, 0, RUB)
+    expect(left.parts).toEqual([part('копилка', '0')])
+    expect(removable(left, 0, RUB)).toBe(false)
+  })
+
+  it('убрали, а потом стёрли сумму рядом — отказ: иначе в капитале осталась бы прежняя', () => {
+    const left = withoutPart(bank(part('карта', '0', '500'), part('кредитка', '300', '', true)), 0, RUB)
+    const emptied = { ...left, parts: left.parts.map((each) => ({ ...each, value: '' })) }
+    expect(written(emptied)).toEqual({
+      put: [],
+      removed: [],
+      problems: [{ accountId: 'bank', reason: 'часть убрана, а другой суммы нет — впишите сумму или ноль' }],
+    })
+  })
+
+  it('строка изменена, если у убранной была сумма; прежний ноль и только что добавленное — нет', () => {
+    expect(unchanged(withoutPart(bank(part('карта', '100'), part('копилка', '0', '500')), 1, RUB))).toBe(false)
+    expect(unchanged(withoutPart(two, 1, RUB))).toBe(true)
+    expect(unchanged(withoutPart(bank(part('карта', '100'), part('кредитка', '0', '', true)), 1, RUB))).toBe(true)
+  })
+
+  it('погашенную кредитку убрали и завели снова — долг вычитается, имён-двойников нет', () => {
+    const paid = [...balances, balance('bank', '2026-09-01', 1000000, 'на счёте'), balance('bank', '2026-09-01', 0, 'кредитка')]
+    const owe = (from: RowDraft) => {
+      const added = withDeferred(from)
+      return { ...added, parts: added.parts.map((each) => (each.deferred ? { ...each, value: '2500' } : each)) }
+    }
+    const gone = withoutPart(row('bank', draftRow(accounts, paid, currencies, day)), 1, RUB)
+    // В той же форме и в следующем снимке.
+    const later = row('bank', draftRow(accounts, [...paid, ...written(gone, paid).put], currencies, day))
+    for (const from of [gone, later]) {
+      const result = written(owe(from), paid)
+      expect(result.problems).toEqual([])
+      expect(result.put.map((each) => [each.part, each.amount])).toEqual([['на счёте', 1000000], ['кредитка', -250000]])
+    }
+  })
+
+  it('капитал — тот же, что с нулевой частью', () => {
+    const base = { accounts: accounts.filter((each) => each.id === 'bank'), currencies, rates: [], base: 'RUB' }
+    const total = (from: RowDraft) => {
+      const { holdings, ...rest } = capitalOn({ ...base, balances: [...balances, ...written(from).put] }, day)
+      return { ...rest, held: holdings.map((each) => [each.held, each.deferred]) }
+    }
+    const zeroed = bank(part('на счёте', '10000'), part('кредитка', '0', '3000', true))
+    expect(total(withoutPart(zeroed, 1, RUB))).toEqual(total(zeroed))
+    expect(rowTotal(withoutPart(zeroed, 1, RUB), RUB)).toBe(rowTotal(zeroed, RUB))
+  })
+
+  it('снимок на дату, где он уже есть: прежняя часть уходит вместе с заменённым', () => {
+    const today = [...balances, balance('bank', day, 1000000, 'на счёте'), balance('bank', day, 0, 'кредитка')]
+    const result = written(withoutPart(row('bank', draftRow(accounts, today, currencies, day)), 1, RUB), today)
+    expect(result.put.map((each) => each.part)).toEqual(['на счёте'])
+    expect(result.removed.map((each) => [each.date, each.part, each.deleted])).toEqual([
+      [day, 'на счёте', true],
+      [day, 'кредитка', true],
+    ])
   })
 })
 

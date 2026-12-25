@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Balance, Currency, Entry } from '../app/model.ts'
-import { draftRow, rowTotal, unchanged } from '../modules/capital/row.ts'
+import { draftRow, rowTotal, unchanged, withoutPart } from '../modules/capital/row.ts'
 import { formatMoney } from '../modules/money/money.ts'
 import {
   answerText,
@@ -268,6 +268,19 @@ describe('строка в «Новом снимке»: прежняя сумма
     const parts = [balance(CASH.id, WAS, 700, { part: 'кошелёк' }), balance(CASH.id, WAS, 300, { part: 'копилка' })]
     expect(line(spent, parts)).toBe(should)
     expect(line(spent, parts, ['50'])).toBe(`${should} · разница ${money(1000)}: прошло мимо записей`)
+  })
+
+  it('часть обнулили и убрали — счёт пересчитан, разница названа, как и с нулём (Р-94)', () => {
+    const parts = [balance(CASH.id, WAS, 500, { part: 'кошелёк' }), balance(CASH.id, WAS, 500, { part: 'копилка' })]
+    const drafted = draftRow([CASH], parts, currencies, NOW)[0]
+    if (!drafted) throw new Error('нет строки')
+    const zeroed = { ...drafted, parts: drafted.parts.map((each, at) => (at === 1 ? { ...each, value: '0' } : each)) }
+    const texts = [zeroed, withoutPart(zeroed, 1, ILS)].map((row) => {
+      const made = checkAccount({ accounts, entries: [entry(400, '2026-12-12')], balances: parts }, CASH, NOW, rowTotal(row, ILS))
+      return made && formText(made, money, unchanged(row))
+    })
+    expect(texts[1]).toBe(`по записям должно быть ${money(60000)} · разница ${money(10000)}: прошло мимо записей`)
+    expect(texts[1]).toBe(texts[0])
   })
 
   it('отложенный платёж без изменений — тоже ещё не вписано', () => {
