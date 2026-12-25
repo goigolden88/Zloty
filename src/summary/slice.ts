@@ -3,22 +3,24 @@
  *
  * Форма — ядра (`shared/core/summary.ts`), состав — здесь. Отдаётся только
  * ступень 1 Я-13: внесён ли месяц, по какое число доведены выписки, сколько
- * регулярных ждёт, когда был снимок капитала. Ни сумм, ни долей, ни названий:
- * ступени 2 и 3 не просит ни один потребитель, имена людей не идут никогда
- * (Р-01), названия шаблонов и счетов — тоже (Я-14).
+ * регулярных ждёт, когда был снимок капитала. Ни сумм, ни долей: ступени 2 и 3
+ * не просит ни один потребитель. Имена людей не идут никогда (Р-01), названия
+ * счетов и категорий — тоже (Я-14). Название шаблона идёт в одно место — в планы
+ * вперёд, `ahead` (Р-96; `ahead.ts`); в показателях и «требует внимания» его нет.
  *
  * Считается только из синхронизируемых записей и дня расчёта: два устройства
  * с одинаковыми данными в один день обязаны дать одинаковый срез (Я-16).
  *
- * Ключи постоянные и не собираются из названий или `id` справочников:
- * по ним метаприложение ставит строки рядом (02 ядра, «Устойчивость ключей»).
+ * Ключи показателей и «требует внимания» постоянные и не собираются из названий
+ * или `id` справочников: по ним метаприложение ставит строки рядом (02 ядра,
+ * «Устойчивость ключей»). У редкой регулярной в `ahead` ключ — от её `id`.
  */
 
 import { formatDate, formatMonth, lastDayOf, monthOf, plural } from '../shared/core/dates.ts'
 import type { DateStr } from '../shared/core/dates.ts'
 import { summaryPeriods, UNKNOWN } from '../shared/core/summary.ts'
 import type { Attention, Metric, PeriodSummary, SummaryBody, SummaryPeriod, Unknown } from '../shared/core/summary.ts'
-import type { Account, Balance, Category, Entry, Recurring } from '../app/model.ts'
+import type { Account, Balance, Category, Entry, Person, Recurring } from '../app/model.ts'
 import { recordedThrough } from '../modules/ledger/entries.ts'
 import { dueThisMonth, waitingIn } from '../modules/ledger/recurring.ts'
 import {
@@ -28,6 +30,7 @@ import {
   REMIND_FROM_DAY,
   waitingRecurring,
 } from '../modules/ledger/remind.ts'
+import { recurringAhead } from './ahead.ts'
 
 /** Что срезу нужно из данных. Остальные хранилища он не читает. */
 export type SliceData = {
@@ -36,6 +39,8 @@ export type SliceData = {
   readonly recurring: readonly Recurring[]
   readonly entries: readonly Entry[]
   readonly balances: readonly Balance[]
+  /** Только чтобы имя из «Долгов» не ушло названием регулярной (Р-96). */
+  readonly people: readonly Person[]
 }
 
 /** Постоянные ключи среза (Р-50). Меняются только правкой состава договора. */
@@ -214,7 +219,7 @@ function attention(data: SliceData, day: DateStr): Attention[] {
   return items
 }
 
-/** Срез на день расчёта: четыре отрезка ядра и «требует внимания». */
+/** Срез на день расчёта: четыре отрезка ядра, «требует внимания» и планы вперёд. */
 export function summary(data: SliceData, day: DateStr): SummaryBody {
   const recorded = recordedThrough(data.accounts)?.day ?? null
   return {
@@ -225,5 +230,6 @@ export function summary(data: SliceData, day: DateStr): SummaryBody {
         : monthSummary(data, period, day, recorded),
     ),
     attention: attention(data, day),
+    ahead: recurringAhead(data, day),
   }
 }
