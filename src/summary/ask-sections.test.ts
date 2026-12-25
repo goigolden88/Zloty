@@ -109,6 +109,50 @@ describe('«Динамика по месяцам»', () => {
     expect(line).toContain('| не посчитано |')
   })
 
+  it('записан итогом, а платил друг — доля в примечании, а не вместо расхода (Р-90)', () => {
+    const base = { updatedAt: AT }
+    const people: Person[] = [
+      { ...base, id: 'me', name: 'Я', self: true },
+      { ...base, id: 'friend', name: 'Боря' },
+    ]
+    const personIds = ['me', 'friend']
+    const total = entry('expense', 45000, '', { date: undefined, period: { from: '2026-11-01', to: '2026-11-30' } })
+    const november = (...own: Entry[]) =>
+      lineOf(
+        text({
+          entries: [total, ...own],
+          people,
+          rooms: [{ ...base, id: 'room', name: 'Ужины', currency: 'RUB', personIds }],
+          roomEvents: [{ ...base, id: 'event', roomId: 'room', name: 'Ужин', date: '2026-11-12', personIds }],
+          roomSpends: [
+            {
+              ...base,
+              id: 'dinner',
+              eventId: 'event',
+              date: '2026-11-12',
+              title: 'Ужин',
+              payerId: 'friend',
+              amount: 200000,
+              split: personIds.map((personId) => ({ personId })),
+            },
+          ],
+        }),
+        '| ноябрь 2026',
+      )
+    const line = november()
+    expect(line).toContain('| записан итогом за период | записан итогом за период | не посчитано |')
+    expect(line).toContain('ваша доля в 1 трате, за которую платил другой, — 1 000,00 ₽, она в «Долгах»')
+    expect(line).not.toContain('расход — по')
+
+    const own = november(entry('expense', 500, '2026-11-06'))
+    expect(own).toContain('| 1 500,00 ₽ | 0,00 ₽ | не посчитано |')
+    expect(own).toContain('расход — по 1 операции и 1 трате, за которую платил другой')
+
+    const abroad = november(dollars('expense', 5, '2026-11-06'))
+    expect(abroad).toContain('| 1 000,00 ₽ | 0,00 ₽ | не посчитано |')
+    expect(abroad).toContain('не вошло без курса: USD — 1')
+  })
+
   it('месяцы без записей пропущены, показаны последние — не больше предела', () => {
     const months = Array.from({ length: DYNAMICS_MONTHS + 4 }, (_, back) => addMonths('2026-12', -back)).filter(
       (each) => each !== '2026-08',

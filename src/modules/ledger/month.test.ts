@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Account, Currency, Entry, Rate } from '../../app/model.ts'
 import {
   againstUsual,
+  barTitle,
   basisWords,
   DAYS_IN_MONTH,
   deltaWords,
@@ -13,6 +14,7 @@ import {
   monthReport,
   monthShare,
   observations,
+  onlyShareNote,
   overUsual,
   OVER_USUAL_MIN,
   perMonth,
@@ -21,6 +23,7 @@ import {
   ratesToAsk,
   savingsRate,
   SAVINGS_TIMES_LIMIT,
+  sharesApart,
   spanBasis,
   spanWords,
   toDate,
@@ -330,6 +333,68 @@ describe('доли в тратах, за которые платил друго�
     expect(basisWords({ ...sum, entries: 0, friends: { amount: 1, count: 1 } })).toBe('1 трате, за которую платил другой')
     expect(isEmptySum({ ...sum, entries: 0 })).toBe(true)
     expect(isEmptySum({ ...sum, entries: 0, friends: { amount: 1, count: 1 } })).toBe(false)
+  })
+})
+
+describe('доля в чужой трате — не весь расход месяца (Р-90)', () => {
+  const show = (amount: number) => `${amount / 100} ₽`
+  const total = entry({ kind: 'expense', amount: 4500000, period: { from: '2026-06-01', to: '2026-06-30' } })
+  const dinner: FriendShare = {
+    id: 'dinner',
+    kind: 'expense',
+    paidByOther: true,
+    date: '2026-06-12',
+    money: { amount: 100000, currency: 'RUB' },
+  }
+  const june = (own: Entry[], friendShares: FriendShare[] = [dinner]): MonthData => ({ ...data(own), friendShares })
+  const food = entry({ kind: 'expense', amount: 300000, date: '2026-06-10' })
+  const abroad = { ...entry({ kind: 'expense', amount: 0, date: '2026-06-11' }), money: { amount: 5000, currency: 'USD' } }
+  const LABEL = 'июнь 2026: 1000 ₽ — только ваша доля в тратах, за которые платил другой; своих операций нет'
+
+  it('итог за период и одна доля — «записан периодом», доля отдельно', () => {
+    const report = monthReport(june([total]), '2026-06')
+    expect(report.byPeriod).toBe(true)
+    expect(sharesApart(report.expense, show)).toBe('ваша доля в 1 трате, за которую платил другой, — 1000 ₽, она в «Долгах»')
+    const two = monthReport(june([total], [dinner, { ...dinner, id: 'taxi' }]), '2026-06')
+    expect(sharesApart(two.expense, show)).toBe('ваша доля в 2 тратах, за которые платил другой, — 2000 ₽, она в «Долгах»')
+  })
+
+  it('долей нет — тоже «записан периодом», и говорить о них нечего', () => {
+    const report = monthReport(june([total], []), '2026-06')
+    expect(report.byPeriod).toBe(true)
+    expect(sharesApart(report.expense, show)).toBeNull()
+  })
+
+  it('своя операция есть, хоть и без курса, — расход показан суммой', () => {
+    for (const own of [food, abroad]) {
+      const report = monthReport(june([total, own]), '2026-06')
+      expect(report.savedProblem).toBe('covered')
+      expect(report.byPeriod).toBe(false)
+      expect(monthlyExpenses(june([total, own]), '2026-06', 1)[0]?.onlyShare).toBeUndefined()
+    }
+  })
+
+  it('месяц итогом не записан — доля остаётся расходом', () => {
+    const report = monthReport(june([]), '2026-06')
+    expect(report.byPeriod).toBe(false)
+    expect(report.expense.amount).toBe(100000)
+  })
+
+  it('столбик той же высоты подписан: месяц итогом, до учёта, из одних возвратов', () => {
+    const back = entry({ kind: 'expense', amount: 500000, date: '2026-06-20' })
+    const returned: MonthData = { ...june([back]), shares: new Map([[back.id, { amount: 0, currency: 'RUB' }]]) }
+    for (const shown of [june([total]), june([]), returned]) {
+      const bars = monthlyExpenses(shown, '2026-07', 2)
+      expect(bars.map((each) => each.amount)).toEqual([100000, 0])
+      expect(bars.map((each) => barTitle(each, show))).toEqual([LABEL, 'июль 2026: записей нет'])
+      expect(onlyShareNote(bars)).toBe(LABEL.replace(': 1000 ₽', ''))
+    }
+  })
+
+  it('своя операция есть — подпись и график прежние', () => {
+    const bars = monthlyExpenses(june([total, food]), '2026-06', 1)
+    expect(bars.map((each) => barTitle(each, show))).toEqual(['июнь 2026: 4000 ₽'])
+    expect(onlyShareNote(bars)).toBeNull()
   })
 })
 
