@@ -24,7 +24,16 @@
  *   в основании отдельно от операций.
  */
 
-import { daysBetween, formatDate, formatMonth, lastDayOf, monthOf, periodDays, plural } from '../../shared/core/dates.ts'
+import {
+  addMonths,
+  daysBetween,
+  formatDate,
+  formatMonth,
+  lastDayOf,
+  monthOf,
+  periodDays,
+  plural,
+} from '../../shared/core/dates.ts'
 import type { Account, Currency, Entry, Money, Rate, SpecialPeriod } from '../../app/model.ts'
 import { convert } from '../money/rates.ts'
 import type { Recorded } from './entries.ts'
@@ -32,6 +41,13 @@ import { isSpecial, liveSpecials, specialPeriodOf } from './specials.ts'
 
 /** Сколько прошлых месяцев берёт «обычный месяц». Число видно в основании и в справке. */
 export const USUAL_MONTHS = 6
+
+/**
+ * Сколько месяцев итог прежней таблицы остаётся наблюдением (Р-92). Кончился
+ * раньше первого дня месяца, что был столько месяцев назад, — не идёт: обычный
+ * месяц — о нынешних тратах, а не о ценах двухлетней давности.
+ */
+export const TOTALS_MONTHS = 12
 
 /**
  * Средняя длина месяца в днях: 365,25 / 12. Ею промежутки приводятся
@@ -699,8 +715,20 @@ export type Usual = {
   missing: Missing[]
 }
 
+/** Итоги прежней таблицы, не ставшие наблюдениями по давности (Р-92). */
+export type Dropped = {
+  /** Сколько: итоги с одними датами — один, как и у наблюдений. */
+  count: number
+  /** Последний день самого позднего из них. Нет ни одного — null. */
+  last: string | null
+}
+
 /**
  * Наблюдения за `count` месяцев до `month` — не включая его самого.
+ *
+ * Итог прежней таблицы — наблюдение, только если кончился в последние
+ * `TOTALS_MONTHS` месяцев до `month` (Р-92); начаться он мог и раньше — берётся
+ * целиком. Срок один на обычный месяц и на рост и от `count` не зависит.
  *
  * Месяц без единой записи наблюдением не становится: он означает «я тогда
  * не вносил», а не «я тогда не тратил», и в среднем занизил бы обычный месяц.
@@ -714,7 +742,7 @@ export function observations(
   data: MonthData,
   month: string,
   options: { count?: number; without?: ReadonlySet<string>; running?: Running | null } = {},
-): { list: Observation[]; missing: Missing[]; excluded: number; periodsUncleaned: number } {
+): { list: Observation[]; missing: Missing[]; excluded: number; periodsUncleaned: number; dropped: Dropped } {
   const count = options.count ?? USUAL_MONTHS
   const running = options.running ?? null
   // Платежи по неежемесячным шаблонам выносятся из обычного месяца: они
@@ -775,7 +803,12 @@ export function observations(
   const spans = [...byDates.values()].sort(
     (a, b) => a.period.to.localeCompare(b.period.to) || a.period.from.localeCompare(b.period.from),
   )
-  for (const { period, totals } of spans.slice(-count)) {
+  // Давность — до отбора последних и до курсов: недостающее старым
+  // не добирается, и курса старый итог не просит (Р-92).
+  const since = `${addMonths(month, -TOTALS_MONTHS)}-01`
+  const fresh = spans.filter((each) => each.period.to >= since)
+  const old = spans.slice(0, spans.length - fresh.length)
+  for (const { period, totals } of fresh.slice(-count)) {
     const sum = sumOf(totals, data)
     missing.push(...sum.missing)
     if (sum.entries === 0) continue
@@ -793,7 +826,9 @@ export function observations(
   // ни пометок регулярных. Число названо, а не спрятано (Р-27).
   const periodsUncleaned = without.size === 0 ? 0 : found.filter((each) => each.kind === 'period').length
 
-  return { list: found, missing, excluded, periodsUncleaned }
+  const dropped: Dropped = { count: old.length, last: old.at(-1)?.period.to ?? null }
+
+  return { list: found, missing, excluded, periodsUncleaned, dropped }
 }
 
 /** Расход промежутка, приведённый к месяцу в 30,44 дня (Р-12, п. 6). */
@@ -818,6 +853,37 @@ export function usualMonth(list: readonly Observation[], missing: readonly Missi
     periods: list.filter((each) => each.kind === 'period').length,
     missing: [...missing],
   }
+}
+
+/** «12 месяцев» — давность, после которой итог в расчёт не идёт: «старше», «раньше чем за». */
+const totalsSpan = () => `${TOTALS_MONTHS} ${plural(TOTALS_MONTHS, ['месяца', 'месяцев', 'месяцев'])}`
+
+/**
+ * Почему обычного месяца нет — одними словами на экране, в отчёте
+ * и в «Спросить ИИ». Записи есть, но без курса — причина в курсе; остались
+ * одни старые итоги — назван последний из них и то, что без обычного месяца
+ * нет и нужного дохода (Р-92).
+ */
+export function noUsualWords(missing: readonly Missing[], dropped: Dropped): string {
+  if (missing.length > 0) return 'Считать не по чему: у прошлых записей нет курса к валюте итогов.'
+  const empty =
+    `Считать не по чему: за прошлые ${USUAL_MONTHS} ` +
+    `${plural(USUAL_MONTHS, ['месяц', 'месяца', 'месяцев'])} записей нет`
+  if (dropped.last === null) return `${empty}.`
+  return (
+    `${empty}, а последний итог прежней таблицы кончился ${formatDate(dropped.last)} — раньше чем ` +
+    `за ${totalsSpan()}. «Какой доход мне нужен» без обычного месяца тоже не посчитать.`
+  )
+}
+
+/**
+ * «итоги прежней таблицы старше 12 месяцев (4) в расчёт не идут» — рядом
+ * с обычным месяцем, пока наблюдений меньше `USUAL_MONTHS`: видно, почему их
+ * мало. Хватает и без старых или отброшенных нет — null.
+ */
+export function droppedWords(usual: Usual, dropped: Dropped): string | null {
+  if (dropped.count === 0 || usual.months + usual.periods >= USUAL_MONTHS) return null
+  return `итоги прежней таблицы старше ${totalsSpan()} (${dropped.count}) в расчёт не идут`
 }
 
 /** Этот месяц против обычного: оба числа — за один и тот же срок. */
@@ -876,8 +942,12 @@ export function spanWords(usual: number, running: Running | null): string {
 
 // ─── Рост обычного месяца ──────────────────────────────────────────────────
 
-/** За сколько месяцев смотрится рост (Р-07). Число видно в основании и в справке. */
-export const GROWTH_MONTHS = 12
+/**
+ * За сколько месяцев смотрится рост (Р-07). Число видно в основании и в справке.
+ * Срок тот же, что у давности итогов (Р-92): рост обещает последние месяцы,
+ * и более старых наблюдений в нём быть не должно.
+ */
+export const GROWTH_MONTHS = TOTALS_MONTHS
 
 /**
  * Сколько наблюдений нужно, чтобы считать рост, — по два на половину.
