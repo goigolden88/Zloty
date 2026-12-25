@@ -164,6 +164,8 @@ export type RowWrites = {
   put: Balance[]
   /** Прежние снимки той же даты у тех же счетов — в надгробия. */
   removed: Balance[]
+  /** Счета, у которых оставлен снимок, появившийся, пока форма была открыта (Р-100). Таких нет — поля нет. */
+  kept?: string[]
   /** По какому счёту что не так; есть хоть одна — не пишется ничего. */
   problems: RowProblem[]
 }
@@ -188,15 +190,52 @@ function partName(row: RowDraft, index: number): string | undefined {
   return row.parts.length > 1 ? `часть ${index + 1}` : undefined
 }
 
-/** Что записать по строке: снимки заполненных счетов на одну дату. */
+/** Что форма знала, когда её открыли или сменили в ней дату (Р-100). */
+export type RowSeen = {
+  /** Строки, какими форма их показала. */
+  rows: readonly RowDraft[]
+  /** Снимки, которые тогда были. */
+  balances: readonly Balance[]
+}
+
+/** Человек строку не менял: те же части, имена и суммы, что показала форма. */
+function untouched(row: RowDraft, seen: RowSeen): boolean {
+  const was = seen.rows.find((each) => each.accountId === row.accountId)
+  if (!was || row.dropped || was.parts.length !== row.parts.length) return false
+  return row.parts.every((each, index) => {
+    const old = was.parts[index]
+    return old?.part.trim() === each.part.trim() && old.value.trim() === each.value.trim() && old.deferred === each.deferred
+  })
+}
+
+/** У счёта на эту дату есть снимок, которого форма не видела: новый или с тех пор исправленный. */
+function appeared(accountId: string, day: string, balances: readonly Balance[], seen: RowSeen): boolean {
+  return balances.some(
+    (each) =>
+      !each.deleted &&
+      each.accountId === accountId &&
+      each.date === day &&
+      !seen.balances.some((old) => !old.deleted && old.id === each.id && old.updatedAt === each.updatedAt),
+  )
+}
+
+/**
+ * Что записать по строке: снимки заполненных счетов на одну дату.
+ *
+ * `data.balances` — свежее чтение базы, `seen` — что форма знала раньше.
+ * Нетронутая строка поверх снимка, появившегося с тех пор, не пишется (Р-100):
+ * в ней прошлые суммы, а не ответ человека. Такие счета — в `kept`.
+ */
 export function rowWrites(
   rows: readonly RowDraft[],
   data: { accounts: readonly Account[]; balances: readonly Balance[]; currencies: readonly Currency[] },
   day: string,
   ctx: { newId: () => string; now: string },
+  seen?: RowSeen,
 ): RowWrites {
   const put: Balance[] = []
   const removed: Balance[] = []
+  const kept: string[] = []
   const problems: RowWrites['problems'] = []
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
@@ -206,6 +245,11 @@ export function rowWrites(
   for (const row of rows) {
     const account = data.accounts.find((each) => each.id === row.accountId && !each.deleted)
     if (!account) continue
+
+    if (seen && untouched(row, seen) && appeared(account.id, day, data.balances, seen)) {
+      kept.push(account.id)
+      continue
+    }
 
     if (row.parts.some(erased)) {
       row.parts.forEach((each, index) => {
@@ -273,5 +317,6 @@ export function rowWrites(
     )
   }
 
-  return problems.length > 0 ? { put: [], removed: [], problems } : { put, removed, problems }
+  if (problems.length > 0) return { put: [], removed: [], problems }
+  return kept.length > 0 ? { put, removed, kept, problems } : { put, removed, problems }
 }

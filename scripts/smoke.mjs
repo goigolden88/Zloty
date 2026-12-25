@@ -5701,16 +5701,7 @@ async function leaveBooksScenario() {
     await sleep(500)
   }
   /** Настоящий тап: поле теряет фокус раньше, чем кнопка его получает, — `click()` этого не делает. */
-  const touch = async (label, root) => {
-    const at = await run(`(() => {
-      const el = [...${root}.querySelectorAll('button')].find((each) => each.textContent.trim() === ${JSON.stringify(label)});
-      el.scrollIntoView({ block: 'center' });
-      const box = el.getBoundingClientRect();
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    })()`)
-    for (const kind of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type: kind, ...at, button: 'left', clickCount: 1 })
-    await sleep(700)
-  }
+  const touch = (label, root) => tapOn(`[...${root}.querySelectorAll('button')].find((each) => each.textContent.trim() === ${JSON.stringify(label)})`)
   const field = (path, name, start, target, value, save, written) => ({
     name, path, start,
     typing: () => type(target, value),
@@ -5798,7 +5789,7 @@ async function leaveBooksScenario() {
       () => one('profile', (each) => Math.abs(each.savingsGoal - 0.07) < 1e-9)),
   ])
 
-  // Доля 0.07 в поле — «7.000000000000001»: само по себе это не правка.
+  // Доля 0.07 — это 7.000000000000001 процента: само по себе это не правка.
   await open('/books')
   const goal = await valueOf(GOAL)
   await back()
@@ -5895,6 +5886,147 @@ async function leaveBooksScenario() {
   check('возврат набран и закрыт «Отменой» — «Назад» без вопроса', cancelled && !(await asking()) && (await hash()) === '#/settings', await hash())
 }
 
+/** Настоящее нажатие по выражению элемента: фокус уходит раньше, чем придёт `click`. */
+async function tapOn(target) {
+  const at = await run(`(() => {
+    const el = ${target};
+    el.scrollIntoView({ block: 'center' });
+    const box = el.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`)
+  for (const kind of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type: kind, ...at, button: 'left', clickCount: 1 })
+  await sleep(700)
+}
+
+/**
+ * Нетронутое идёт за записью (Р-100), «Счета и категории»: профиль поправлен
+ * мимо открытого экрана — запись одной цели его не затирает; «Не менять» и Esc
+ * у имени не пишут ничего.
+ */
+async function untouchedBooksScenario() {
+  const { open, press, row, input, type, valueOf, all } = leaveTools()
+  const block = (title) => `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2, h3')?.textContent.trim().startsWith(${JSON.stringify(title)}))`
+  const SETTINGS = block('Настройки учёта')
+  const GOAL = input('Сколько хочу', SETTINGS)
+  const BASE = `${SETTINGS}.querySelector('select')`
+  const profile = async () => (await all('profile')).filter((each) => !each.deleted)
+
+  await open('/books')
+  check('цель 7% в поле — «7», без хвоста счёта', (await valueOf(GOAL)) === '7', String(await valueOf(GOAL)))
+
+  const [was] = await profile()
+  await putAside({ profile: [{ ...was, baseCurrency: 'EUR' }] })
+  await type(GOAL, '12,5')
+  await press('Сохранить', SETTINGS)
+  await sleep(700)
+  const after = await profile()
+  check(
+    'валюту поменяли мимо экрана, здесь — только цель: в силе обе, запись одна',
+    was.baseCurrency === 'RUB' && after.length === 1 && after[0].id === was.id && after[0].baseCurrency === 'EUR' && after[0].savingsGoal === 0.125 && after[0].showCurrency === was.showCurrency,
+    JSON.stringify(after),
+  )
+  check('и поля показывают записанное: новая валюта, цель 12,5', (await valueOf(BASE)) === 'EUR' && (await valueOf(GOAL)) === '12,5', `${await valueOf(BASE)}, ${await valueOf(GOAL)}`)
+
+  await press('Сохранить', SETTINGS)
+  await sleep(500)
+  const [idle] = await profile()
+  check('не тронуто ничего — «Сохранить» ничего не пишет', idle.updatedAt === after[0].updatedAt && has(await screen(), 'записывать нечего'), JSON.stringify(idle))
+
+  const RENAME = `document.querySelector('li.line > input.line__main')`
+  const button = (label, root) => `[...${root}.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(label)})`
+  for (const [title, name, store] of [
+    ['Расходы', 'Техника', 'categories'],
+    ['Доходы', 'Кэшбэк', 'categories'],
+    ['Товарные категории', 'Сладости', 'goodsCategories'],
+  ]) {
+    const root = block(title)
+    const before = JSON.stringify(await all(store))
+    const seen = []
+    for (const leave of ['Не менять', 'Esc']) {
+      await tapOn(button('Переименовать', row(name, root)))
+      await type(RENAME, `Не то: ${leave}`)
+      if (leave === 'Esc') {
+        for (const kind of ['rawKeyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type: kind, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+        await sleep(700)
+      } else await tapOn(button(leave, root))
+      seen.push({ leave, same: JSON.stringify(await all(store)) === before, closed: !(await run(`Boolean(${RENAME})`)), shown: await run(`Boolean(${row(name, root)})`) })
+    }
+    check(`${title}: «${name}» — набрали другое, «Не менять» и Esc: не записано ничего, поле закрыто`, seen.every((each) => each.same && each.closed && each.shown), JSON.stringify(seen))
+  }
+}
+
+/**
+ * То же на «Капитале»: «Изменить» открывает записанное, а не брошенное;
+ * нетронутая строка снимка не стирает снимок, появившийся при открытой форме;
+ * снимок на другую дату спрашивает о начатом курсе.
+ */
+async function untouchedCapitalScenario() {
+  const { asking, answer, open, press, row, input, type, valueOf, all } = leaveTools()
+  const block = (title) => `[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2, h3')?.textContent.trim().startsWith(${JSON.stringify(title)}))`
+  const [NOTES, RATES, SNAPSHOT] = ['Заметки к', 'Курсы на', 'Новый снимок'].map(block)
+  const RATE = `${RATES}.querySelector('input[placeholder="86,3"]')`
+  const heading = () => run(`${block('Капитал на')}.querySelector('h2').textContent.trim()`)
+  const sumOf = (name) => `[...document.querySelectorAll('.snapshot-row')].find((el) => el.querySelector('b').textContent === ${JSON.stringify(name)}).querySelector('input[inputmode="decimal"]')`
+  const accounts = await all('accounts')
+  const idOf = (name) => accounts.find((each) => !each.deleted && each.name === name).id
+  const on = async (name, date) => (await all('balances')).filter((each) => !each.deleted && each.accountId === idOf(name) && each.date === date)
+
+  await open('/capital')
+  for (const [what, start, target] of [
+    ['заметка', () => press('Изменить', row('прогон: заметка руками', NOTES)), `${NOTES}.querySelector('li.form textarea')`],
+    ['курс', () => press('Изменить', RATES), `${RATES}.querySelector('li.form input')`],
+  ]) {
+    await start()
+    const recorded = await valueOf(target)
+    await type(target, '777')
+    await press('Отмена')
+    await start()
+    const again = await valueOf(target)
+    await press('Отмена')
+    check(`${what}: набрали и «Отмена» — «Изменить» открывает записанное`, Boolean(recorded) && recorded !== '777' && again === recorded, `${recorded} → ${again}`)
+  }
+
+  // Форма открыта, а снимок «Площадки» на сегодня заменили мимо экрана: 120 $ вместо 110.
+  await press('Новый снимок')
+  const [old] = await on('Площадка', TODAY)
+  const shown = await valueOf(sumOf('Площадка'))
+  await putAside({ balances: [{ ...old, deleted: true }, { id: seedId(301), accountId: old.accountId, date: TODAY, amount: 12000 }] })
+  await type(sumOf('Кошелёк'), '11')
+  await press('Записать снимок')
+  await sleep(900)
+  const [platform, wallet] = [await on('Площадка', TODAY), await on('Кошелёк', TODAY)]
+  const said = await screen()
+  check(
+    'снимок появился при открытой форме — нетронутая строка его не стёрла, тронутая записана',
+    shown === '110' && platform.length === 1 && platform[0].amount === 12000 && wallet.length === 1 && wallet[0].amount === 1100000,
+    JSON.stringify({ shown, platform, wallet }),
+  )
+  check('и сказано, у какого счёта оставлено записанное', has(said, 'оставлено записанное: Площадка.'), line(said, 'оставлено записанное'))
+
+  // Курс начат, снимок — на дату позже: экран ушёл бы на неё и без кнопки «Открыть».
+  const LATER = '2062-12-24'
+  const later = async () => {
+    await press('Новый снимок')
+    await type(input('Дата', SNAPSHOT), LATER)
+    await press('Записать снимок')
+    await press('Записать всё равно')
+    await sleep(900)
+  }
+  await open('/capital')
+  const now = await heading()
+  await type(RATE, '92')
+  await later()
+  const asked = await asking()
+  await answer('Остаться')
+  const stayed = { heading: await heading(), rate: await valueOf(RATE), written: (await on('Кошелёк', LATER)).length }
+  check('курс начат, снимок на другую дату записан — вопрос; «Остаться» — снимок есть, экран и курс прежние', asked && stayed.heading === now && stayed.rate === '92' && stayed.written === 1, JSON.stringify({ asked, now, ...stayed }))
+  await later()
+  const again = await asking()
+  await answer('Уйти без сохранения')
+  check('«Уйти» — открыт новый снимок', again && (await heading()) === 'Капитал на 24.12.2062', await heading())
+  await type(RATE, '')
+}
+
 // ─── Начало части ──────────────────────────────────────────────────────────
 
 /*
@@ -5930,6 +6062,12 @@ const BALLS = seedId(67)
 
 /** Кладёт записи в базу «zloty»: `{ хранилище: [записи] }`. Базу к этому времени завело приложение. */
 async function put(stores) {
+  await putAside(stores)
+  await reopen()
+}
+
+/** То же мимо открытого экрана: он об этой записи не знает, пока не перечитает базу сам. */
+async function putAside(stores) {
   await run(`(async () => {
     const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
     const stores = ${JSON.stringify(stores)};
@@ -5940,7 +6078,6 @@ async function put(stores) {
     await new Promise((done, fail) => { tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
     base.close();
   })()`)
-  await reopen()
 }
 
 /** После `scenario`: справочники, операции, история прежней таблицы, чек без операции. */
@@ -6110,7 +6247,7 @@ async function seedCapital() {
 const PARTS = {
   // Пустая база: справочники → операции → импорт → «Месяц»; каждый шаг ждёт прежний.
   start: [scenario, deletedScenario],
-  capital: [seedRecords, incomeScenario, seedDebts, capitalScenario, helpScenario],
+  capital: [seedRecords, incomeScenario, seedDebts, capitalScenario, helpScenario, untouchedCapitalScenario],
   // «О приложении» в «Настройках» считает людей и комнаты из «Долгов».
   debts: [seedRecords, debtsScenario, settingsScenario],
   split: [seedRecords, seedDebts, seedCapital, splitScenario],
@@ -6118,7 +6255,7 @@ const PARTS = {
   // «Что принесла выписка» помнит получателя из «Разобрать».
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
   leave: [seedRecords, seedDebts, leaveScenario],
-  leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario],
+  leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],
 }

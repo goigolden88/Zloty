@@ -147,3 +147,47 @@ export function profileWrites(
   const others = list.filter((each) => !each.deleted && each.id !== saved.id)
   return { saved, records: [saved, ...others.map((each) => ({ ...each, deleted: true }))] }
 }
+
+/**
+ * Что человек тронул в «Настройках учёта» (Р-100). Нет поля — не трогал;
+ * пустая вторая валюта и цель `null` — убрал.
+ */
+export type ProfileEdit = {
+  baseCurrency?: CurrencyCode
+  showCurrency?: CurrencyCode
+  savingsGoal?: number | null
+}
+
+/** Тронутое — поверх записи: остальное идёт за ней, а не за тем, что показал экран (Р-100). */
+export function mergeProfile(fresh: Profile | null, edit: ProfileEdit): ProfileDraft {
+  const draft: ProfileDraft = { baseCurrency: edit.baseCurrency ?? fresh?.baseCurrency ?? '' }
+  const show = edit.showCurrency ?? fresh?.showCurrency
+  if (show) draft.showCurrency = show
+  const goal = edit.savingsGoal === undefined ? fresh?.savingsGoal : edit.savingsGoal
+  if (goal !== undefined && goal !== null) draft.savingsGoal = goal
+  return draft
+}
+
+/**
+ * Настройки по тапу — или почему нельзя. Списки — свежее чтение базы. Не
+ * тронуто ничего — писать нечего, пачка пуста.
+ */
+export function profileToWrite(
+  list: readonly Profile[],
+  currencies: readonly { code: CurrencyCode; deleted?: boolean }[],
+  edit: ProfileEdit,
+): { records: Profile[] } | { problem: string } {
+  const fresh = readProfile(list)
+  if (fresh && Object.values(edit).every((each) => each === undefined)) return { records: [] }
+  const draft = mergeProfile(fresh, edit)
+  const problem = profileProblem(draft, currencies)
+  return problem ? { problem } : { records: profileWrites(list, fresh, draft).records }
+}
+
+/**
+ * Цель для поля — процентами: 0.07 → «7», 0.125 → «12,5», цели нет — пусто.
+ * Хвост счёта («7.000000000000001») отрезан только в показе: в записи доля та же.
+ */
+export function goalShown(goal: number | undefined): string {
+  return goal === undefined ? '' : String(Number((goal * 100).toPrecision(12))).replace('.', ',')
+}

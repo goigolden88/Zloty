@@ -3,7 +3,10 @@ import type { Currency, Profile } from '../../app/model.ts'
 import {
   baseCurrencyOf,
   extraProfiles,
+  goalShown,
+  mergeProfile,
   profileProblem,
+  profileToWrite,
   profileWrites,
   readProfile,
   saveProfile,
@@ -126,6 +129,58 @@ describe('проверка настроек', () => {
     expect(profileProblem({ baseCurrency: 'RUB', savingsGoal: 20 }, CURRENCIES)).toContain('доля дохода')
     expect(profileProblem({ baseCurrency: 'RUB', savingsGoal: 1 }, CURRENCIES)).not.toBeNull()
     expect(profileProblem({ baseCurrency: 'RUB', savingsGoal: 0 }, CURRENCIES)).toBeNull()
+  })
+})
+
+describe('тронутое — поверх записи (Р-100)', () => {
+  const live = profile({ id: 'a', updatedAt: '2026-09-20T00:00:00.000Z', baseCurrency: 'USD', savingsGoal: 0.07 })
+
+  const written = (list: Profile[], edit: Parameters<typeof profileToWrite>[2]) => {
+    const made = profileToWrite(list, CURRENCIES, edit)
+    if ('problem' in made) throw new Error(made.problem)
+    return made.records
+  }
+
+  it('тронута одна цель — валюты те, что в записи сейчас', () => {
+    expect(mergeProfile({ ...live, showCurrency: 'RUB' }, { savingsGoal: 0.2 })).toEqual({ baseCurrency: 'USD', showCurrency: 'RUB', savingsGoal: 0.2 })
+    expect(written([live], { savingsGoal: 0.2 })).toMatchObject([{ id: 'a', baseCurrency: 'USD', savingsGoal: 0.2 }])
+  })
+
+  it('тронута одна валюта — цель прежняя, ровно как записана', () => {
+    expect(written([{ ...live, savingsGoal: 0.07000000000000001 }], { baseCurrency: 'RUB' })).toMatchObject([
+      { baseCurrency: 'RUB', savingsGoal: 0.07000000000000001 },
+    ])
+  })
+
+  it('тронуто всё — записано вписанное; убранное из записи уходит', () => {
+    const all = { baseCurrency: 'RUB', showCurrency: 'USD', savingsGoal: 0.125 }
+    expect(mergeProfile(live, all)).toEqual(all)
+    expect(mergeProfile({ ...live, showCurrency: 'RUB' }, { showCurrency: '', savingsGoal: null })).toEqual({ baseCurrency: 'USD' })
+  })
+
+  it('не тронуто ничего — не пишется ничего; настроек ещё нет — просит валюту', () => {
+    expect(mergeProfile(live, {})).toEqual({ baseCurrency: 'USD', savingsGoal: 0.07 })
+    expect(written([live], {})).toEqual([])
+    expect(profileToWrite([], CURRENCIES, {})).toEqual({ problem: expect.stringContaining('не выбрана валюта') })
+  })
+
+  it('записей две — правится поздняя из базы, другая уходит надгробием', () => {
+    const old = profile({ id: 'b', updatedAt: '2026-09-01T00:00:00.000Z' })
+    expect(written([old, live], { savingsGoal: 0.1 })).toMatchObject([
+      { id: 'a', baseCurrency: 'USD', savingsGoal: 0.1 },
+      { id: 'b', deleted: true },
+    ])
+  })
+
+  it('валюты разошлись с тем, что записано сейчас, — отказ, а не пара одинаковых', () => {
+    expect(profileToWrite([live], CURRENCIES, { showCurrency: 'USD' })).toEqual({ problem: expect.stringContaining('совпадает') })
+  })
+})
+
+describe('цель в поле', () => {
+  it('без хвоста счёта: 7, а не 7.000000000000001; дробная — дробная, нет цели — пусто', () => {
+    expect([0.07, 7 / 100, 0.125, 0.29, 0.2, 0].map(goalShown)).toEqual(['7', '7', '12,5', '29', '20', '0'])
+    expect(goalShown(undefined)).toBe('')
   })
 })
 

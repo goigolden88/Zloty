@@ -448,6 +448,65 @@ describe('удалить снимок (Р-99)', () => {
   })
 })
 
+describe('снимок появился, пока форма была открыта (Р-100)', () => {
+  const day = '2026-09-23'
+  const rows = draftRow(accounts, balances, currencies, day)
+  const seen = { rows, balances }
+  const came = [
+    balance('bank', day, 1100000, 'на счёте'),
+    balance('bank', day, -200000, 'кредитка'),
+    balance('cash', day, 17000),
+  ]
+  const fresh = [...balances, ...came]
+  const save = (list: readonly RowDraft[], base = fresh, known = seen) => rowWrites(list, { ...data, balances: base }, day, ctx, known)
+  const typed = (id: string, value: string) =>
+    rows.map((each) => (each.accountId === id ? { ...each, parts: each.parts.map((part, at) => (at === 0 ? { ...part, value } : part)) } : each))
+
+  it('нетронутые строки его не переписывают и названы; остальные счета записаны', () => {
+    const result = save(rows)
+    expect(result.kept).toEqual(['bank', 'cash'])
+    expect(result.put.map((each) => each.accountId)).toEqual(['wallet'])
+    expect(result.removed).toEqual([])
+    expect(result.problems).toEqual([])
+  })
+
+  it('тронутая пишется, как раньше: появившийся уходит в надгробие', () => {
+    const result = save(typed('cash', '160'))
+    expect(result.kept).toEqual(['bank'])
+    expect(result.put.filter((each) => each.accountId === 'cash').map((each) => each.amount)).toEqual([16000])
+    expect(result.removed.map((each) => each.id)).toEqual([came[2]?.id])
+  })
+
+  it('часть переименована, добавлена или убрана — строка тронута', () => {
+    const bank = row('bank', rows)
+    const renamed = { ...bank, parts: bank.parts.map((each, at) => (at === 0 ? { ...each, part: 'вклад' } : each)) }
+    const zero = { ...bank, parts: bank.parts.map((each, at) => (at === 1 ? { ...each, value: '0' } : each)) }
+    const RUB = currencies[0]
+    if (!RUB) throw new Error('нет валюты')
+    for (const each of [renamed, withDeferred(row('cash', rows)), withoutPart(zero, 1, RUB)]) {
+      const result = save([each])
+      expect(result.kept).toBeUndefined()
+      expect(result.put.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('снимок этой даты форма уже видела — нетронутая строка заменяет его, как раньше', () => {
+    const result = save(rows, fresh, { rows, balances: fresh })
+    expect(result.kept).toBeUndefined()
+    expect(result.removed.map((each) => each.id)).toEqual(came.map((each) => each.id))
+  })
+
+  it('тот же снимок с тех пор исправили — он тоже новый для формы', () => {
+    const edited = fresh.map((each) => (each.id === came[2]?.id ? { ...each, amount: 18000, updatedAt: ctx.now } : each))
+    expect(save(rows, edited, { rows, balances: fresh }).kept).toEqual(['cash'])
+  })
+
+  it('появившийся удалён, на другую дату или у другого счёта — не помеха', () => {
+    const other = [...balances, balance('cash', '2026-09-22', 17000), { ...balance('cash', day, 17000), deleted: true as const }]
+    expect(save(rows, other).kept).toBeUndefined()
+  })
+})
+
 describe('двойной тап «Записать снимок» — один снимок на дату (Р-60)', () => {
   const rows = draftRow(accounts, balances, currencies, '2026-09-23')
   const day = '2026-09-23'
