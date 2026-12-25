@@ -47,6 +47,9 @@ const VIEW_NAMES = { open: 'как открылся', unfolded: 'всё раск
 /** Блок «Корзина» на странице — выражением. */
 const BASKET = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Корзина')?.closest('section')`
 
+/** Что форма снимка сказала, закрываясь, — выражением. */
+const KEPT_NOTE = `[...document.querySelectorAll('p.note')].find((el) => el.textContent.includes('оставлено записанное'))`
+
 /** Сворачиваемый раздел с таким заголовком — выражением: в заголовке рядом стоит и итог. */
 function foldOf(title) {
   return `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim().startsWith('${title}'))?.closest('section')`
@@ -150,6 +153,8 @@ const SCREENS = [
   { name: 'paidcard', path: '/capital', title: 'Капитал', prepare: openPaidCard, crop: `document.querySelector('.snapshot-row')`, writes: true, widths: [320, 390] },
   // Сверка в форме (Р-88): наличные вписаны — ответ с разницей; у брокерского перевод без «Сколько пришло» — текстом.
   { name: 'typedsnapshot', path: '/capital', title: 'Капитал', prepare: openTypedSnapshot, crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
+  // Снимок наличных появился, пока форма была открыта (Р-100): вместо формы — у каких счетов оставлено записанное.
+  { name: 'keptsnapshot', path: '/capital', title: 'Капитал', prepare: openKeptSnapshot, crop: KEPT_NOTE, writes: true, widths: [320, 390] },
   // Регулярные в валюте (Р-89): одна оплачена долларами, другая — рублями; годовая — долей в нужном доходе.
   { name: 'paidforeign', path: '/entries', title: 'Операции', prepare: openPaidForeign, crop: foldOf('Регулярные'), writes: true, widths: [320, 390] },
   { name: 'needforeign', path: '/', title: 'Месяц', prepare: openNeedForeign, crop: blockOf('Какой доход мне нужен'), writes: true, widths: [320, 390] },
@@ -519,6 +524,25 @@ async function openTypedSnapshot() {
     field.dispatchEvent(new Event('input', { bubbles: true }));
   })()`)
   await waitFor(`document.querySelector('.form').textContent.includes('впишите после снимка')`, 'перевод текстом')
+}
+
+/** «Новый снимок» записан, а наличные на ту же дату за это время записали мимо открытого экрана. */
+async function openKeptSnapshot() {
+  await openSnapshot()
+  await run(`(async () => {
+    const base = await new Promise((done, fail) => { const ask = indexedDB.open('zloty-demo'); ask.onsuccess = () => done(ask.result); ask.onerror = () => fail(ask.error); });
+    const all = (store) => new Promise((done) => { const ask = base.transaction(store).objectStore(store).getAll(); ask.onsuccess = () => done(ask.result); });
+    const cash = (await all('accounts')).find((each) => !each.deleted && each.name === 'Наличные');
+    const old = (await all('balances')).filter((each) => !each.deleted && each.accountId === cash.id && each.date === '${TODAY}');
+    const tx = base.transaction('balances', 'readwrite');
+    const updatedAt = new Date().toISOString();
+    for (const each of old) tx.objectStore('balances').put({ ...each, deleted: true, updatedAt });
+    tx.objectStore('balances').put({ id: 'shots-' + Date.now(), updatedAt, accountId: cash.id, date: '${TODAY}', amount: 420000 });
+    await new Promise((done, fail) => { tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+    base.close();
+  })()`)
+  await pressText('Записать снимок')
+  await waitFor(KEPT_NOTE, 'счета, у которых оставлено записанное')
 }
 
 /** «Новый снимок», где стёрты все суммы, и «Записать снимок» без выбора. */

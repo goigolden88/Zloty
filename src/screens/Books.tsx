@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
-import type { Account, Category, Currency, GoodsCategory, Recurring } from '../app/model.ts'
+import type { Account, Category, Currency, GoodsCategory, Profile, Recurring } from '../app/model.ts'
 import {
   accountProblem,
   accountToWrite,
@@ -23,7 +23,7 @@ import {
   type CategoryDraft,
   type CurrencyDraft,
 } from '../modules/ledger/ledger.ts'
-import { profileProblem, profileWrites, readProfile, type ProfileDraft } from '../modules/ledger/profile.ts'
+import { goalShown, profileToWrite, readProfile, type ProfileEdit } from '../modules/ledger/profile.ts'
 import { recurringProblem, recurringToWrite, type RecurringDraft } from '../modules/ledger/recurring.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
 import { findCurrency, formatMoney, parseAmount, suggestDecimals } from '../modules/money/money.ts'
@@ -466,9 +466,7 @@ function CategorySide({ data, side, title }: { data: LedgerData; side: Category[
             )}
             <div className="row row--wrap">
               {editing?.id === each.id ? (
-                <button type="button" className="btn" onClick={() => showRename(null)}>
-                  Не менять
-                </button>
+                <KeepNameButton onClick={() => showRename(null)} />
               ) : (
                 <button type="button" className="btn" onClick={() => closing([FORM.rename(side)], () => showRename(each))}>
                   Переименовать
@@ -608,9 +606,7 @@ function GoodsCategories() {
                 {each.id !== OTHER_GOODS_ID && (
                   <div className="row row--wrap">
                     {editing === each.id ? (
-                      <button type="button" className="btn" onClick={() => showRename(null)}>
-                        Не менять
-                      </button>
+                      <KeepNameButton onClick={() => showRename(null)} />
                     ) : (
                       <button
                         type="button"
@@ -693,6 +689,19 @@ function RenameField({
       }}
       onBlur={() => onSave(text)}
     />
+  )
+}
+
+/**
+ * «Не менять» у поля имени. Поле пишет по уходу фокуса, а нажатие увело бы его
+ * раньше, чем сработает кнопка, — и имя записалось бы (Р-100). Поэтому нажатие
+ * фокуса не трогает. `relatedTarget` не годится: в Safari кнопка фокуса не берёт.
+ */
+function KeepNameButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="btn" onMouseDown={(event) => event.preventDefault()} onClick={onClick}>
+      Не менять
+    </button>
   )
 }
 
@@ -1145,41 +1154,60 @@ function CurrencyEdit({ record, list, onDone }: { record: Currency; list: readon
 // ─── Настройки учёта ───────────────────────────────────────────────────────
 
 function LedgerSettings({ data }: { data: LedgerData }) {
-  const current = readProfile(data.profile)
+  // Записанное здесь — пока экран не перечитал базу: иначе поле на миг показало бы прежнее.
+  const [written, setWritten] = useState<Profile | null>(null)
+  const current = readProfile(written ? [...data.profile, written] : data.profile)
   const currencies = sortedCurrencies(data.currencies)
-  const [base, setBase] = useState(current?.baseCurrency ?? '')
-  const [show, setShow] = useState(current?.showCurrency ?? '')
-  const [goal, setGoal] = useState(current?.savingsGoal === undefined ? '' : String(current.savingsGoal * 100))
-  // Форма после записи остаётся: сравнивает с записанным ею самой, а не с профилем —
-  // доля 0.07 в поле — «7.000000000000001», и вопрос встал бы без правки.
-  const [saved, setSaved] = useState({ base, show, goal })
-  useTyped(FORM.profile, differs(saved, { base, show, goal }))
+  // Поле держит только тронутое; остальное — запись, какой она стала сейчас (Р-100).
+  const live = {
+    base: current?.baseCurrency ?? '',
+    show: current?.showCurrency ?? '',
+    goal: goalShown(current?.savingsGoal),
+  }
+  const [touched, setTouched] = useState<Partial<typeof live>>({})
+  const { base, show, goal } = { ...live, ...touched }
+  useTyped(FORM.profile, differs(live, { base, show, goal }))
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
+  // Одна запись за раз (Р-60).
+  const { busy, once } = useOnce()
   // То же, что у валют: сохранение не должно закрывать блок на глазах.
   const [foldedAtStart] = useState(current !== null)
 
+  /** Вернули как было — поле снова не тронуто и идёт за записью. */
+  function touch(field: keyof typeof live, value: string) {
+    setNote('')
+    setTouched((was) => {
+      const { [field]: _, ...rest } = was
+      return value === live[field] ? rest : { ...rest, [field]: value }
+    })
+  }
+
   async function save() {
-    const percent = goal.trim() ? Number(goal.replace(',', '.')) : null
+    const percent = touched.goal?.trim() ? Number(touched.goal.replace(',', '.')) : null
     if (percent !== null && !Number.isFinite(percent)) return setError('цель — число процентов: 20')
 
-    const draft: ProfileDraft = { baseCurrency: base }
-    if (show) draft.showCurrency = show
-    if (percent !== null) draft.savingsGoal = percent / 100
-
-    const problem = profileProblem(draft, data.currencies)
-    if (problem) return setError(problem)
+    const edit: ProfileEdit = {}
+    if (touched.base !== undefined) edit.baseCurrency = touched.base
+    if (touched.show !== undefined) edit.showCurrency = touched.show
+    if (touched.goal !== undefined) edit.savingsGoal = percent === null ? null : percent / 100
 
     setError('')
+    setNote('')
+    // Тронутое — поверх записи из базы, а не с экрана (Р-100). Настройки — одна
+    // запись (Р-12, п. 9), лишние уходят надгробиями: довод — в `profileWrites`.
+    await once(async () => {
+      const made = profileToWrite(await db.getAll('profile'), await db.getAll('currencies'), edit)
+      if ('problem' in made) return setError(made.problem)
+      const [saved] = await db.putMany('profile', made.records)
+      if (!saved) return setNote('Ничего не изменено — записывать нечего')
+      setWritten(saved)
+      // Пока писалось, поле могли тронуть снова — новое остаётся.
+      setTouched((was) => Object.fromEntries(Object.entries(was).filter(([field, value]) => touched[field as keyof typeof live] !== value)))
 
-    // Настройки — одна запись (Р-12, п. 9), и лишние уходят надгробиями:
-    // правило и его довод — в `profileWrites`.
-    const { records } = profileWrites(data.profile, current, draft)
-    await db.putMany('profile', records)
-    setSaved({ base, show, goal })
-
-    const extra = records.length - 1
-    setNote(extra === 0 ? 'Сохранено' : `Сохранено. Лишних записей настроек убрано: ${extra}`)
+      const extra = made.records.length - 1
+      setNote(extra === 0 ? 'Сохранено' : `Сохранено. Лишних записей настроек убрано: ${extra}`)
+    }).catch((failure: unknown) => setError(notSaved(failure)))
   }
 
   return (
@@ -1199,7 +1227,7 @@ function LedgerSettings({ data }: { data: LedgerData }) {
       <div className="form">
         <label className="field">
           В какой валюте считать итоги
-          <select value={base} onChange={(event) => setBase(event.target.value)}>
+          <select value={base} onChange={(event) => touch('base', event.target.value)}>
             <option value="">— не выбрана —</option>
             {currencies.map((each) => (
               <option key={each.id} value={each.code}>
@@ -1211,7 +1239,7 @@ function LedgerSettings({ data }: { data: LedgerData }) {
 
         <label className="field">
           Вторая валюта капитала, если нужна
-          <select value={show} onChange={(event) => setShow(event.target.value)}>
+          <select value={show} onChange={(event) => touch('show', event.target.value)}>
             <option value="">— нет —</option>
             {currencies.map((each) => (
               <option key={each.id} value={each.code}>
@@ -1223,14 +1251,14 @@ function LedgerSettings({ data }: { data: LedgerData }) {
 
         <label className="field">
           Сколько хочу откладывать, % дохода
-          <input value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="20" inputMode="decimal" />
+          <input value={goal} onChange={(event) => touch('goal', event.target.value)} placeholder="20" inputMode="decimal" />
         </label>
 
         {error && <p className="error">{error}</p>}
         {note && <p className="note">{note}</p>}
 
         <div className="form__actions">
-          <button type="button" className="btn btn--primary" onClick={() => void save()}>
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
             Сохранить
           </button>
         </div>

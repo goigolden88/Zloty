@@ -74,6 +74,7 @@ export function Capital() {
   const debts = useDebts()
   const [chosen, setChosen] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
+  const [said, setSaid] = useState('')
 
   const statuses = [ledger, entries, rates, capital, debts]
   const failed = statuses.find((each) => each.status === 'failed')
@@ -114,6 +115,8 @@ export function Capital() {
           onChoose={setChosen}
           adding={adding}
           onAdding={setAdding}
+          said={said}
+          onSaid={setSaid}
         />
       )}
     </section>
@@ -131,6 +134,8 @@ function Body({
   onChoose,
   adding,
   onAdding,
+  said,
+  onSaid,
 }: {
   ledger: LedgerData
   entries: readonly Entry[]
@@ -140,6 +145,9 @@ function Body({
   onChoose: (date: string) => void
   adding: boolean
   onAdding: (on: boolean) => void
+  /** Что форма снимка сказала, закрываясь: у каких счетов оставлено записанное (Р-100). */
+  said: string
+  onSaid: (note: string) => void
 }) {
   const profile = readProfile(ledger.profile)
   const base = baseCurrencyOf(profile, ledger.currencies)
@@ -168,11 +176,27 @@ function Body({
       balances={raw.balances}
       currencies={raw.currencies}
       entries={entries}
-      onDone={(saved) => {
+      // Дата экрана — явно: снимок позже неё, записавшись, увёл бы экран сам, до вопроса (Р-100).
+      onWrite={() => date && onChoose(date)}
+      onDone={(saved, note) => {
         onAdding(false)
-        if (saved) onChoose(saved)
+        onSaid(note)
+        // Курс и правка заметки — у прежней даты и закроются с ней; «Остаться» — снимок записан, экран прежний.
+        if (saved && saved !== date) closing([FORM.rate, FORM.noteEdit], () => onChoose(saved))
       }}
     />
+  )
+  const add = (
+    <button
+      type="button"
+      className="btn btn--primary"
+      onClick={() => {
+        onSaid('')
+        onAdding(true)
+      }}
+    >
+      Новый снимок
+    </button>
   )
 
   if (!date) {
@@ -184,11 +208,7 @@ function Body({
             курсов и долгов. Из операций остаток не выводится (Р-05).
           </p>
         </div>
-        {form || (
-          <button type="button" className="btn btn--primary" onClick={() => onAdding(true)}>
-            Новый снимок
-          </button>
-        )}
+        {form || add}
       </>
     )
   }
@@ -200,13 +220,8 @@ function Body({
 
   return (
     <>
-      {form || (
-        <div className="row capital-actions">
-          <button type="button" className="btn btn--primary" onClick={() => onAdding(true)}>
-            Новый снимок
-          </button>
-        </div>
-      )}
+      {form || <div className="row capital-actions">{add}</div>}
+      {said && <p className="note">{said}</p>}
 
       {base.from !== 'profile' && (
         <p className="basis">
@@ -666,14 +681,16 @@ function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
 
 function NoteLine({ note }: { note: Note }) {
   const [editing, setEditing] = useState(false)
-  const [text, setText] = useState(note.text)
+  // Набранное; не тронуто — `null`, и поле идёт за записью (Р-100).
+  const [typed, setTyped] = useState<string | null>(null)
+  const text = typed ?? note.text
   useTyped(FORM.noteEdit, editing && differs(note.text, text))
   const [sure, setSure] = useState(false)
 
   if (editing) {
     return (
       <li className="form">
-        <textarea rows={2} value={text} onChange={(event) => setText(event.target.value)} />
+        <textarea rows={2} value={text} onChange={(event) => setTyped(event.target.value)} />
         <div className="form__actions">
           <button type="button" className="btn" onClick={() => setEditing(false)}>
             Отмена
@@ -684,7 +701,7 @@ function NoteLine({ note }: { note: Note }) {
             disabled={!text.trim()}
             onClick={() => {
               setEditing(false)
-              void db.put('notes', updateNote(note, text))
+              if (typed !== null) void db.put('notes', updateNote(note, typed))
             }}
           >
             Сохранить
@@ -698,7 +715,14 @@ function NoteLine({ note }: { note: Note }) {
     <li className="line">
       <div className="line__main">{note.text}</div>
       <div className="row">
-        <button type="button" className="btn" onClick={() => setEditing(true)}>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            setTyped(null)
+            setEditing(true)
+          }}
+        >
           Изменить
         </button>
         {sure ? (
@@ -769,7 +793,9 @@ function Rates({ date, data, series }: { date: string; data: FullData; series: R
 
 function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
   const [editing, setEditing] = useState(false)
-  const [value, setValue] = useState(String(rate.rate))
+  // Набранное; не тронуто — `null`, и поле идёт за записью (Р-100).
+  const [typed, setTyped] = useState<string | null>(null)
+  const value = typed ?? String(rate.rate)
   // Числом: вписанное «87,5» после записи — тот же курс, что 87.5.
   useTyped(FORM.rate, editing && differs(rate.rate, Number(value.replace(',', '.'))))
   const [error, setError] = useState('')
@@ -777,6 +803,7 @@ function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
 
   if (editing) {
     const save = async () => {
+      if (typed === null) return setEditing(false)
       const draft = { date: rate.date, from: rate.from, to: rate.to, rate: Number(value.replace(',', '.')) }
       const problem = rateProblem(all, draft, rate.id)
       if (problem) return setError(problem)
@@ -787,7 +814,7 @@ function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
       <li className="form">
         <label className="field">
           Сколько {rate.to} за один {rate.from}
-          <input inputMode="decimal" value={value} onChange={(event) => setValue(event.target.value)} />
+          <input inputMode="decimal" value={value} onChange={(event) => setTyped(event.target.value)} />
         </label>
         {error && <p className="error">{error}</p>}
         <div className="form__actions">
@@ -809,7 +836,15 @@ function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
         <div className="basis">{sourceText(rate.source)}</div>
       </div>
       <div className="row">
-        <button type="button" className="btn" onClick={() => setEditing(true)}>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            setTyped(null)
+            setError('')
+            setEditing(true)
+          }}
+        >
           Изменить
         </button>
         {sure ? (
@@ -1025,17 +1060,23 @@ function SnapshotForm({
   balances,
   currencies,
   entries,
+  onWrite,
   onDone,
 }: {
   accounts: readonly Account[]
   balances: FullData['balances']
   currencies: readonly Currency[]
   entries: readonly Entry[]
-  onDone: (saved: string | null) => void
+  /** Сейчас запишется: снимок в базе раньше, чем форма закроется. */
+  onWrite: () => void
+  /** Записано на дату или отменено; `note` — что сказать вместо закрытой формы. */
+  onDone: (saved: string | null, note: string) => void
 }) {
   const [date, setDate] = useState(today())
   const [rows, setRows] = useState<RowDraft[]>(() => draftRow(accounts, balances, currencies, today()))
   const [opened] = useState({ date, rows })
+  // Что было записано, когда форму открыли; сменили дату — на тот миг (Р-100).
+  const [known, setKnown] = useState(balances)
   useTyped(FORM.snapshot, differs(opened, { date, rows }))
   const [problems, setProblems] = useState<RowProblem[]>([])
   // О какой дате спросили (Р-99): поменяли дату — вопроса больше нет.
@@ -1058,13 +1099,29 @@ function SnapshotForm({
   async function save(sure = false) {
     await once(async () => {
       const fresh = await db.getAll('balances')
-      const result = rowWrites(rows, { accounts, balances: fresh, currencies }, date, { newId: ulid, now: nowIso() })
+      const seen = { rows: opened.rows, balances: known }
+      const result = rowWrites(rows, { accounts, balances: fresh, currencies }, date, { newId: ulid, now: nowIso() }, seen)
       if (result.problems.length > 0) return setProblems(result.problems)
-      if (result.put.length === 0) return setProblems([{ accountId: '', reason: 'все поля пусты — записывать нечего' }])
+      const kept = accounts.filter((each) => result.kept?.includes(each.id)).map((each) => each.name).join(', ')
+      if (result.put.length === 0) {
+        return setProblems([
+          {
+            accountId: '',
+            reason: kept
+              ? `записывать нечего: пока форма была открыта, снимок на ${formatDateLoose(date)} записали без неё, он и оставлен — ${kept}`
+              : 'все поля пусты — записывать нечего',
+          },
+        ])
+      }
       setProblems([])
       if (!sure && snapshotDateQuestion(date, today())) return setAsked(date)
+      onWrite()
       await db.putMany('balances', [...result.removed, ...result.put])
-      onDone(date)
+      onDone(
+        date,
+        kept &&
+          `Снимок на ${formatDateLoose(date)} записан не по всем счетам. Пока форма была открыта, на эту дату уже записали другой, а эти строки вы не трогали — оставлено записанное: ${kept}.`,
+      )
     }).catch((error: unknown) => setProblems([{ accountId: '', reason: notSaved(error) }]))
   }
 
@@ -1080,13 +1137,22 @@ function SnapshotForm({
       <h2>Новый снимок</h2>
       <p className="muted">
         Сколько лежит на каждом счёте на дату. Поля заполнены прошлыми значениями — поменяйте то, что изменилось.
-        Стёрли сумму — приложение спросит: как было или ноль. Снимок на дату, где он уже есть, заменит прежний.
+        Стёрли сумму — приложение спросит: как было или ноль. Снимок на дату, где он уже есть, заменит прежний;
+        записали его, пока форма открыта, — счета, которые вы не трогали, останутся с ним.
         Под суммой — сколько должно быть по записям, а впишете новую — сходится ли она с ними; не сходится — снимок
         всё равно запишется.
       </p>
       <label className="field">
         Дата
-        <input ref={dateField} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+        <input
+          ref={dateField}
+          type="date"
+          value={date}
+          onChange={(event) => {
+            setDate(event.target.value)
+            setKnown(balances)
+          }}
+        />
       </label>
 
       {rows.length === 0 && (
@@ -1193,7 +1259,7 @@ function SnapshotForm({
         />
       ) : (
         <div className="form__actions">
-          <button type="button" className="btn" onClick={() => onDone(null)}>
+          <button type="button" className="btn" onClick={() => onDone(null, '')}>
             Отмена
           </button>
           <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
