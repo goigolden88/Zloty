@@ -480,7 +480,10 @@ async function openDropSnapshot() {
 async function openOddDate(open, save) {
   await pressText(open)
   await waitFor(`document.querySelector('.form input[type="date"]')`, 'форма')
-  if (open === 'Внести') await type('1234,56', '450')
+  if (open === 'Внести') {
+    await type('1234,56', '450')
+    await pick('Категория', 'Продукты')
+  }
   await fillField(`document.querySelector('.form input[type="date"]')`, '2062-12-24')
   await pressText(save)
   await waitFor(`[...document.querySelectorAll('.form button')].some((el) => el.textContent.trim() === 'Записать всё равно')`, 'вопрос о дате')

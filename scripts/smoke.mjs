@@ -2847,7 +2847,13 @@ async function oddSnapshotScenario(netNow, netBefore) {
   // Операция: та же опечатка. Не записывается — месяц проверять незачем.
   await go('/entries')
   await press('Внести')
-  await act(`set(document.querySelector('input[placeholder="1234,56"]'), '70'); set(${DATE_FIELD}, '2062-12-24');`)
+  await act(`
+    set(document.querySelector('input[placeholder="1234,56"]'), '70');
+    set(${DATE_FIELD}, '2062-12-24');
+    const category = [...document.querySelectorAll('.form label')].find((el) => el.textContent.trim().startsWith('Категория')).querySelector('select');
+    set(category, category.options[1].value);
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
   await sleep(300)
   await press('Записать')
   const entryAsked = await screen()

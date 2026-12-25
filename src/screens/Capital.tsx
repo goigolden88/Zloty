@@ -991,25 +991,28 @@ function PointLine({
       </div>
       <div className="row row--wrap">
         {show(point.net)}
-        {!open && (
-          <button type="button" className="btn" onClick={() => onChoose(point.date)}>
-            Открыть
-          </button>
-        )}
-        {sure ? (
-          <button
-            type="button"
-            className="btn btn--danger"
-            disabled={busy}
-            onClick={() => closing(closedWith(open, only), () => void remove())}
-          >
-            Точно удалить
-          </button>
-        ) : (
-          <button type="button" className="btn" onClick={() => setSure(true)}>
-            Удалить
-          </button>
-        )}
+        {/* Своим рядом: на узком телефоне под сумму уходят обе кнопки, а не одна. */}
+        <div className="row">
+          {!open && (
+            <button type="button" className="btn" onClick={() => onChoose(point.date)}>
+              Открыть
+            </button>
+          )}
+          {sure ? (
+            <button
+              type="button"
+              className="btn btn--danger"
+              disabled={busy}
+              onClick={() => closing(closedWith(open, only), () => void remove())}
+            >
+              Точно удалить
+            </button>
+          ) : (
+            <button type="button" className="btn" onClick={() => setSure(true)}>
+              Удалить
+            </button>
+          )}
+        </div>
       </div>
     </li>
   )
