@@ -46,8 +46,10 @@ import {
   type AccountCheck,
 } from '../summary/account-check.ts'
 import { capitalSeries, fullCapitalOn, type FullCapital, type FullData } from '../summary/capital.ts'
+import { differs } from '../shared/ui/leave.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { FetchRates } from './FetchRates.tsx'
+import { closing, FORM, useTyped } from './typed.ts'
 
 /**
  * «Капитал» — сколько у меня всего и как это растёт (Р-05, Р-35…Р-40).
@@ -215,7 +217,13 @@ function Body({
       <Notes date={date} notes={notes} />
       <Rates date={date} data={data} series={series} />
       <Chart series={series} show={show} />
-      <Points series={series} chosen={date} show={show} onChoose={onChoose} />
+      {/* Курс и правка заметки — у даты и закроются с ней; новая заметка и «Новый снимок» останутся (Р-97). */}
+      <Points
+        series={series}
+        chosen={date}
+        show={show}
+        onChoose={(next) => closing([FORM.rate, FORM.noteEdit], () => onChoose(next))}
+      />
     </>
   )
 }
@@ -612,6 +620,7 @@ function RecordDifference({ check, ledger }: { check: AccountCheck; ledger: Ledg
 function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
   const list = notesOn(notes, date)
   const [text, setText] = useState('')
+  useTyped(FORM.note, differs('', text))
   const [error, setError] = useState('')
   // Одна запись за раз (Р-60): заметок на дату бывает несколько,
   // и второй быстрый тап завёл бы ту же заметку второй раз.
@@ -655,6 +664,7 @@ function Notes({ date, notes }: { date: string; notes: readonly Note[] }) {
 function NoteLine({ note }: { note: Note }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(note.text)
+  useTyped(FORM.noteEdit, editing && differs(note.text, text))
   const [sure, setSure] = useState(false)
 
   if (editing) {
@@ -757,6 +767,8 @@ function Rates({ date, data, series }: { date: string; data: FullData; series: R
 function RateLine({ rate, all }: { rate: Rate; all: readonly Rate[] }) {
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState(String(rate.rate))
+  // Числом: вписанное «87,5» после записи — тот же курс, что 87.5.
+  useTyped(FORM.rate, editing && differs(rate.rate, Number(value.replace(',', '.'))))
   const [error, setError] = useState('')
   const [sure, setSure] = useState(false)
 
@@ -816,6 +828,7 @@ function RateForm({ date, codes, base, all }: { date: string; codes: readonly st
   const [from, setFrom] = useState(codes[0] ?? '')
   const [to, setTo] = useState(base)
   const [value, setValue] = useState('')
+  useTyped(FORM.rate, differs('', value))
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
   // Одна запись за раз (Р-60).
@@ -958,6 +971,8 @@ function SnapshotForm({
 }) {
   const [date, setDate] = useState(today())
   const [rows, setRows] = useState<RowDraft[]>(() => draftRow(accounts, balances, currencies, today()))
+  const [opened] = useState({ date, rows })
+  useTyped(FORM.snapshot, differs(opened, { date, rows }))
   const [problems, setProblems] = useState<RowProblem[]>([])
   const { busy, once } = useOnce()
 

@@ -20,6 +20,26 @@ export const FORM = {
   spend: (eventId: string) => `spend:${eventId}`,
   /** Деление чека: у каждого чека форма своя. */
   split: (receiptId: string) => `split:${receiptId}`,
+  // «Долги».
+  repayment: 'repayment',
+  loan: 'loan',
+  room: 'room',
+  person: 'person',
+  // «Капитал».
+  note: 'note',
+  noteEdit: 'noteEdit',
+  /** Курс на дату экрана — и новый, и правка: другой снимок закрывает оба. */
+  rate: 'rate',
+  snapshot: 'snapshot',
+  // «Счета и категории».
+  account: 'account',
+  category: 'category',
+  /** Имя категории: в «Расходах», «Доходах» и товарных поле своё. */
+  rename: (place: string) => `rename:${place}`,
+  recurring: 'recurring',
+  currency: 'currency',
+  currencyEdit: 'currencyEdit',
+  profile: 'profile',
 }
 
 /** Сколько форм с этим именем сейчас набрано: «Изменить событие» бывает открыто у двух. */
