@@ -106,6 +106,8 @@ const SCREENS = [
   // Опечатка в годе (Р-99): вопрос вместо кнопок формы — у снимка и у операции. Не записывается.
   { name: 'oddsnapshot', path: '/capital', title: 'Капитал', prepare: () => openOddDate('Новый снимок', 'Записать снимок'), crop: `document.querySelector('.form')`, widths: [320, 390] },
   { name: 'oddentry', path: '/entries', title: 'Операции', prepare: () => openOddDate('Внести', 'Записать'), crop: `document.querySelector('.form')`, widths: [320, 390] },
+  // То же у итога за период (Р-101): вопрос о его конце. Не записывается.
+  { name: 'oddtotal', path: '/entries', title: 'Операции', prepare: openOddTotal, crop: `document.querySelector('.form')`, widths: [320, 390] },
   // «Сверка с записями» (Р-79): у наличных разница и «Записать расходом», банк сходится, у брокерского записей нет.
   { name: 'checks', path: '/capital', title: 'Капитал', prepare: () => openFold('Сверка с записями'), crop: foldOf('Сверка с записями'), widths: [320, 390] },
   // Перевод между валютами: «Сколько пришло» (Р-79). Не записывается.
@@ -163,6 +165,9 @@ const SCREENS = [
   { name: 'sharemonth', path: '/', title: 'Месяц', prepare: openShareMonth, crop: blockOf('Из чего это вышло'), writes: true, widths: [320, 390] },
   { name: 'sharebars', path: '/', title: 'Месяц', prepare: makeShareMonth, crop: blockOf('Расход по месяцам'), writes: true, widths: [320, 390] },
   { name: 'sharespend', path: '/', title: 'Месяц', prepare: makeShareMonth, crop: foldOf('Можно тратить до конца месяца'), writes: true, widths: [320, 390] },
+  // Закрытую комнату держат разделённый чек кафе и доля в «Ужине», за который платил Боря (Р-101):
+  // чек назван, совета «Снять деление» нет.
+  { name: 'keptcheck', path: '/debts', title: 'Долги', prepare: openKeptCheck, crop: `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Удаление').closest('section')`, writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -492,6 +497,29 @@ async function openOddDate(open, save) {
   await fillField(`document.querySelector('.form input[type="date"]')`, '2062-12-24')
   await pressText(save)
   await waitFor(`[...document.querySelectorAll('.form button')].some((el) => el.textContent.trim() === 'Записать всё равно')`, 'вопрос о дате')
+}
+
+/** Итог за период с концом в 2062 году. Счёт — новый: у прочих в эти дни операции. */
+let oddTotalMade = false
+async function openOddTotal() {
+  if (!oddTotalMade) {
+    await moveTo('/books', 'Счета и категории')
+    await pressText('Завести счёт')
+    await settle()
+    await type('Банк или «Наличные»', 'Тетрадь')
+    await pressText('Завести')
+    await settle()
+    oddTotalMade = true
+    await moveTo('/entries', 'Операции')
+  }
+  await pressText('Внести')
+  await settle()
+  await pick('Что вносим', 'Итог за период')
+  await pick('Счёт', 'Тетрадь')
+  await type('1234,56', '41000')
+  await fillField(`document.querySelectorAll('.form input[type="date"]')[1]`, '2062-09-30')
+  await pressText('Записать')
+  await waitFor(`[...document.querySelectorAll('.form button')].some((el) => el.textContent.trim() === 'Записать всё равно')`, 'вопрос о периоде')
 }
 
 /** Форма перевода с рублёвого счёта на долларовый: поле «Сколько пришло». */
@@ -863,7 +891,7 @@ async function openWaitingOffer() {
   if (!waitingMade) {
     await moveTo('/entries', 'Операции')
     await openDropEntry()
-    await pressText('Удалить насовсем')
+    await pressText('Точно удалить')
     await waitFor(`![...document.querySelectorAll('li.line')].some((el) => el.textContent.includes('чек · Васильки'))`, 'операция удалена')
     waitingMade = true
     await moveTo('/books', 'Счета и категории')
@@ -953,7 +981,7 @@ async function openDeleted() {
     await run(`document.querySelector('[aria-label="Следующий месяц"]').click()`)
     await settle()
     await openDropEntry()
-    await pressText('Удалить насовсем')
+    await pressText('Точно удалить')
     await waitFor(`![...document.querySelectorAll('li.line')].some((el) => el.textContent.includes('чек · Васильки'))`, 'операция удалена')
   }
   await moveTo('/settings', 'Настройки')
@@ -1192,6 +1220,26 @@ async function openShareMonth() {
     await settle()
   }
   await waitFor(`${blockOf('Из чего это вышло')}?.textContent.includes('записан периодом, а не операциями; ваша доля')`, 'доля отдельно')
+}
+
+/** «Боря, Вера» закрыта, «Удалить комнату» — отказ: держат и чек кафе, и своя доля в «Ужине». */
+let cafeRoomClosed = false
+async function openKeptCheck() {
+  await makeShareMonth()
+  await moveTo('/debts', 'Долги')
+  const link = `[...document.querySelectorAll('a[href*="#/debts/"]')].find((el) => el.textContent.trim() === 'Боря, Вера')`
+  if (!cafeRoomClosed) {
+    await run(`[...${link}.closest('li.line').querySelectorAll('button')].find((el) => el.textContent.trim() === 'Закрыть').click()`)
+    await settle()
+    cafeRoomClosed = true
+  }
+  await unfoldAll()
+  await run(`${link}.click()`)
+  await waitFor(`document.querySelector('#root h1')?.textContent.trim() === 'Боря, Вера'`, 'комната чека')
+  await settle()
+  await unfoldAll()
+  await pressText('Удалить комнату')
+  await waitFor(`[...document.querySelectorAll('.error')].some((el) => el.textContent.includes('По разделённым чекам'))`, 'отказ с чеком')
 }
 
 /** Раскрывает все блоки: внутри раскрытого бывают свои, поэтому в несколько проходов. */

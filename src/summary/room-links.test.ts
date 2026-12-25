@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Entry, Receipt, Room, RoomEvent, RoomSpend, RoomTransfer } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
-import { isHeld, receiptEntries, roomLinks as linksOf, untieHelps } from './room-links.ts'
+import { isHeld, receiptEntries, roomLinks as linksOf, unsplitHelps, untieHelps } from './room-links.ts'
 
 /** Число ручных связей: чеков в этих проверках нет. */
 const roomLinks = (roomId: string, entries: Entry[], base: DebtsData) => linksOf(roomId, entries, base, []).all
@@ -165,6 +165,20 @@ describe('связи комнаты через разделённый чек (Р
   it('держит и чек — снять ручную связь не советуем, сколько бы их ни было', () => {
     expect(untieHelps(linksOf('room-1', [paid, entry(['tr-1'])], debts(), [receipt()]))).toBe(false)
     expect(untieHelps(linksOf('room-1', [paid], debts(), [receipt()]))).toBe(false)
+  })
+
+  it('«Снять деление» советуем, только когда держат одни разделённые чеки (Р-101)', () => {
+    expect(unsplitHelps(linksOf('room-1', [paid], debts(), [receipt()]))).toBe(true)
+    // Чек и связь руками: снятое деление комнату не освободит.
+    expect(unsplitHelps(linksOf('room-1', [paid, entry(['tr-1'])], debts(), [receipt()]))).toBe(false)
+    // Чек и своя доля в трате друга.
+    const people = [{ id: ANYA, updatedAt: AT, name: 'Аня', self: true as const }]
+    const byFriend: RoomSpend = { ...spend, id: 'spend-3', title: 'Вода', payerId: BORYA }
+    const mixed = linksOf('room-1', [paid], debts({ people, roomSpends: [spend, byFriend] }), [receipt()])
+    expect(mixed).toEqual({ all: 1, byReceipt: 1, friends: { count: 1, amount: 50000 } })
+    expect(unsplitHelps(mixed)).toBe(false)
+    // Чеков нет — советовать нечего.
+    expect(unsplitHelps(linksOf('room-1', [entry(['tr-1'])], debts(), []))).toBe(false)
   })
 
   it('операции у чека нет, чек или операция удалены — комната свободна', () => {

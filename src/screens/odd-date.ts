@@ -24,12 +24,13 @@ const shown = (day: DateStr) => day.split('-').reverse().join('.')
 /** Тот же день через год; 29 февраля остаётся им: строка только сравнивается. */
 const yearAfter = (day: DateStr) => `${Number(day.slice(0, 4)) + 1}${day.slice(4)}`
 
-function pastQuestion(day: DateStr): DateQuestion | null {
+/** `lead` — с чего начать фразу: дата одна или это начало периода. */
+function pastQuestion(day: DateStr, lead = 'Дата —'): DateQuestion | null {
   if (Number(day.slice(0, 4)) >= OLDEST_YEAR) return null
   if (!isDateStr(day)) {
-    return { text: `Дата — ${shown(day)}. Такого года приложение не читает, записать нельзя: поправьте дату.`, writable: false }
+    return { text: `${lead} ${shown(day)}. Такого года приложение не читает, записать нельзя: поправьте дату.`, writable: false }
   }
-  return { text: `Дата — ${shown(day)}: это раньше ${OLDEST_YEAR} года, похоже на опечатку.`, writable: true }
+  return { text: `${lead} ${shown(day)}: это раньше ${OLDEST_YEAR} года, похоже на опечатку.`, writable: true }
 }
 
 /** Снимок: позже сегодняшнего дня или раньше `OLDEST_YEAR`. */
@@ -52,4 +53,24 @@ export function entryDateQuestion(day: DateStr, today: DateStr): DateQuestion | 
     text: `Дата операции — ${shown(day)}, это больше чем на год вперёд. Она ляжет в свой месяц — ${formatMonth(monthOf(day))}, в нынешнем её не будет.`,
     writable: true,
   }
+}
+
+/** `field` — какую из двух дат поправить; необычны обе — начало. */
+export type PeriodQuestion = DateQuestion & { field: 'from' | 'to' }
+
+/**
+ * Итог за период (Р-101): начало раньше `OLDEST_YEAR` или конец больше чем на
+ * год вперёд. Необычны обе даты — названы обе: «Записать всё равно» запишет их
+ * разом. Начало позже конца — не вопрос, а отказ самой формы.
+ */
+export function periodDateQuestion(from: DateStr, to: DateStr, today: DateStr): PeriodQuestion | null {
+  if (!FILLED.test(from) || !FILLED.test(to)) return null
+  const start = pastQuestion(from, 'Период итога начинается')
+  if (start && !start.writable) return { ...start, field: 'from' }
+  const end =
+    to > yearAfter(today)
+      ? `Период итога кончается ${shown(to)}, это больше чем на год вперёд. Итог ляжет на каждый месяц периода, по ${formatMonth(monthOf(to))}.`
+      : null
+  if (start) return { text: end ? `${start.text} ${end}` : start.text, writable: true, field: 'from' }
+  return end ? { text: end, writable: true, field: 'to' } : null
 }

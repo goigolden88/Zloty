@@ -49,7 +49,7 @@ import { Fold } from '../shared/ui/Fold.tsx'
 import { friendSum } from '../summary/friend-shares.ts'
 import { withoutGoneEntry } from '../summary/receipt-links.ts'
 import { paidByOthers, payerProblem } from '../summary/receipt-split.ts'
-import { isHeld, receiptEntries, roomLinks, untieHelps } from '../summary/room-links.ts'
+import { isHeld, receiptEntries, roomLinks, unsplitHelps, untieHelps } from '../summary/room-links.ts'
 import { CopyText } from './CopyText.tsx'
 import { roomById } from './Debts.tsx'
 import { ReceiptLines } from './ReceiptLines.tsx'
@@ -211,7 +211,8 @@ function RemoveRoom({ room, data, money }: { room: RoomRecord; data: DebtsData; 
           )}
           {held.byReceipt > 0 && (
             <p className="error">
-              По разделённым чекам — {held.byReceipt}: откройте комнату снова и нажмите у чека «Снять деление».
+              По разделённым чекам — {held.byReceipt}
+              {unsplitHelps(held) ? ': откройте комнату снова и нажмите у чека «Снять деление».' : '.'}
             </p>
           )}
           {held.friends && (

@@ -1936,13 +1936,13 @@ async function incomeScenario() {
   check('сохранён без правок — по-прежнему доход', (await totalText()).includes('доход') && !(await totalText()).includes('расход'), await totalText())
   await pressTotal('Удалить')
   await sleep(300)
-  check('удаление итога — со второго нажатия', (await totalText()).includes('Удалить насовсем') && (await totalText()).includes('Оставить'), await totalText())
+  check('удаление итога — со второго нажатия', (await totalText()).includes('Точно удалить') && (await totalText()).includes('Оставить'), await totalText())
   await pressTotal('Оставить')
   await sleep(300)
   check('«Оставить» итог не трогает', (await totalText()).includes('Изменить'), await totalText())
   await pressTotal('Удалить')
   await sleep(300)
-  await pressTotal('Удалить насовсем')
+  await pressTotal('Точно удалить')
   await sleep(800)
   check('итог удалён прямо из списка', (await totalText()) === '', await totalText())
 
@@ -3825,7 +3825,7 @@ async function receiptsScenario() {
     has(asked, 'Чек «Киоск «Прогон», 15.09.2026» останется — он вернётся в «Чеки без операции»'),
     line(asked, 'останется'),
   )
-  await inKiosk(`const sure = button('Удалить насовсем'); sure.click(); sure.click();`)
+  await inKiosk(`const sure = button('Точно удалить'); sure.click(); sure.click();`)
   await sleep(900)
   const dropped = await screen()
   check('операция удалена двойным тапом', !has(dropped, 'Киоск «Прогон» · по чеку'), line(dropped, 'Киоск'))
@@ -4787,7 +4787,7 @@ async function demoScenario() {
   const monthBefore = await screen()
   await act(`[...${demoRow}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();`)
   await sleep(300)
-  await act(`byText('button', 'Удалить насовсем').click();`)
+  await act(`byText('button', 'Точно удалить').click();`)
   await sleep(700)
   const monthWithout = await screen()
   await go('/settings')
@@ -6027,6 +6027,94 @@ async function untouchedCapitalScenario() {
   await type(RATE, '')
 }
 
+/**
+ * Итог за период с опечаткой в годе (Р-101): вопрос до записи, «Исправить
+ * дату» — форма на месте, любая из двух дат поменялась — вопроса нет, год из
+ * двух цифр — отказ. Записанный итог и операция удаляются кнопкой «Точно
+ * удалить».
+ */
+async function oddTotalScenario() {
+  const { open, press, row, input, type, valueOf, all } = leaveTools()
+  const AMOUNT = `document.querySelector('input[placeholder="1234,56"]')`
+  const FORM = `${AMOUNT}.closest('.form')`
+  const [FROM, TO] = [input('Период с', FORM), input('по', FORM)]
+  const text = async () => String(await run(`${FORM}?.innerText ?? ''`)).replace(/ /g, ' ')
+  const totals = async () => (await all('entries')).filter((each) => !each.deleted && each.period?.to === '2062-12-24')
+  const choose = async (label, option) => {
+    await act(`
+      const select = [...${FORM}.querySelectorAll('.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)})).querySelector('select');
+      set(select, [...select.options].find((each) => each.textContent.trim().startsWith(${JSON.stringify(option)})).value);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    `)
+    await sleep(300)
+  }
+
+  await open('/entries')
+  await press('Внести')
+  await choose('Что вносим', 'Итог за период')
+  await choose('Счёт', 'Тетрадь')
+  await type(AMOUNT, '900')
+  await type(FROM, '2026-09-10')
+  await type(TO, '2062-12-24')
+  await press('Записать', FORM)
+  const asked = await text()
+  check(
+    'итог с концом в 2062 году — вопрос о периоде, не записан',
+    asked.includes('Период итога кончается 24.12.2062') && asked.includes('Записать всё равно') && !asked.includes('операции —') && (await totals()).length === 0,
+    line(asked, '2062'),
+  )
+
+  await press('Исправить дату', FORM)
+  const fixing = { from: await valueOf(FROM), to: await valueOf(TO), amount: await valueOf(AMOUNT), focus: await run(`document.activeElement === ${TO}`) }
+  check(
+    '«Исправить дату» у итога — форма с вписанным на месте, выбран конец периода',
+    fixing.from === '2026-09-10' && fixing.to === '2062-12-24' && fixing.amount === '900' && fixing.focus === true && !(await text()).includes('Записать всё равно'),
+    JSON.stringify(fixing),
+  )
+
+  const gone = []
+  for (const [field, other, back] of [[FROM, '2026-09-11', '2026-09-10'], [TO, '2062-12-25', '2062-12-24']]) {
+    await press('Записать', FORM)
+    const before = (await text()).includes('Записать всё равно')
+    await type(field, other)
+    gone.push({ before, after: (await text()).includes('Записать всё равно') })
+    await type(field, back)
+    if ((await text()).includes('Записать всё равно')) await press('Исправить дату', FORM)
+  }
+  check('поменяли начало или конец — вопроса больше нет', gone.every((each) => each.before && !each.after), JSON.stringify(gone))
+
+  await type(FROM, '0026-09-10')
+  await press('Записать', FORM)
+  const refused = await text()
+  check(
+    'год из двух цифр у итога — отказ: только исправить',
+    refused.includes('записать нельзя') && refused.includes('Исправить дату') && !refused.includes('Записать всё равно'),
+    line(refused, 'записать нельзя'),
+  )
+
+  await type(FROM, '2026-09-10')
+  await press('Записать', FORM)
+  await press('Записать всё равно', FORM)
+  await sleep(700)
+  check('«Записать всё равно» — итог записан как вписан', (await totals()).length === 1, JSON.stringify(await totals()))
+
+  await act(`unfoldAll(document);`)
+  await sleep(300)
+  const TOTAL = row('24.12.2062')
+  await press('Удалить', TOTAL)
+  await press('Точно удалить', TOTAL)
+  await sleep(700)
+  check('итог удалён кнопкой «Точно удалить»', (await totals()).length === 0 && !(await run(`Boolean(${TOTAL})`)), JSON.stringify(await totals()))
+
+  const ENTRY = `[...document.querySelectorAll('li.line')].find((el) => [...el.querySelectorAll('button')].some((each) => each.textContent.trim() === 'Слить с…'))`
+  await run(`${ENTRY}.id = 'odd-total-entry'`)
+  const MARKED = `document.querySelector('#odd-total-entry')`
+  await press('Удалить', MARKED)
+  const sure = String(await run(`${MARKED}.innerText`))
+  await press('Оставить', MARKED)
+  check('у операции второе нажатие — «Точно удалить», «насовсем» нет', sure.includes('Точно удалить') && !sure.includes('насовсем'), sure.replace(/\s+/g, ' '))
+}
+
 // ─── Начало части ──────────────────────────────────────────────────────────
 
 /*
@@ -6254,7 +6342,7 @@ const PARTS = {
   // «Поездка» считает чеки, которые ждут после «Корзины»; сверке счёта нужны её наличные,
   // «Что принесла выписка» помнит получателя из «Разобрать».
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
-  leave: [seedRecords, seedDebts, leaveScenario],
+  leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],

@@ -44,6 +44,15 @@ export function untieHelps(links: RoomLinks): boolean {
   return links.all > 0 && links.byReceipt === 0 && links.friends === undefined
 }
 
+/**
+ * Советовать ли «Снять деление»: только когда комнату держат одни разделённые
+ * чеки (Р-101). Держит ещё и своя доля или связь, поставленная руками, — снятое
+ * деление комнату не освободит, а покупка снова войдёт в расход целиком.
+ */
+export function unsplitHelps(links: RoomLinks): boolean {
+  return links.byReceipt > 0 && links.byReceipt === links.all && links.friends === undefined
+}
+
 /** Операции и доли, которые держат комнату. */
 export function roomLinks(
   roomId: string,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { Currency, Entry, Money, Recurring } from '../../app/model.ts'
+import type { Category, Currency, Entry, Money, Rate, Recurring } from '../../app/model.ts'
 import { againstUsual, monthReport, observations, overUsual, usualMonth, type MonthData } from './month.ts'
+import { needed } from './need.ts'
 import { dueThisMonth } from './recurring.ts'
 import { monthReportText, REPORT_PROMPT, type ReportInput } from './report.ts'
 
@@ -320,6 +321,37 @@ describe('отчёт месяца (Р-29)', () => {
     expect(text).toContain('- 700,00 $ за 10.08.2026 — 05.09.2026')
     expect(text).toContain('- В обычный месяц не вошло 1: нет курса USD на 05.09.2026')
     expect(text).toContain('Считать не по чему: у прошлых записей нет курса к валюте итогов.')
+  })
+
+  // «Месяц» предупреждал, а отчёт молчал: нужный доход там просто меньше (Р-101).
+  it('редкая регулярная без курса названа в «чего приложение не знает»', () => {
+    const past = [
+      entry({ kind: 'expense', amount: 3000000, date: '2026-08-10', categoryId: 'food' }),
+      { ...entry({ kind: 'expense', amount: 0, date: '2026-08-12', categoryId: 'food' }), money: { amount: 5000, currency: 'USD' } },
+    ]
+    const yearly = (id: string, currency: string): Recurring => ({
+      id, updatedAt: AT, name: id, categoryId: 'food', expected: { amount: 12000, currency }, every: { months: 12 }, from: '2026-01', order: 0,
+    })
+    const food: Category = { id: 'food', updatedAt: AT, name: 'Еда', side: 'expense', order: 0 }
+    const text = (recurring: Recurring[], rates: Rate[] = []) => {
+      const base: MonthData = { entries: past, currencies: [RUB, USD], rates, base: 'RUB' }
+      const seen = observations(base, '2026-09')
+      const usual = usualMonth(seen.list, seen.missing)
+      const need = needed(usual, { ...base, recurring, categories: [food] }, '2026-09', null)
+      return flat(monthReportText(input(past, { currencies: [RUB, USD], usual, usualMissing: seen.missing, need })))
+    }
+
+    const lines = (of: string) => of.split('\n').filter((line) => line.includes('нет курса'))
+    // Пропуск обычного месяца — своей строкой и один раз; две регулярные одной валюты — одним числом.
+    expect(lines(text([yearly('Полис', 'USD'), yearly('Домен', 'USD')]))).toEqual([
+      '- В обычный месяц не вошло 1: нет курса USD на 12.08.2026',
+      '- В нужный доход не вошло 2: нет курса USD на 30.09.2026',
+    ])
+    expect(text([yearly('Полис', 'RUB')])).not.toContain('В нужный доход не вошло')
+    const rates = ['2026-08-12', '2026-09-30'].map(
+      (date): Rate => ({ id: date, updatedAt: AT, date, from: 'USD', to: 'RUB', rate: 90, source: 'manual' }),
+    )
+    expect(lines(text([yearly('Полис', 'USD')], rates))).toEqual([])
   })
 
   it('старые итоги прежней таблицы: рядом с числом — сколько, без числа — причина (Р-92)', () => {
