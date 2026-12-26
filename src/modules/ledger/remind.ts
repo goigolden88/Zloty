@@ -16,7 +16,7 @@
  * перестают читать.
  */
 
-import { formatMonth } from '../../shared/core/dates.ts'
+import { addMonths, formatMonth } from '../../shared/core/dates.ts'
 import type { Entry } from '../../app/model.ts'
 import { waitingIn, type Due, type RecurringData } from './recurring.ts'
 
@@ -47,12 +47,6 @@ export type Notice = { title: string; body: string } | null
 
 function monthOf(day: string): string {
   return day.slice(0, 7)
-}
-
-function previousMonth(month: string): string {
-  const year = Number(month.slice(0, 4))
-  const number = Number(month.slice(5, 7))
-  return number > 1 ? `${year}-${String(number - 1).padStart(2, '0')}` : `${year - 1}-12`
 }
 
 function dayNumber(day: string): number {
@@ -94,7 +88,7 @@ export function missingMonth(entries: readonly Entry[], day: string): string | n
   if (dayNumber(day) < REMIND_FROM_DAY) return null
   if (entries.every((each) => each.deleted)) return null
 
-  const past = previousMonth(monthOf(day))
+  const past = addMonths(monthOf(day), -1)
   return monthHasEntries(entries, past) ? null : past
 }
 

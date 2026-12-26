@@ -38,7 +38,7 @@ import {
   type SavingsRate,
   type Sum,
 } from '../modules/ledger/month.ts'
-import { addMonths, monthName, monthOf, monthsOf } from '../shared/core/dates.ts'
+import { addMonths, inPeriod, monthName, monthOf, monthsOf, yearPeriod } from '../shared/core/dates.ts'
 import { noIncomeWords, recordedMonth } from './ask-sections.ts'
 import { capitalChange, type CapitalChange } from './capital-change.ts'
 import { transferHints } from './friend-shares.ts'
@@ -140,7 +140,7 @@ export type YearReport = {
 
 const live = <T extends { deleted?: boolean }>(list: readonly T[]): T[] => list.filter((each) => !each.deleted)
 
-const inYear = (day: string, year: number) => day.startsWith(`${year}-`)
+const inYear = (day: string, year: number) => inPeriod(day, yearPeriod(year))
 
 // ─── Какой год показать ────────────────────────────────────────────────────
 
@@ -323,13 +323,14 @@ function dearestOf(
 
 /** Итоги за период, задевающие год: внутри него — суммой, через границу — по одному. */
 function totalsOf(data: MonthData, year: number): YearReport['totals'] {
+  const { from: first, to: last } = yearPeriod(year)
   const touching = data.entries.filter(
     (each) =>
       !each.deleted &&
       each.kind !== 'transfer' &&
       each.period !== undefined &&
-      each.period.from <= `${year}-12-31` &&
-      each.period.to >= `${year}-01-01` &&
+      each.period.from <= last &&
+      each.period.to >= first &&
       inFlow(each, data),
   )
   const whole = (each: Entry) => inYear(each.period?.from ?? '', year) && inYear(each.period?.to ?? '', year)
@@ -400,8 +401,8 @@ function categoriesOf(expenses: readonly Flow[], data: MonthData): YearCategorie
  */
 function capitalOf({ data, accounts, balances, debts }: YearData, year: number): YearCapital {
   const dates = capitalDates({ accounts, balances })
-  const from = dates.filter((date) => date <= `${year}-01-01`).at(-1) ?? dates.find((date) => inYear(date, year))
-  const to = dates.filter((date) => date <= `${year + 1}-01-01`).at(-1)
+  const from = dates.filter((date) => date <= yearPeriod(year).from).at(-1) ?? dates.find((date) => inYear(date, year))
+  const to = dates.filter((date) => date <= yearPeriod(year + 1).from).at(-1)
   if (from === undefined || to === undefined || from === to) return { kind: 'none', date: to ?? null }
 
   const { currencies, rates, base } = data

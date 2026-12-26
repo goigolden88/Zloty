@@ -247,6 +247,18 @@ describe('какой год показать', () => {
     expect(yearChoices(input, '2026-01-10').open).toBe(2025)
   })
 
+  it('год с опечаткой, 0202, открывается, и в нём — его записи: операция, итог, снимки', () => {
+    const input = {
+      entries: [entry('expense', 10, '0202-12-01'), total(500, '0202-01-01', '0202-03-31')],
+      balances: [balance(BANK, '0202-02-01', 1), balance(BANK, '0202-12-01', 2)],
+    }
+    const report = yearReport(given(input), 202, TODAY)
+    expect(report.spent.amount).toBe(1000)
+    expect(report.totals.expense).toMatchObject({ count: 1, from: '0202-01-01', to: '0202-03-31' })
+    expect(report.totals.crossing).toEqual([])
+    expect(report.capital.kind).toBe('change')
+  })
+
   it('удалённая запись и записи будущих лет года не заводят', () => {
     const input = given({ entries: [entry('expense', 10, '2024-05-02', { deleted: true }), entry('expense', 10, '2028-05-02')] })
     expect(yearChoices(input, TODAY).years).toEqual([2026])
