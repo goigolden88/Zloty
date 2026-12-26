@@ -762,7 +762,7 @@ export function observations(
 
   let cursor = month
   for (let step = 0; step < count; step++) {
-    cursor = previousMonth(cursor)
+    cursor = addMonths(cursor, -1)
     // Месяцем владеет период — значит его расход записан периодом, а то,
     // что лежит в нём операциями, — часть той же суммы, а не второе
     // наблюдение (Р-20). Считать оба значило бы усреднить неполный месяц
@@ -1069,7 +1069,7 @@ export function growthByCategory(
   const past: string[] = []
   let cursor = month
   for (let step = 0; step < count; step++) {
-    cursor = previousMonth(cursor)
+    cursor = addMonths(cursor, -1)
     if (ownsMonth(totalsTouching(data.entries, cursor), cursor)) continue
     if (operationsOf(data,cursor).some((each) => each.kind === 'expense')) past.push(cursor)
   }
@@ -1186,7 +1186,7 @@ export function overUsual(
   const past: string[] = []
   let cursor = month
   for (let step = 0; step < count; step++) {
-    cursor = previousMonth(cursor)
+    cursor = addMonths(cursor, -1)
     // Тем же правилом, что и наблюдения: месяц, которым владеет период,
     // своих чисел по категориям не имеет — период их не разложен (Р-20).
     if (ownsMonth(totalsTouching(data.entries, cursor), cursor)) continue
@@ -1278,13 +1278,6 @@ function byCategory(
 
 // ─── Месяцы ────────────────────────────────────────────────────────────────
 
-function previousMonth(month: string): string {
-  const year = Number(month.slice(0, 4))
-  const number = Number(month.slice(5, 7))
-  if (number > 1) return `${year}-${String(number - 1).padStart(2, '0')}`
-  return `${year - 1}-12`
-}
-
 /** Столбик месяца. `onlyShare` — в нём одни доли в чужих тратах, своих операций расхода нет (Р-90). */
 export type MonthBar = { month: string; amount: number; onlyShare?: true }
 
@@ -1297,7 +1290,7 @@ export function monthlyExpenses(data: MonthData, month: string, count: number): 
     const bar: MonthBar = { month: cursor, amount: sumOf(expenses, data).amount }
     if (bar.amount > 0 && !expenses.some(isOwn)) bar.onlyShare = true
     bars.unshift(bar)
-    cursor = previousMonth(cursor)
+    cursor = addMonths(cursor, -1)
   }
   return bars
 }

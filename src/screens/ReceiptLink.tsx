@@ -31,7 +31,9 @@ export function ReceiptLink() {
   const [text, setText] = useState<string | null>(null)
   const [hasData, setHasData] = useState<boolean | null>(null)
   const [error, setError] = useState('')
-  const [done, setDone] = useState(false)
+  /** Записанная ссылка. Пока чек писался, могли открыть другую: она ещё не записана. */
+  const [written, setWritten] = useState<string | null>(null)
+  const done = written === data
 
   useEffect(() => {
     let stale = false
@@ -105,7 +107,7 @@ export function ReceiptLink() {
         <ImportSummary
           text={text}
           planImport={planImport}
-          onApplied={() => setDone(true)}
+          onApplied={() => setWritten(data)}
           onCancel={toMonth}
         />
       )}

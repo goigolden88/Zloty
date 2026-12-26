@@ -53,12 +53,13 @@ export function FetchRates({
     setBusy(false)
   }
 
-  function applied(plan: ImportPlan<StoreRecord>) {
+  /** Пока писалось, могли спросить снова: новый ответ и его сводку не трогаем. */
+  function applied(plan: ImportPlan<StoreRecord>, of: Fetched) {
     const rates = plan.writes.rates ?? []
     // Куда легли курсы — словами: рядом с кнопкой их не видно нигде.
     const written = [...new Set(rates.map((each) => each.date))].sort().map((each) => formatDate(each))
     setNote(`Записано курсов: ${rates.length} — на ${written.join(', ')}. ${where}`)
-    setAsked(null)
+    setAsked((was) => (was === of ? null : was))
   }
 
   const idle = dates.length === 0
@@ -104,7 +105,7 @@ export function FetchRates({
               У источника нет курса: {asked.missing.join(', ')} — {manual}.
             </p>
           )}
-          <ImportSummary key={round} text={asked.file} planImport={planImport} onApplied={applied} onCancel={() => setAsked(null)} />
+          <ImportSummary key={round} text={asked.file} planImport={planImport} onApplied={(plan) => applied(plan, asked)} onCancel={() => setAsked(null)} />
         </>
       )}
       {note && <p className="note">{note}</p>}

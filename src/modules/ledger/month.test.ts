@@ -326,6 +326,8 @@ describe('доли в тратах, за которые платил друго�
     ])
     expect(overUsual(shown, '2026-09').over).toMatchObject([{ categoryId: 'food', now: 1200000, usual: 1100000 }])
     expect(growthByCategory(shown, '2026-09').rows).toMatchObject([{ categoryId: 'food', early: 1000000, late: 1200000 }])
+    // Год с опечаткой — четырьмя знаками и на шаге назад: `202-11` — уже не месяц.
+    expect(monthlyExpenses(shown, '0202-02', 3).map((each) => each.month)).toEqual(['0201-12', '0202-01', '0202-02'])
     expect(monthlyExpenses(shown, '2026-09', 6).map((each) => each.amount)).toEqual([
       100000, 1000000, 1000000, 1000000, 1400000, 1200000,
     ])
