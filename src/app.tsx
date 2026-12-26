@@ -15,6 +15,7 @@ import { Help } from './screens/Help.tsx'
 import { Import } from './screens/Import.tsx'
 import { Month } from './screens/Month.tsx'
 import { ReceiptLink } from './screens/ReceiptLink.tsx'
+import { Receipts } from './screens/Receipts.tsx'
 import { Room } from './screens/Room.tsx'
 import { Settings } from './screens/Settings.tsx'
 
@@ -62,6 +63,8 @@ export function App() {
             <Route path="debts/:roomId" element={<Room />} />
             <Route path="capital" element={<Capital />} />
             <Route path="import" element={<Import />} />
+            {/* «Чек» (Р-104): вход — кнопкой с «Месяца» и «Операций», не вкладкой. */}
+            <Route path="receipts" element={<Receipts />} />
             <Route path="books" element={<Books />} />
             <Route path="settings" element={<Settings />} />
             {/* Справка: вход — «?» в шапке «Месяца». */}

@@ -33,6 +33,7 @@ import { entryLinks, ownShares, type Shares } from '../summary/shares.ts'
 import { amountWarning, carriedText, entrySnippet, mergeCandidates, mergeEntries } from '../summary/entry-merge.ts'
 import { madeByReceipt, receiptHeadline, receiptOf,releaseNote, releaseReceipts } from '../summary/receipt-links.ts'
 import { paidByOthers } from '../summary/receipt-split.ts'
+import { receiptAccounts } from '../modules/receipts/import.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { specialNote } from '../modules/ledger/feed.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
@@ -91,6 +92,15 @@ export function Entries() {
     }
     setParams({}, { replace: true })
   }, [asked, entries.status, entries.all, setParams])
+
+  // `/entries?add=1` — «Внести трату» с «Месяца» (Р-104): форма новой операции
+  // уже открыта. Из адреса — тоже сразу, по той же причине.
+  const toAdd = params.has('add')
+  useEffect(() => {
+    if (!toAdd) return
+    setAdding(true)
+    setParams({}, { replace: true })
+  }, [toAdd, setParams])
 
   const busy = ledger.status === 'loading' || entries.status === 'loading'
   const failed = ledger.status === 'failed' || entries.status === 'failed'
@@ -174,6 +184,11 @@ export function Entries() {
               <button type="button" className="btn btn--primary" onClick={() => setAdding(true)}>
                 Внести
               </button>
+              {receiptAccounts(accounts).length > 0 && (
+                <Link className="btn" to="/receipts">
+                  Чек
+                </Link>
+              )}
             </div>
           )}
 

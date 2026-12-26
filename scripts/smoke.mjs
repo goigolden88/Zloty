@@ -3895,6 +3895,173 @@ async function receiptLinkScenario(receipt) {
 }
 
 /**
+ * Экран «Чек» и входы с «Месяца» (Р-104), на телефоне. «Внести трату» —
+ * форма уже открыта, счёт — тот же, что у «Внести»; «Чек» — промпт в буфер,
+ * ответ из буфера сразу сводкой, «Загрузить», «Ещё чек». Буфер в прогоне —
+ * подменный: у браузера без окна своего нет. Всё выдумано.
+ */
+async function receiptScreenScenario() {
+  const { asking, hash, back, answer, press, type } = leaveTools()
+  const FIELD = `document.querySelector('.import__text')`
+  const ACCOUNT = `[...document.querySelectorAll('.form .field')].find((el) => el.textContent.startsWith('Счёт'))?.querySelector('select')?.value ?? null`
+  const link = async (label) => {
+    await act(`byText('a', ${JSON.stringify(label)}).click();`)
+    await sleep(700)
+  }
+  const size = async (width) => {
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 740, deviceScaleFactor: 2, mobile: true })
+    await sleep(400)
+  }
+  /** Что из этих элементов не видно без прокрутки, над панелью вкладок. */
+  const hidden = (elements) => run(`(() => {
+    scrollTo(0, 0);
+    const bad = [];
+    const page = document.documentElement;
+    if (page.scrollWidth > page.clientWidth) bad.push('прокрутка вбок');
+    const floor = document.querySelector('.tabs').getBoundingClientRect().top;
+    for (const el of ${elements}) {
+      const name = el.textContent.trim().slice(0, 30) || el.tagName;
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > floor) bad.push('ниже экрана: ' + name);
+      if (rect.left < 0 || rect.right > page.clientWidth || el.scrollWidth > el.clientWidth) bad.push('вылезает: ' + name);
+      if (/^(A|BUTTON)$/.test(el.tagName) && rect.height < 44) bad.push('ниже 44 px: ' + name);
+    }
+    return bad;
+  })()`)
+  const BUTTONS = `[...document.querySelectorAll('.enter-row a')]`
+
+  // ── «Месяц»: обе кнопки видны, в прошлом месяце — тоже.
+  const bad = []
+  for (const width of [320, 360]) {
+    await size(width)
+    await go('/')
+    if ((await run(`${BUTTONS}.length`)) !== 2) bad.push(`${width}: кнопок не две`)
+    bad.push(...((await hidden(BUTTONS)) ?? ['замер не прошёл']).map((each) => `${width}: ${each}`))
+  }
+  check('«Внести трату» и «Чек» на «Месяце» — без прокрутки на 320 и 360 px (Р-104)', bad.length === 0, bad.join('; '))
+  await act(`document.querySelector('[aria-label="Прошлый месяц"]').click();`)
+  await sleep(400)
+  check('в прошлом месяце кнопки тоже есть', (await run(`${BUTTONS}.length`)) === 2)
+
+  // ── «Внести трату»: форма открыта, адрес чист — ни «Отмена», ни «Назад» её не вернут.
+  await link('Внести трату')
+  const opened = { account: await run(ACCOUNT), hash: await hash() }
+  await press('Отмена')
+  const closed = !(await run(`Boolean(document.querySelector('.form'))`))
+  await press('Внести')
+  const usual = await run(ACCOUNT)
+  check(
+    '«Внести трату» — форма открыта, счёт как у «Внести»; «Отмена» закрывает',
+    opened.account !== null && opened.account === usual && opened.hash === '#/entries' && closed,
+    `${JSON.stringify(opened)}, ${usual}, ${closed}`,
+  )
+  await go('/')
+  await link('Внести трату')
+  await go('/settings')
+  await back()
+  const returned = { hash: await hash(), form: await run(`Boolean(document.querySelector('.form'))`) }
+  check('«Назад» на «Операции» форму сам не открывает', returned.hash === '#/entries' && !returned.form, JSON.stringify(returned))
+
+  // ── «Чек»: три шага на одном экране телефона.
+  check('«Чек» — и на «Операциях», рядом с «Внести»', await run(`[...document.querySelectorAll('a.btn')].some((el) => el.textContent.trim() === 'Чек')`))
+  await go('/')
+  await link('Чек')
+  await run(`(() => {
+    window.__clip = '';
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: (text) => { window.__copied = text; return Promise.resolve(); },
+      readText: () => (window.__clip === null ? Promise.reject(new Error('нет')) : Promise.resolve(window.__clip)),
+    } });
+  })()`)
+  const steps = await screen()
+  const low = await hidden(`document.querySelectorAll('.step > h3, .step .btn, .import__text')`)
+  check(
+    'экран «Чек»: три шага, кнопки и поле — без прокрутки на 360×740',
+    (await hash()) === '#/receipts' && has(steps, '1. Скопируйте промпт') && has(steps, '2. Отправьте его ИИ') && has(steps, '3. Коснитесь ссылки') && low?.length === 0,
+    (low ?? ['замер не прошёл']).join('; '),
+  )
+  check('есть счёт «Выписок не будет» — о ждущих чеках не сказано', !has(steps, 'Ни у одного счёта'))
+  await press('Скопировать промпт')
+  const prompt = String(await run('window.__copied'))
+  check(
+    'короткий промпт: чеки, живые счета, категории и ссылка — без разделов выписки',
+    has(await screen(), 'Промпт скопирован') && prompt.includes('"receipts" — ') && prompt.includes('«Наличные» (RUB) — выписок не будет') &&
+      prompt.includes('«Синий банк» (RUB)') && !prompt.includes('Старая таблица') && prompt.includes('#/receipt/') && !/"(entries|checks|balances|notes|rates)"/.test(prompt),
+    `${prompt.length} знаков`,
+  )
+
+  // ── Буфер: отказал, пуст, не JSON.
+  const paste = async (clip) => {
+    await run(`window.__clip = ${JSON.stringify(clip)}`)
+    await press('Вставить ответ')
+    await sleep(500)
+    return screen()
+  }
+  const refused = await paste(null)
+  const blank = await paste('')
+  check(
+    'буфер не дали или он пуст — сказано словами, поле на месте',
+    has(refused, 'Браузер не дал прочитать буфер') && has(blank, 'Буфер пуст') && (await run(`Boolean(${FIELD})`)),
+    `${line(refused, 'буфер')} / ${line(blank, 'буфер')}`,
+  )
+  const broken = await paste('вот ваш чек')
+  check('не JSON — та же ошибка, что у выписки', has(broken, 'Это не JSON'), line(broken, 'JSON'))
+  await press('Закрыть')
+
+  // ── Чек за наличные: сводка сразу, операция есть, экран остаётся.
+  const file = (account, shop, total) => JSON.stringify({
+    format: 'zloty-import',
+    version: 1,
+    receipts: [{ shop, date: '2026-09-24', time: '18:00', account, total, category: 'Транспорт', lines: [{ text: 'ХЛЕБ', sum: total, goods: 'Хлеб и выпечка' }] }],
+  })
+  const plan = await paste(`Готово!\n\`\`\`json\n${file('Наличные', 'Булочная «Шаг»', 71)}\n\`\`\`\nВсё сошлось.`)
+  check('«Вставить ответ» — сразу сводка: «1 чек, 1 запись»', /Добавится:[^\n]*1 чек, 1 запись/.test(plan), line(plan, 'Добавится:'))
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  const written = await screen()
+  check(
+    'после «Загрузить» экран остаётся: «Чек записан», «Ещё чек», об ожидании ни слова',
+    (await hash()) === '#/receipts' && has(written, 'Чек записан') && has(written, 'Ещё чек') && !has(written, 'Чеках без операции'),
+    line(written, 'Чек записан'),
+  )
+  await link('К «Операциям»')
+  const entries = await screen()
+  check('операция по чеку — в «Операциях»', has(entries, 'чек · Булочная «Шаг»'), line(entries, 'Булочная'))
+
+  // ── Чек по карте: операции нет — сказано, где он ждёт. Заодно — вставка руками.
+  await go('/receipts')
+  await type(FIELD, file('Синий банк', 'Ларёк «Шаг»', 72))
+  await back()
+  const asked = await asking()
+  await answer('Остаться')
+  check('ответ в поле — «Назад» спрашивает, «Остаться» — текст на месте', asked && String(await run(`${FIELD}?.value`)).includes('Ларёк'), String(asked))
+  await press('Разобрать')
+  await sleep(500)
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  const waiting = await screen()
+  check('чек лёг без операции — сказано, что он ждёт на «Месяце»', has(waiting, 'Чек записан') && has(waiting, 'он ждёт в «Чеках без операции» на «Месяце»'), line(waiting, 'ждёт'))
+  await press('Ещё чек')
+  check('«Ещё чек» — снова шаги, поле пустое', (await run(`${FIELD}?.value`)) === '')
+  await type(FIELD, 'начало ответа')
+  await back()
+  await answer('Уйти без сохранения')
+  check('«Уйти без сохранения» — ушли', (await hash()) !== '#/receipts', await hash())
+
+  // ── Пометки «Выписок не будет» ни у кого — экран говорит, что чек подождёт.
+  await put({ accounts: [{ id: CASH, order: 1, name: 'Наличные', currency: 'RUB', kind: 'savings' }] })
+  await go('/receipts')
+  const unmarked = await screen()
+  check('ни у одного счёта нет «Выписок не будет» — сказано, со ссылкой на справочник',
+    has(unmarked, 'чек будет ждать выписку') && (await run(`Boolean(document.querySelector('.basis a[href="#/books"]'))`)),
+    line(unmarked, 'Ни у одного'))
+  await go('/import')
+  check('«Загрузить выписку» ведёт на «Чек»', await run(`Boolean(document.querySelector('.import a[href="#/receipts"]'))`))
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+}
+
+/**
  * «Корзина» на «Месяце» (Р-66), на ширине телефона 360 px. Два чека одной
  * сети в августе и сентябре с молоком по разной цене и один — другой сети
  * в мае: вне окна частых товаров, но в цене за всё время. Сентябрь —
@@ -4763,6 +4930,15 @@ async function demoScenario() {
   check('демо: операция этого чека — своей долей, «по чеку» (Р-69)', /своя доля .+ · Кафе «Одуванчик», комната «Боря, Вера» · по чеку/.test(cafe), line(cafe, 'по чеку'))
 
   await foundInDemo()
+
+  await go('/receipts')
+  await sleep(300)
+  const steps = await screen()
+  check(
+    'демо: экран «Чек» с шагами, вместо поля — «В демо импорта нет» (Р-104)',
+    has(steps, '1. Скопируйте промпт') && has(steps, 'В демо импорта нет') && !(await run(`Boolean(document.querySelector('.import__text'))`)),
+    line(steps, 'В демо'),
+  )
 
   await go('/settings')
   await sleep(500)
@@ -6587,7 +6763,7 @@ const PARTS = {
   // «Поездка» считает чеки, которые ждут после «Корзины»; сверке счёта нужны её наличные,
   // «Что принесла выписка» помнит получателя из «Разобрать».
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
-  leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario],
+  leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario, receiptScreenScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
   tabs: [seedRecords, seedDebts, twoTabsScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.

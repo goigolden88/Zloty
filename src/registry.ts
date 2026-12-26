@@ -68,6 +68,7 @@ import {
   RECEIPT_FORMS,
   receiptKeys,
   receiptsImportSpec,
+  receiptsOnlySpec,
   receiptsSpecs,
   type ReceiptsImportData,
 } from './modules/receipts/import.ts'
@@ -420,4 +421,16 @@ export function importPrompt(data: Data, day: DateStr, address?: string): string
     [...ledgerSpecs(ledger, lastDays), ...receiptsSpecs(data, address), ...capitalSpecs(data)],
     day,
   )
+}
+
+/**
+ * Короткий промпт экрана «Чек» (Р-104): только раздел чеков. Его хранят
+ * в проекте ИИ и шлют к нему одни фото, поэтому ничего, что стареет за дни.
+ */
+export function receiptPrompt(
+  data: Pick<Data, 'accounts' | 'categories' | 'goodsCategories'>,
+  day: DateStr,
+  address?: string,
+): string {
+  return importing.buildPrompt([receiptsOnlySpec(data, address)], day)
 }

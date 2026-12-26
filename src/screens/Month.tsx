@@ -36,6 +36,7 @@ import {
   withoutGoneEntries,
 } from '../summary/receipt-links.ts'
 import { ownLines, paidByOthers } from '../summary/receipt-split.ts'
+import { receiptAccounts } from '../modules/receipts/import.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { incomeNotEntered, type RecurringData } from '../modules/ledger/recurring.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
@@ -317,6 +318,19 @@ function Report({
           →
         </button>
       </div>
+
+      {/* Вносят каждый день, отчёт читают раз в месяц (Р-104): кнопки — раньше
+          предупреждения о сроке, оно бывает в пол-экрана. */}
+      {receiptAccounts(accounts).length > 0 && (
+        <div className="row row--wrap enter-row">
+          <Link className="btn btn--primary" to="/entries?add=1">
+            Внести трату
+          </Link>
+          <Link className="btn" to="/receipts">
+            Чек
+          </Link>
+        </div>
+      )}
 
       <RunningNote running={report.running} recorded={recorded} />
       <PausedNote paused={paused} none={recorded === null} />
