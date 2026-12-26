@@ -348,15 +348,23 @@ export function coveredSpans(totals: readonly Entry[], month: string): { from: s
   return spans
 }
 
+/**
+ * Дни месяца под расходными итогами. Период сперва обрезается месяцем и только
+ * потом перебирается: у итога с опечаткой в годе — с 1026-го вместо 2026-го —
+ * дней сотни тысяч, а форма такой записать разрешает (Р-101).
+ */
 function coveredDates(totals: readonly Entry[], month: string): Set<string> {
   const days = new Set<string>()
+  const first = `${month}-01`
+  const last = lastDayOf(month)
 
   for (const total of totals) {
     const period = total.period
     if (!period || total.kind !== 'expense') continue
-    for (const day of periodDays({ from: period.from, to: period.to })) {
-      if (day.startsWith(`${month}-`)) days.add(day)
-    }
+    const from = period.from > first ? period.from : first
+    const to = period.to < last ? period.to : last
+    // Месяца не задевает — `from` позже `to`, и дней нет.
+    for (const day of periodDays({ from, to })) days.add(day)
   }
 
   return days
