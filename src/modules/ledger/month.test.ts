@@ -5,6 +5,8 @@ import {
   againstUsual,
   barTitle,
   basisWords,
+  coveredSpans,
+  daysCoveredBy,
   DAYS_IN_MONTH,
   deltaWords,
   droppedWords,
@@ -21,6 +23,7 @@ import {
   onlyShareNote,
   overUsual,
   OVER_USUAL_MIN,
+  ownsMonth,
   perMonth,
   provisional,
   RATE_DATES_MAX,
@@ -1264,5 +1267,64 @@ describe('период владеет месяцем по большинству
   it('итог по доходу расход месяца не прячет', () => {
     const income = [entry({ kind: 'income', amount: 100, period: { from: '2026-09-01', to: '2026-09-30' } })]
     expect(monthReport(data(income), '2026-09').coveredDays).toBe(0)
+  })
+})
+
+describe('дни месяца под итогами периодов (Р-20)', () => {
+  const total = (from: string, to: string) => entry({ kind: 'expense', amount: 100, period: { from, to } })
+  /** Все три ответа о накрытых днях разом: они обязаны сходиться. */
+  const covered = (month: string, ...totals: Entry[]) => ({
+    days: daysCoveredBy(totals, month),
+    spans: coveredSpans(totals, month),
+    owns: ownsMonth(totals, month),
+  })
+
+  it.each([
+    ['внутри месяца', '2026-09-05', '2026-09-08', 4, '2026-09-05', '2026-09-08', false],
+    ['один день', '2026-09-05', '2026-09-05', 1, '2026-09-05', '2026-09-05', false],
+    ['ровно месяц', '2026-09-01', '2026-09-30', 30, '2026-09-01', '2026-09-30', true],
+    ['заходит с начала', '2026-08-20', '2026-09-03', 3, '2026-09-01', '2026-09-03', false],
+    ['заходит с конца', '2026-09-11', '2026-10-05', 20, '2026-09-11', '2026-09-30', true],
+    ['накрывает целиком', '2026-07-15', '2026-11-15', 30, '2026-09-01', '2026-09-30', true],
+  ])('период %s', (_, from, to, days, first, last, owns) => {
+    expect(covered('2026-09', total(from, to))).toEqual({ days, spans: [{ from: first, to: last }], owns })
+  })
+
+  it.each([
+    ['давно до', '2026-05-01', '2026-06-30'],
+    ['сильно после', '2026-11-01', '2026-12-31'],
+    ['встык до', '2026-08-01', '2026-08-31'],
+    ['встык после', '2026-10-01', '2026-10-31'],
+  ])('период мимо месяца, %s — дней нет', (_, from, to) => {
+    expect(covered('2026-09', total(from, to))).toEqual({ days: 0, spans: [], owns: false })
+  })
+
+  it('два периода внахлёст — объединение, порознь — два отрезка', () => {
+    expect(covered('2026-09', total('2026-09-08', '2026-09-20'), total('2026-08-25', '2026-09-10'))).toEqual({
+      days: 20,
+      spans: [{ from: '2026-09-01', to: '2026-09-20' }],
+      owns: true,
+    })
+    expect(covered('2026-09', total('2026-09-29', '2026-10-10'), total('2026-08-25', '2026-09-02'))).toEqual({
+      days: 4,
+      spans: [
+        { from: '2026-09-01', to: '2026-09-02' },
+        { from: '2026-09-29', to: '2026-09-30' },
+      ],
+      owns: false,
+    })
+  })
+
+  it('февраль високосного года — двадцать девять дней, обычного — двадцать восемь', () => {
+    const long = total('2027-12-01', '2028-04-30')
+    expect(covered('2028-02', long)).toEqual({ days: 29, spans: [{ from: '2028-02-01', to: '2028-02-29' }], owns: true })
+    expect(daysCoveredBy([total('2025-12-01', '2026-04-30')], '2026-02')).toBe(28)
+  })
+
+  it.each(['0202-12-01', '1026-12-01'])('опечатка в годе, с %s, — тот же ответ, что с 2020 года', (from) => {
+    for (const month of ['2026-08', '2026-09', '2026-10']) {
+      expect(covered(month, total(from, '2026-09-20'))).toEqual(covered(month, total('2020-12-01', '2026-09-20')))
+    }
+    expect(covered('2026-09', total(from, '2026-09-20')).days).toBe(20)
   })
 })
