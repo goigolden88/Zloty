@@ -8,14 +8,19 @@ import {
   draftOf,
   draftOfFields,
   editEntry,
+  emptied,
   entriesOfMonth,
   entryProblem,
   entryTogether,
   fieldsOf,
+  fieldsOfRecent,
+  frequentCategories,
   makeEntry,
   offeredAccountId,
+  recentEntries,
   toAmountAfter,
   type EntryData,
+  type EntryFields,
 } from '../modules/ledger/entries.ts'
 import {
   dueThisMonth,
@@ -72,6 +77,8 @@ export function Entries() {
   const receipts = useReceipts()
   const [month, setMonth] = useState(() => monthOf(today()))
   const [adding, setAdding] = useState(false)
+  // «Записать и ещё» (Р-106): форма открывается заново с прежними счётом и датой.
+  const [again, setAgain] = useState<{ round: number; fields: EntryFields } | null>(null)
   // Удалили в другом окне — форма остаётся и спрашивает сама (Р-102).
   const [editing, setEditing] = useState<Entry | null>(null)
   const [query, setQuery] = useState('')
@@ -169,14 +176,17 @@ export function Entries() {
             <EntryForm
               // Форма помнит своё состояние: без ключа «Изменить» на другой
               // записи открыло бы её с прежними значениями.
-              key={editing?.id ?? 'new'}
+              key={editing?.id ?? `new${again?.round ?? 0}`}
               ledger={ledger.data}
               entries={entries.all}
               month={month}
               record={editing}
+              carried={editing ? null : (again?.fields ?? null)}
+              onMore={(fields) => setAgain((was) => ({ round: (was?.round ?? 0) + 1, fields }))}
               onDone={() => {
                 setAdding(false)
                 setEditing(null)
+                setAgain(null)
               }}
             />
           ) : (
@@ -965,6 +975,8 @@ function EntryForm({
   entries,
   month,
   record,
+  carried,
+  onMore,
   onDone,
 }: {
   ledger: LedgerData
@@ -972,6 +984,10 @@ function EntryForm({
   month: string
   /** Запись, которую правят. Null — вносят новую. */
   record: Entry | null
+  /** С чего начать новую после «Записать и ещё». Null — с предложенного. */
+  carried: EntryFields | null
+  /** «Записать и ещё» записало: с чего начать следующую. */
+  onMore: (fields: EntryFields) => void
   onDone: () => void
 }) {
   const offered = active(ledger.accounts)
@@ -984,7 +1000,7 @@ function EntryForm({
   // Один раз, при открытии: предложенное зависит от месяца на экране и последней
   // операции, а набранное сравнивается с тем, с чем форма открылась (Р-97).
   const [start] = useState(() =>
-    fieldsOf(record ? draftOf(record, decimalsOf(record.money.currency), decimalsOf(record.toMoney?.currency)) : null, {
+    carried ?? fieldsOf(record ? draftOf(record, decimalsOf(record.money.currency), decimalsOf(record.toMoney?.currency)) : null, {
       accountId: offeredAccountId(offered, entries, madeByReceipt),
       date: monthOf(today()) === month ? today() : `${month}-01`,
       ...monthPeriod(month),
@@ -1005,6 +1021,8 @@ function EntryForm({
   const [special, setSpecial] = useState(start.special)
   const [forMonth, setForMonth] = useState(start.forMonth)
   const [note, setNote] = useState(start.note)
+  /** «Ещё»: редкие поля. Заполнены у правимой — раскрыто сразу; прошлый раз не помнится. */
+  const [rare, setRare] = useState(start.special || start.forMonth !== '')
   const [error, setError] = useState('')
   // О каких датах спросили (Р-99, Р-101): поменяли любую — вопроса больше нет.
   const [asked, setAsked] = useState('')
@@ -1015,14 +1033,20 @@ function EntryForm({
   const oddField = useRef<HTMLInputElement>(null)
   const oddEnd = question !== null && 'field' in question && question.field === 'to'
   const { busy, once } = useOnce()
+  /** Новая записана: тап, успевший до закрытия формы, второй не заведёт. */
+  const written = useRef(false)
 
+  const account = ledger.accounts.find((each) => each.id === accountId)
   const accounts = choicesWith(offered, ledger.accounts, record?.accountId, ACCOUNT_WORDS)
   const toAccounts = choicesWith(offered, ledger.accounts, record?.toAccountId, ACCOUNT_WORDS)
   /** Валюта «Сколько пришло»: счета перевода — в разных (Р-79). Иначе поля нет. */
   const arrival = kind === 'transfer' ? arrivalCurrency(ledger.accounts, accountId, toAccountId) : null
   const side: Category['side'] = kind === 'income' ? 'income' : 'expense'
+  const ofSide = activeCategories(ledger.categories, side)
+  const frequent = frequentCategories(ofSide, side, entries, madeByReceipt)
+  const recent = record ? [] : recentEntries({ accounts: offered, categories: active(ledger.categories) }, entries, madeByReceipt)
   const categories = choicesWith(
-    activeCategories(ledger.categories, side),
+    ofSide,
     ledger.categories,
     // Своя категория — только у своего вида: расходной у дохода не бывает.
     record?.kind === kind ? record.categoryId : undefined,
@@ -1041,6 +1065,37 @@ function EntryForm({
     chooseKind(record && (record.period || record.kind !== 'transfer') ? record.kind : 'expense')
   }
 
+  /** Тап по недавней: заполняет, а не записывает (Р-106) — сумму ещё можно поправить. */
+  function fill(entry: Entry) {
+    const next = fieldsOfRecent(entry, decimalsOf(entry.money.currency), start)
+    setKind(next.kind)
+    setTotal(next.total)
+    setAccountId(next.accountId)
+    setToAccountId(next.toAccountId)
+    setAmount(next.amount)
+    setToAmount(next.toAmount)
+    setDate(next.date)
+    setCategoryId(next.categoryId)
+    setSpecial(next.special)
+    setForMonth(next.forMonth)
+    setNote(next.note)
+    setError('')
+    setAsked('')
+  }
+
+  /** «кофе · 18,00 ₪ · Кафе»; с двух счетов одинаковые — со счётом, иначе их не различить. */
+  function recentText(entry: Entry): string {
+    const text = (each: Entry) => [each.note, money(ledger, each), categoryName(ledger, each.categoryId)].filter(Boolean).join(' · ')
+    const twin = recent.some((each) => each.id !== entry.id && text(each) === text(entry))
+    return twin ? `${text(entry)} · ${accountName(ledger, entry.accountId)}` : text(entry)
+  }
+
+  /** Расход или доход, а не перевод и не итог: форма короткая, подписи — слева, с недавними (Р-106). */
+  const everyday = !total && kind !== 'transfer'
+  const aside = everyday ? 'field entry-aside' : 'field'
+
+  const hiddenRare = [special && kind === 'expense' && 'особая трата', forMonth && `за ${forMonth}`].filter(Boolean).join(', ')
+
   const data: EntryData = {
     accounts: ledger.accounts,
     currencies: ledger.currencies,
@@ -1048,7 +1103,7 @@ function EntryForm({
     entries,
   }
 
-  const draft = draftOfFields({
+  const fields: EntryFields = {
     kind,
     total,
     accountId,
@@ -1064,13 +1119,19 @@ function EntryForm({
     special,
     forMonth,
     note,
-  })
+  }
+  const draft = draftOfFields(fields)
   const edited = useEdited(FORM.entry, 'entries', record, draft, onDone)
   // «Либо итог, либо операции» у правки проверяется после слияния с базой,
   // а не по черновику (Р-102), — поэтому здесь записей для сверки нет.
   const alone: EntryData = { ...data, entries: [] }
 
-  async function save(sure = false, revive = false) {
+  /** Какой кнопкой записывали, когда форма спросила о дате: «Записать всё равно» продолжает её. */
+  const [askedMore, setAskedMore] = useState(false)
+
+  /** `more` — «Записать и ещё»: новая записывается, форма остаётся для следующей (Р-106). */
+  async function save({ sure = false, revive = false, more = false } = {}) {
+    setAskedMore(more)
     const odd = oddDate()
     // Дата, которой не прочесть, — раньше проверок формы: период с такого года
     // задел бы все операции счёта, и форма ругалась бы на них, а не на год.
@@ -1086,8 +1147,10 @@ function EntryForm({
     // Не записалось — форма остаётся с введённым, кнопка снова доступна.
     await once(async () => {
       if (!edited.opened) {
+        if (written.current) return
         await db.put('entries', result.entry)
-        return onDone()
+        written.current = true
+        return more ? onMore(emptied(fields)) : onDone()
       }
       const done = await edited.save(
         {
@@ -1112,8 +1175,8 @@ function EntryForm({
   }
 
   return (
-    <div className="form">
-      <label className="field">
+    <div className="form entry-form">
+      <label className={aside}>
         Что вносим
         <select
           value={total ? 'period' : kind}
@@ -1140,7 +1203,58 @@ function EntryForm({
         </label>
       )}
 
+      {everyday && recent.length > 0 && (
+        <div className="field" role="group" aria-label="Недавние">
+          Недавние
+          <div className="chips">
+            {recent.map((each) => (
+              <button key={each.id} type="button" className="chip" onClick={() => fill(each)}>
+                {recentText(each)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <label className="field">
+        Сумма{account && `, ${account.currency}`}
+        <input
+          value={amount}
+          onChange={(event) => setAmount(event.target.value)}
+          placeholder="1234,56"
+          inputMode="decimal"
+          autoFocus
+        />
+      </label>
+
+      {kind !== 'transfer' && (
+        <div className="field" role="group" aria-label="Категория">
+          Категория{total && ' — если она известна'}
+          <div className="chips">
+            {frequent.map((each) => (
+              <button
+                key={each.id}
+                type="button"
+                className={each.id === categoryId ? 'chip chip--on' : 'chip'}
+                aria-pressed={each.id === categoryId}
+                onClick={() => setCategoryId(each.id)}
+              >
+                {each.name}
+              </button>
+            ))}
+            <select aria-label="Категория списком" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+              <option value="">{total ? '— по категориям не разложено —' : '— не выбрана —'}</option>
+              {categories.map((each) => (
+                <option key={each.id} value={each.id}>
+                  {each.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      <label className={aside}>
         {kind === 'transfer' ? 'Откуда' : 'Счёт'}
         <select value={accountId} onChange={(event) => setAccountId(event.target.value)}>
           {accounts.map((each) => (
@@ -1174,17 +1288,6 @@ function EntryForm({
         </label>
       )}
 
-      <label className="field">
-        Сумма в валюте счёта
-        <input
-          value={amount}
-          onChange={(event) => setAmount(event.target.value)}
-          placeholder="1234,56"
-          inputMode="decimal"
-          autoFocus
-        />
-      </label>
-
       {arrival && (
         <label className="field">
           Сколько пришло, {arrival} — если известно
@@ -1205,57 +1308,59 @@ function EntryForm({
           </label>
         </div>
       ) : (
-        <label className="field">
+        <label className={aside}>
           Дата
           <input ref={oddField} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
         </label>
       )}
 
-      {kind !== 'transfer' && (
-        <label className="field">
-          Категория{total && ' — если она известна'}
-          <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
-            <option value="">{total ? '— по категориям не разложено —' : '— не выбрана —'}</option>
-            {categories.map((each) => (
-              <option key={each.id} value={each.id}>
-                {each.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-
-      {kind === 'expense' && (
+      {/* У итога «особый» — не редкость, а половина разбивки: в «Ещё» не прячется. */}
+      {total && kind === 'expense' && (
         <>
           <label className="check">
             <input type="checkbox" checked={special} onChange={(event) => setSpecial(event.target.checked)} />
-            {total ? 'Итог особых трат за период' : 'Особая трата: в обычный месяц не идёт'}
+            Итог особых трат за период
           </label>
-          {total && (
-            <p className="muted">
-              Лист прежней таблицы делит период на обычные и особые траты. Внесите их двумя итогами:
-              обычный — без пометки, особый — с ней. Иначе «обычный месяц» на истории окажется завышен
-              на все особые траты.
-            </p>
-          )}
+          <p className="muted">
+            Лист прежней таблицы делит период на обычные и особые траты. Внесите их двумя итогами:
+            обычный — без пометки, особый — с ней. Иначе «обычный месяц» на истории окажется завышен
+            на все особые траты.
+          </p>
         </>
       )}
 
-      {!total && (
+      <div className="entry-note">
         <label className="field">
-          За какой месяц — если платёж не за этот
-          <input
-            value={forMonth}
-            onChange={(event) => setForMonth(event.target.value)}
-            placeholder="2026-08"
-          />
+          Заметка
+          <input value={note} onChange={(event) => setNote(event.target.value)} />
         </label>
-      )}
+        {!total && (
+          <button type="button" className={rare ? 'chip chip--on' : 'chip'} aria-expanded={rare} onClick={() => setRare(!rare)}>
+            Ещё
+          </button>
+        )}
+      </div>
 
-      <label className="field">
-        Заметка
-        <input value={note} onChange={(event) => setNote(event.target.value)} />
-      </label>
+      {!total && rare && (
+        <>
+          {kind === 'expense' && (
+            <label className="check">
+              <input type="checkbox" checked={special} onChange={(event) => setSpecial(event.target.checked)} />
+              Особая трата: в обычный месяц не идёт
+            </label>
+          )}
+          <label className="field">
+            За какой месяц — если платёж не за этот
+            <input
+              value={forMonth}
+              onChange={(event) => setForMonth(event.target.value)}
+              placeholder="2026-08"
+            />
+          </label>
+        </>
+      )}
+      {/* Свёрнутое не пропадает молча: заполненное названо. */}
+      {!total && !rare && hiddenRare && <p className="basis">В «Ещё»: {hiddenRare}</p>}
 
       {record ? (
         <p className="muted">
@@ -1264,41 +1369,53 @@ function EntryForm({
           удалить её и внести заново.
         </p>
       ) : (
-        <p className="muted">
-          Руками вносите только то, чего не будет в выписке: наличные и итоги прежней таблицы. Внесённая
-          руками операция и она же из выписки не склеятся — выйдет двойная запись.
-        </p>
+        // «Выписок не будет» — вписать дважды неоткуда, и предупреждать не о чем.
+        !account?.cash && (
+          <p className="muted">
+            Руками вносите только то, чего не будет в выписке: наличные и итоги прежней таблицы. Внесённая
+            руками операция и она же из выписки не склеятся — выйдет двойная запись.
+          </p>
+        )
       )}
 
-      {error && <p className="error">{error}</p>}
-      <EditedNote
-        result={edited.result}
-        names={ENTRY_NAMES}
-        // О необычной дате уже ответили — второй раз не спрашивать.
-        onRevive={() => void save(asked === dates, true)}
-        onClose={edited.close}
-      />
-
-      {question ? (
-        <OddDate
-          question={question}
-          busy={busy}
-          onFix={() => {
-            setAsked('')
-            oddField.current?.focus()
-          }}
-          onWrite={() => void save(true)}
+      {/* Низ формы всегда на виду, поэтому и ответы — в нём: иначе «Записать»
+          нажали бы, а причина отказа осталась ниже экрана. */}
+      <div className="entry-foot">
+        {error && <p className="error">{error}</p>}
+        <EditedNote
+          result={edited.result}
+          names={ENTRY_NAMES}
+          // О необычной дате уже ответили — второй раз не спрашивать.
+          onRevive={() => void save({ sure: asked === dates, revive: true })}
+          onClose={edited.close}
         />
-      ) : (
-        <div className="form__actions">
-          <button type="button" className="btn" onClick={onDone}>
-            Отмена
-          </button>
-          <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
-            {record ? 'Сохранить' : 'Записать'}
-          </button>
-        </div>
-      )}
+
+        {question ? (
+          <OddDate
+            question={question}
+            busy={busy}
+            onFix={() => {
+              setAsked('')
+              oddField.current?.focus()
+            }}
+            onWrite={() => void save({ sure: true, more: askedMore })}
+          />
+        ) : (
+          <div className="form__actions">
+            <button type="button" className="btn" onClick={onDone}>
+              Отмена
+            </button>
+            {!record && (
+              <button type="button" className="btn entry-more" disabled={busy} onClick={() => void save({ more: true })}>
+                Записать и ещё
+              </button>
+            )}
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
+              {record ? 'Сохранить' : 'Записать'}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

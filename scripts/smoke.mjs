@@ -587,17 +587,36 @@ async function scenario() {
     line(afterRecurring, '600,00'),
   )
 
+  // Первая трата руками (Р-106): недавних ещё нет — регулярная не в счёт, — и на
+  // телефоне «Записать» видна сразу. Категория — кнопкой, заранее не выбрана.
+  await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 2, mobile: true })
   await act(`byText('button', 'Внести').click();`)
   await sleep(500)
+  const quick = await run(`(() => {
+    scrollTo(0, 0);
+    const button = (label) => [...document.querySelectorAll('.form button')].find((el) => el.textContent.trim() === label);
+    const floor = document.querySelector('.tabs').getBoundingClientRect().top;
+    return {
+      recent: Boolean(document.querySelector('.form [aria-label="Недавние"]')),
+      seen: button('Записать').getBoundingClientRect().bottom <= floor,
+      date: document.querySelector('.form input[type="date"]').getBoundingClientRect().bottom <= button('Записать').getBoundingClientRect().top,
+      chosen: document.querySelectorAll('.form [aria-pressed="true"]').length,
+      rare: [...document.querySelectorAll('.form .check')].length,
+      wide: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      low: [...document.querySelectorAll('.form button')].filter((el) => el.getBoundingClientRect().height < 44).length,
+    };
+  })()`)
+  check(
+    'новая операция на 360×740 без недавних: «Записать», счёт и дата видны без прокрутки, «Ещё» свёрнуто, категория не выбрана (Р-106)',
+    quick !== null && !quick.recent && quick.seen && quick.date && quick.chosen === 0 && quick.rare === 0 && quick.wide === 0 && quick.low === 0,
+    JSON.stringify(quick),
+  )
   await act(`
-    const amount = document.querySelector('input[placeholder="1234,56"]');
-    set(amount, '500');
-    const category = [...document.querySelectorAll('select')].find((each) =>
-      [...each.options].some((option) => option.textContent.trim() === 'Еда'));
-    set(category, [...category.options].find((option) => option.textContent.trim() === 'Еда').value);
-    category.dispatchEvent(new Event('change', { bubbles: true }));
+    set(document.querySelector('input[placeholder="1234,56"]'), '500');
+    [...document.querySelectorAll('.form .chip')].find((el) => el.textContent.trim() === 'Еда').click();
   `)
   await sleep(300)
+  await send('Emulation.clearDeviceMetricsOverride')
   await act(`byText('button', 'Записать').click();`)
   await sleep(700)
   const withEntry = await screen()
@@ -2852,7 +2871,7 @@ async function oddSnapshotScenario(netNow, netBefore) {
   await act(`
     set(document.querySelector('input[placeholder="1234,56"]'), '70');
     set(${DATE_FIELD}, '2062-12-24');
-    const category = [...document.querySelectorAll('.form label')].find((el) => el.textContent.trim().startsWith('Категория')).querySelector('select');
+    const category = [...document.querySelectorAll('.form .field')].find((el) => el.textContent.trim().startsWith('Категория')).querySelector('select');
     set(category, category.options[1].value);
     category.dispatchEvent(new Event('change', { bubbles: true }));
   `)
@@ -5220,9 +5239,11 @@ async function tripScenario() {
   await sleep(400)
   const first = await run(accountOf)
   check('операции из чеков счёт формы не меняют', first !== '' && !first.includes('₪'), first)
+  const formText = async () => flat(String(await run(`document.querySelector('.form')?.innerText ?? ''`)))
+  const [rubles, WARNING] = [await formText(), 'чего не будет в выписке']
   await act(`
     const pick = (label, start) => {
-      const select = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith(label)).querySelector('select');
+      const select = [...document.querySelectorAll('.form .field')].find((el) => el.textContent.trim().startsWith(label)).querySelector('select');
       set(select, [...select.options].find((el) => el.textContent.trim().startsWith(start)).value);
       select.dispatchEvent(new Event('change', { bubbles: true }));
     };
@@ -5232,6 +5253,12 @@ async function tripScenario() {
     set(document.querySelector('.form input[type="date"]'), '2026-09-22');
   `)
   await sleep(300)
+  const shekels = await formText()
+  check(
+    'сменили счёт — подпись суммы называет его валюту; «Выписок не будет» — предупреждения о выписке нет (Р-106)',
+    has(rubles, 'Сумма, RUB') && has(rubles, WARNING) && has(shekels, 'Сумма, ILS') && !has(shekels, WARNING),
+    `${line(rubles, 'Сумма')} → ${line(shekels, 'Сумма')}, ${line(shekels, WARNING)}`,
+  )
   await act(`byText('button', 'Записать').click();`)
   await sleep(900)
   await act(`byText('button', 'Внести').click();`)
@@ -6625,6 +6652,107 @@ async function oddTotalScenario() {
   check('у операции второе нажатие — «Точно удалить», «насовсем» нет', sure.includes('Точно удалить') && !sure.includes('насовсем'), sure.replace(/\s+/g, ' '))
 }
 
+/**
+ * Трата руками за четыре касания (Р-106): недавняя заполняет форму, а не
+ * записывает; «Записать и ещё» двойным тапом — одна операция, счёт и дата
+ * остаются; чего в недавних быть не должно, там нет; у правки — все поля.
+ */
+async function quickEntryScenario() {
+  const { asking, back, answer, open, press, row, input, type, valueOf, all } = leaveTools()
+  const [SUM, NOTE] = [input('Сумма'), input('Заметка')]
+  const DATE = `document.querySelector('.form input[type="date"]')`
+  const RECENT = `document.querySelector('.form [aria-label="Недавние"]')`
+  const recent = async () => String(await run(`[...(${RECENT}?.querySelectorAll('button') ?? [])].map((el) => el.textContent.trim()).join(' | ')`)).replace(/ /g, ' ')
+  const pressed = () => run(`[...document.querySelectorAll('.form [aria-pressed="true"]')].map((el) => el.textContent.trim()).join(', ')`)
+  const account = () => run(`${input('Счёт').replace("querySelector('input')", "querySelector('select')")}.selectedOptions[0].textContent.trim()`)
+  const chip = (text) => act(`[...document.querySelectorAll('.form .chip')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(text)})).click();`)
+  const tea = async () => (await all('entries')).filter((each) => !each.deleted && each.note === 'прогон: чай')
+
+  // ── «Записать и ещё» двойным тапом: одна операция, форма пуста, счёт и дата прежние.
+  await open('/entries')
+  await press('Внести')
+  const seeded = await recent()
+  check(
+    'в «Недавних» — внесённое руками; выписки, регулярной и перевода нет (Р-106)',
+    has(seeded, '500,00 ₽ · Еда') && has(seeded, 'Кэшбэк') && !has(seeded, '600,00') && !has(seeded, '120,50') && !has(seeded, '5 000,00'),
+    seeded,
+  )
+  await act(`
+    const list = [...document.querySelectorAll('.form select')].find((each) => [...each.options].some((option) => option.textContent.startsWith('Наличные')));
+    set(list, [...list.options].find((option) => option.textContent.startsWith('Наличные')).value);
+    list.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await type(DATE, '2026-09-23')
+  await type(SUM, '18')
+  await type(NOTE, 'прогон: чай')
+  await chip('Еда')
+  await sleep(300)
+  await act(`const button = byText('button', 'Записать и ещё'); button.click(); button.click();`)
+  await sleep(900)
+  const next = { made: (await tea()).length, sum: await valueOf(SUM), note: await valueOf(NOTE), date: await valueOf(DATE), account: await account(), category: await pressed() }
+  check(
+    '«Записать и ещё» двойным тапом — одна операция; счёт и дата прежние, сумма, категория и заметка пусты',
+    next.made === 1 && next.sum === '' && next.note === '' && next.date === '2026-09-23' && String(next.account).startsWith('Наличные') && next.category === '',
+    JSON.stringify(next),
+  )
+  await back()
+  check('после «Записать и ещё» набирать нечего — «Назад» без вопроса', !(await asking()) && (await run('location.hash')) === '#/settings', await run('location.hash'))
+
+  // ── Вторая такая же — через «Недавние»: тап заполняет, но не пишет.
+  await open('/entries')
+  await press('Внести')
+  const day = await valueOf(DATE)
+  await chip('прогон: чай · 18,00')
+  await sleep(300)
+  const filled = { made: (await tea()).length, sum: await valueOf(SUM), note: await valueOf(NOTE), category: await pressed(), account: await account(), date: await valueOf(DATE) }
+  check(
+    'тап по недавней заполняет форму и ничего не записывает; дата — предложенная',
+    filled.made === 1 && filled.sum === '18' && filled.note === 'прогон: чай' && filled.category === 'Еда' && String(filled.account).startsWith('Наличные') && filled.date === day && day !== '2026-09-23',
+    JSON.stringify(filled),
+  )
+  await back()
+  const kept = await asking()
+  await answer('Остаться')
+  check('заполненное недавней — набранное: «Назад» спрашивает, «Остаться» — сумма на месте', kept && (await valueOf(SUM)) === '18', String(kept))
+  await act(`const button = byText('button', 'Записать'); button.click(); button.click();`)
+  await sleep(900)
+  const twice = await tea()
+  check(
+    'вторая трата — через «Недавние», двойной тап — одна запись, форма закрыта',
+    twice.length === 2 && twice.every((each) => each.money.amount === 1800 && each.accountId === CASH) && !(await run(`Boolean(document.querySelector('.form'))`)),
+    JSON.stringify(twice.map((each) => [each.date, each.money.amount])),
+  )
+  await press('Внести')
+  const once = await recent()
+  check('две одинаковые — одна строка в «Недавних», первой', once.startsWith('прогон: чай · 18,00 ₽ · Еда') && once.split('прогон: чай').length === 2, once)
+  await press('Отмена')
+
+  // ── «Ещё» и правка: заполненное раскрыто, недавних и «Записать и ещё» нет.
+  await press('Изменить', row('прогон: чай'))
+  const plain = await run(`document.querySelectorAll('.form .check').length`)
+  await press('Ещё')
+  await act(`document.querySelector('.form .check input').click();`)
+  await type(input('За какой месяц'), '2026-08')
+  await press('Сохранить')
+  await sleep(700)
+  await press('Изменить', row('особая'))
+  const editing = await run(`(() => {
+    const labels = [...document.querySelectorAll('.form button')].map((el) => el.textContent.trim());
+    return {
+      special: document.querySelector('.form .check input')?.checked ?? null,
+      more: labels.includes('Записать и ещё'),
+      recent: Boolean(${RECENT}),
+      month: ${input('За какой месяц')}?.value ?? null,
+    };
+  })()`)
+  check(
+    'правка: «Ещё» свёрнуто, пока пусто, и раскрыто, когда заполнено; недавних и «Записать и ещё» нет',
+    plain === 0 && editing?.special === true && editing.month === '2026-08' && !editing.more && !editing.recent,
+    JSON.stringify({ plain, editing }),
+  )
+  await press('Отмена')
+}
+
 // ─── Начало части ──────────────────────────────────────────────────────────
 
 /*
@@ -6854,6 +6982,7 @@ const PARTS = {
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
   leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario, receiptScreenScenario, foreignReceiptScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
+  quick: [seedRecords, quickEntryScenario],
   tabs: [seedRecords, seedDebts, twoTabsScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],
