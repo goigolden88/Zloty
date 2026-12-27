@@ -326,6 +326,38 @@ describe('привязка чеков к операциям (Р-63, п. 6)', () 
     expect(again.changed).toContainEqual({ count: 1, forms: ['чек', 'чека', 'чеков'] })
   })
 
+  it('магазин записан иначе — «Уже есть», второй операции нет, а своя операция из базы находится (Р-105)', () => {
+    const bought = (account: string, shop: string, time?: string) => {
+      const file = JSON.parse(check(account, shop)) as { receipts: Record<string, unknown>[] }
+      Object.assign(file.receipts[0] ?? {}, { time })
+      return JSON.stringify(file)
+    }
+    const load = (text: string, data: Data) => {
+      const plan = planImport(text, data, ctx)
+      return { ...data, receipts: [...data.receipts, ...(plan.writes.receipts ?? [])], entries: [...data.entries, ...(plan.writes.entries ?? [])] }
+    }
+
+    const cashed = load(bought('Наличные', 'שופרסל דיל', '18:42'), base())
+    expect(cashed.entries).toHaveLength(1)
+    const again = planImport(bought('Наличные', 'Shufersal Deal', '18:42'), cashed, ctx)
+    expect(again.skipped).toBe(1)
+    expect(again.added).toEqual([])
+    expect(again.writes.entries ?? []).toEqual([])
+
+    // Времени нет у одного — похож, но решает человек: операция создаётся как обычно.
+    const alike = planImport(bought('Наличные', 'Shufersal Deal'), cashed, ctx)
+    expect(alike.writes.entries).toHaveLength(1)
+    expect(alike.notes?.map((each) => each.text)).toEqual(['похож на уже загруженный: 20.09.2026 18:42, שופרסל דיל'])
+
+    // Чек по карте ждёт, его операция уже в базе: узнанный по времени и итогу ищет её заново.
+    const waiting = load(bought('Синий банк', 'שופרסל דיל', '18:42'), base())
+    waiting.entries = [
+      { id: 'e1', updatedAt: AT, kind: 'expense', accountId: 'bank', money: { amount: 15000, currency: 'RUB' }, date: '2026-09-20', categoryId: 'food', ext: 'k' },
+    ]
+    const found = planImport(bought('Синий банк', 'Shufersal Deal', '18:42'), waiting, ctx)
+    expect(found.writes.receipts?.map((each) => [each.id, each.entryId])).toEqual([[waiting.receipts[0]?.id, 'e1']])
+  })
+
   it('та же выписка удалённую операцию не возвращает, и чек продолжает ждать', () => {
     const data = base()
     const first = planImport(statement, data, ctx)
