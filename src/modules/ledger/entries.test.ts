@@ -4,16 +4,22 @@ import { monthPeriod } from '../../shared/core/dates.ts'
 import {
   arrivalCurrency,
   arrivedAmount,
+  CATEGORY_CHIPS,
   draftOf,
   draftOfFields,
   editEntry,
+  emptied,
   entriesOfMonth,
   fieldsOf,
+  fieldsOfRecent,
+  frequentCategories,
   lastDayOn,
   makeEntry,
   monthRecorded,
   offeredAccountId,
   pausedIn,
+  RECENT_MAX,
+  recentEntries,
   recordedThrough,
   toAmountAfter,
   type EntryData,
@@ -85,6 +91,103 @@ describe('какой счёт предлагает форма новой зап�
   it('внесённых рукой нет — первый; счетов нет — пусто', () => {
     expect(offer([])).toBe(BANK.id)
     expect(offer([], [])).toBe('')
+  })
+})
+
+describe('недавние и частые категории (Р-106)', () => {
+  const [FOOD, CAFE, BUS] = ['cat-food', 'cat-cafe', 'cat-bus'].map((id) => ({ id, side: 'expense' as const }))
+  const PAY = { id: 'cat-pay', side: 'income' as const }
+  const offered = { accounts: [BANK, CASH], categories: [FOOD!, CAFE!, BUS!, PAY] }
+  const receipts = (entry: Entry) => entry.note === 'из чека'
+  const spent = (id: string, over: Partial<Entry> = {}): Entry => ({
+    id,
+    updatedAt: AT,
+    kind: 'expense',
+    accountId: CASH.id,
+    money: { amount: 1800, currency: 'RUB' },
+    date: '2026-09-10',
+    categoryId: 'cat-cafe',
+    note: 'кофе',
+    ...over,
+  })
+  const recent = (entries: Entry[]) => recentEntries(offered, entries, receipts).map((each) => each.id)
+
+  it('последние внесённые — первыми, не больше RECENT_MAX', () => {
+    const many = Array.from({ length: RECENT_MAX + 2 }, (_, at) => spent(`e${at}`, { money: { amount: 100 + at, currency: 'RUB' } }))
+    expect(recent(many)).toEqual(many.map((each) => each.id).reverse().slice(0, RECENT_MAX))
+  })
+
+  it('доход — тоже недавний', () => {
+    expect(recent([spent('a', { kind: 'income', categoryId: PAY.id })])).toEqual(['a'])
+  })
+
+  it('такая же — одна строка, последняя; другое хоть одно поле — своя', () => {
+    expect(recent([spent('a'), spent('b', { date: '2026-09-12' })])).toEqual(['b'])
+    for (const over of [
+      { accountId: BANK.id },
+      { categoryId: 'cat-food' },
+      { note: 'чай' },
+      { note: undefined },
+      { money: { amount: 1900, currency: 'RUB' } },
+    ]) {
+      expect(recent([spent('a'), spent('b', over)])).toEqual(['b', 'a'])
+    }
+  })
+
+  it.each<[string, Partial<Entry>]>([
+    ['из выписки', { ext: 'k' }],
+    ['регулярная', { recurringId: 'r' }],
+    ['созданная чеком', { note: 'из чека' }],
+    ['удалённая', { deleted: true }],
+    ['перевод', { kind: 'transfer', categoryId: undefined }],
+    ['итог периода', { date: undefined, period: { from: '2026-08-01', to: '2026-08-31' } }],
+    ['с архивным или удалённым счётом', { accountId: 'нет в предложенных' }],
+    ['с архивной или удалённой категорией', { categoryId: 'нет в предложенных' }],
+    ['без категории', { categoryId: undefined }],
+    ['с категорией другого вида', { kind: 'income' }],
+    ['в прежней валюте счёта', { money: { amount: 1800, currency: 'USD' } }],
+  ])('не идёт %s', (_what, over) => {
+    expect(recent([spent('a', { note: 'своя' }), spent('b', over)])).toEqual(['a'])
+  })
+
+  it('истории нет — пусто', () => {
+    expect(recent([])).toEqual([])
+  })
+
+  const offer = { accountId: BANK.id, date: '2026-09-25', from: '2026-09-01', to: '2026-09-30' }
+
+  it('заполняет вид, счёт, сумму, категорию и заметку; дата — предложенная, прочее не копируется', () => {
+    const old = spent('a', { special: true, for: '2026-08', refs: ['долг'], time: '10:00', money: { amount: 1850, currency: 'RUB' } })
+    const start = { ...fieldsOf(null, offer), special: true, forMonth: '2026-07' }
+    expect(draftOfFields(fieldsOfRecent(old, 2, start))).toEqual({
+      kind: 'expense', accountId: CASH.id, amount: '18.5', date: offer.date, categoryId: 'cat-cafe', note: 'кофе',
+    })
+  })
+
+  it('«Записать и ещё» оставляет вид, счёт и дату', () => {
+    const typed = { ...fieldsOfRecent(spent('a'), 2, fieldsOf(null, offer)), date: '2026-09-20', special: true, forMonth: '2026-08' }
+    expect(emptied(typed)).toEqual({ ...fieldsOf(null, offer), accountId: CASH.id, date: '2026-09-20' })
+  })
+
+  const chips = (entries: Entry[], max?: number) =>
+    frequentCategories([FOOD!, CAFE!, BUS!], 'expense', entries, receipts, max).map((each) => each.id)
+
+  it('частые — первыми, дальше по порядку справочника', () => {
+    expect(chips([spent('a', { categoryId: 'cat-bus' }), spent('b', { categoryId: 'cat-bus' }), spent('c')])).toEqual(['cat-bus', 'cat-cafe', 'cat-food'])
+    expect(chips([spent('a', { categoryId: 'cat-bus' })], 1)).toEqual(['cat-bus'])
+  })
+
+  it('истории нет — первые по порядку справочника, не больше CATEGORY_CHIPS', () => {
+    expect(chips([])).toEqual(['cat-food', 'cat-cafe', 'cat-bus'])
+    const many = Array.from({ length: CATEGORY_CHIPS + 3 }, (_, at) => ({ id: `c${at}` }))
+    expect(frequentCategories(many, 'expense', [], receipts)).toEqual(many.slice(0, CATEGORY_CHIPS))
+  })
+
+  it('выписка, регулярная, чек, удалённая и другой вид частоты не дают; архивной нет', () => {
+    for (const over of [{ ext: 'k' }, { recurringId: 'r' }, { note: 'из чека' }, { deleted: true }, { kind: 'income' as const }]) {
+      expect(chips([spent('a', { categoryId: 'cat-bus', ...over })])[0]).toBe('cat-food')
+    }
+    expect(chips([spent('a', { categoryId: 'в архиве' })])).toEqual(['cat-food', 'cat-cafe', 'cat-bus'])
   })
 })
 

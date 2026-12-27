@@ -355,10 +355,95 @@
 }
 
 /* Чип — под палец; длинное имя переносится по слову внутри чипа. */
-.split-form .chip {
+.split-form .chip,
+.entry-form .chip {
   min-width: 44px;
   min-height: 44px;
   max-width: 100%;
+}
+
+/* Форма операции (Р-106): частая трата — на одном экране телефона. Поля, которые
+   у неё почти не меняют, — с подписью слева: вид, счёт, дата. */
+.entry-aside {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+
+.entry-aside > select,
+.entry-aside > input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.entry-form .chips {
+  gap: 8px;
+  margin: 0;
+}
+
+/* Длинная заметка недавней — строками внутри чипа, от левого края. */
+.entry-form .chip {
+  border-radius: 22px;
+  overflow-wrap: break-word;
+  text-align: left;
+}
+
+/* Список остальных категорий — в том же ряду, что чипы, где есть место. */
+.entry-form .chips > select {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.entry-note {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.entry-note > .field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.entry-form > p,
+.entry-foot > p {
+  margin: 0;
+}
+
+/* Кнопки формы — над нижней панелью, сколько бы ни было недавних и категорий.
+   Стоят последними, поэтому, прокрутив до конца, под ними не остаётся ничего. */
+.entry-foot {
+  position: sticky;
+  bottom: calc(var(--tabs-height) + env(safe-area-inset-bottom, 0px));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+/* Три кнопки в ряд на телефоне: длинная надпись — в две строки. На самом узком
+   «Записать» — вторым рядом. */
+.entry-foot .form__actions {
+  flex-wrap: wrap;
+}
+
+.entry-foot .entry-more {
+  flex: 0 1 clamp(6rem, 29vw, 11rem);
+}
+
+.entry-foot .form__actions > .btn {
+  padding-right: clamp(5px, 2vw, 18px);
+  padding-left: clamp(5px, 2vw, 18px);
+  line-height: 1.2;
+}
+
+/* Поле, к которому перешли, встаёт над кнопками, а не под них. */
+.entry-form input,
+.entry-form select {
+  scroll-margin-bottom: 9rem;
 }
 
 .split-line {

@@ -280,27 +280,112 @@ export function fieldsOf(
 }
 
 /**
+ * Внесённое руками, последнее — первым: по нему форма предлагает счёт (Р-73),
+ * недавние и частые категории (Р-106).
+ *
+ * Порядок — по `id`: ULID растёт со временем внесения, а дата говорит
+ * о покупке. Не рука — выписка (`ext`), регулярная, операция из чека
+ * (`byReceipt`: про чеки учёт не знает) и удалённая.
+ */
+function handMade(entries: readonly Entry[], byReceipt: (entry: Entry) => boolean): Entry[] {
+  return entries
+    .filter((each) => !each.deleted && !each.ext && !each.recurringId && !byReceipt(each))
+    .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+}
+
+/**
  * Счёт, который предлагает форма новой записи (Р-73): тот, на который
  * последний раз внесли руками. В поездке это местные наличные, а не первый
- * счёт списка.
- *
- * Последняя — по `id`: ULID растёт со временем внесения, а дата говорит
- * о покупке. Не рука — выписка (`ext`), регулярная, операция из чека
- * (`byReceipt`: про чеки учёт не знает) и удалённая. Нет такой или её счёт
- * не предлагается (архив) — первый из предложенных.
+ * счёт списка. Нет такой записи или её счёт не предлагается (архив) —
+ * первый из предложенных.
  */
 export function offeredAccountId(
   offered: readonly Account[],
   entries: readonly Entry[],
   byReceipt: (entry: Entry) => boolean,
 ): string {
-  let last: Entry | null = null
-  for (const entry of entries) {
-    if (entry.deleted || entry.ext || entry.recurringId || byReceipt(entry)) continue
-    if (last === null || entry.id > last.id) last = entry
-  }
+  const last = handMade(entries, byReceipt)[0]
   const account = offered.find((each) => each.id === last?.accountId) ?? offered[0]
   return account?.id ?? ''
+}
+
+/** Сколько недавних предлагает форма новой операции (Р-106). */
+export const RECENT_MAX = 5
+
+/** Сколько категорий в форме — кнопками, а не только в списке (Р-106). */
+export const CATEGORY_CHIPS = 6
+
+/**
+ * Недавние (Р-106): последние внесённые руками расходы и доходы, без повторов —
+ * тот же счёт, вид, категория, заметка и сумма дают одну строку.
+ *
+ * `offered` — чем новой записи можно пользоваться: действующие счета
+ * и категории. С архивным или удалённым счётом или категорией не предлагается:
+ * такую запись форма не собрала бы. То же — если у счёта с тех пор сменили
+ * валюту: прежняя сумма стала бы суммой в другой.
+ */
+export function recentEntries(
+  offered: {
+    accounts: readonly Account[]
+    categories: readonly { id: string; side: 'expense' | 'income' }[]
+  },
+  entries: readonly Entry[],
+  byReceipt: (entry: Entry) => boolean,
+  max: number = RECENT_MAX,
+): Entry[] {
+  const found = new Map<string, Entry>()
+  for (const entry of handMade(entries, byReceipt)) {
+    if (found.size >= max) break
+    if (entry.kind === 'transfer' || entry.period) continue
+    const account = offered.accounts.find((each) => each.id === entry.accountId)
+    if (account?.currency !== entry.money.currency) continue
+    if (!offered.categories.some((each) => each.id === entry.categoryId && each.side === entry.kind)) continue
+    const key = JSON.stringify([entry.accountId, entry.kind, entry.categoryId, entry.note ?? '', entry.money.amount])
+    if (!found.has(key)) found.set(key, entry)
+  }
+  return [...found.values()]
+}
+
+/**
+ * Поля формы по недавней (Р-106). Дата — предложенная новой операции (`start`),
+ * а не прошлая. «Особая», «за какой месяц» и связь с долгом не копируются:
+ * они про ту трату, а не про такую же.
+ */
+export function fieldsOfRecent(entry: Entry, decimals: number, start: EntryFields): EntryFields {
+  return {
+    ...emptied(start),
+    kind: entry.kind,
+    total: false,
+    accountId: entry.accountId,
+    toAccountId: '',
+    amount: majorText(entry.money.amount, decimals),
+    categoryId: entry.categoryId ?? '',
+    note: entry.note ?? '',
+  }
+}
+
+/** «Записать и ещё» (Р-106): вид, счёт и дата прежние, остальное пусто. */
+export function emptied(fields: EntryFields): EntryFields {
+  return { ...fields, amount: '', toAmount: '', time: '', categoryId: '', special: false, forMonth: '', note: '' }
+}
+
+/**
+ * Категории кнопками (Р-106): сперва самые частые у внесённых руками этого
+ * вида, при равенстве — и когда истории нет — по порядку справочника.
+ * `offered` — действующие категории одного вида, уже по порядку.
+ */
+export function frequentCategories<T extends { id: string }>(
+  offered: readonly T[],
+  kind: Entry['kind'],
+  entries: readonly Entry[],
+  byReceipt: (entry: Entry) => boolean,
+  max: number = CATEGORY_CHIPS,
+): T[] {
+  const times = new Map<string, number>()
+  for (const { kind: its, categoryId } of handMade(entries, byReceipt)) {
+    if (its === kind && categoryId) times.set(categoryId, (times.get(categoryId) ?? 0) + 1)
+  }
+  return [...offered].sort((a, b) => (times.get(b.id) ?? 0) - (times.get(a.id) ?? 0)).slice(0, max)
 }
 
 /** Поля формы — в черновик. Чего у вида не бывает, в черновик не идёт: «особая» — только у расхода. */

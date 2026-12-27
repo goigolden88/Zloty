@@ -65,7 +65,8 @@ function blockOf(title) {
  * видно, что открылся он, а не «Месяц» вместо незнакомого адреса.
  * `prepare` — что нажать после открытия, в обоих видах. `crop` — блок,
  * который попадает на снимок вместо всей страницы. `widths` — свои ширины
- * снимка вместо общих телефонных.
+ * снимка вместо общих телефонных. `window` — снять окно, а не всю страницу:
+ * видно, что стоит на экране без прокрутки.
  */
 const SCREENS = [
   // В сентябре демо — трата, за которую платил другой (Р-74): видна в основании расхода.
@@ -125,7 +126,11 @@ const SCREENS = [
   // «Чек» (Р-104): в демо вместо поля — «В демо импорта нет». Рядом — кнопки «Месяца» и форма, открытая по «Внести трату».
   { name: 'enterrow', path: '/', title: 'Месяц', crop: `document.querySelector('.enter-row')`, widths: [320, 390] },
   { name: 'receipts', path: '/receipts', title: 'Чек', widths: [320, 360, 390] },
-  { name: 'quickadd', path: '/entries?add=1', title: 'Операции', crop: `document.querySelector('.form')`, widths: [320, 390] },
+  { name: 'quickadd', path: '/entries?add=1', title: 'Операции', crop: `document.querySelector('.form')`, widths: [320, 360, 390] },
+  // Она же, как на телефоне: окном, а не всей высотой — «Записать» над панелью вкладок (Р-106).
+  { name: 'quickphone', path: '/entries?add=1', title: 'Операции', window: true, widths: [320, 360, 390] },
+  // Недавние (Р-106): после двух трат — строки «кофе · …», тап по одной, раскрытое «Ещё».
+  { name: 'quickrecent', path: '/entries', title: 'Операции', prepare: openRecent, crop: `document.querySelector('.form')`, writes: true, widths: [320, 360, 390] },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
   // «Напоминания» (Р-77). В демо звонка нет, а браузер без окна уведомлений не даёт: видно, о чём и когда зовёт.
@@ -505,6 +510,30 @@ async function openOddDate(open, save) {
   await fillField(`document.querySelector('.form input[type="date"]')`, '2062-12-24')
   await pressText(save)
   await waitFor(`[...document.querySelectorAll('.form button')].some((el) => el.textContent.trim() === 'Записать всё равно')`, 'вопрос о дате')
+}
+
+/** Две траты руками, форма заново, тап по одной из недавних и раскрытое «Ещё». */
+let recentMade = false
+async function openRecent() {
+  const NOTE = `[...document.querySelectorAll('.form .field')].find((el) => el.textContent.trim().startsWith('Заметка')).querySelector('input')`
+  if (!recentMade) {
+    for (const [note, amount] of [['автобус до рынка и обратно, с пересадкой', '64'], ['кофе', '180']]) {
+      await pressText('Внести')
+      await settle()
+      await pick('Категория', 'Продукты')
+      await type('1234,56', amount)
+      await fillField(NOTE, note)
+      await pressText('Записать')
+      await waitFor(`!document.querySelector('.form')`, 'трата записана')
+      await settle()
+    }
+    recentMade = true
+  }
+  await pressText('Внести')
+  await waitFor(`[...document.querySelectorAll('.form .chip')].some((el) => el.textContent.startsWith('кофе'))`, 'недавняя «кофе»')
+  await run(`[...document.querySelectorAll('.form .chip')].find((el) => el.textContent.startsWith('кофе')).click()`)
+  await pressText('Ещё')
+  await waitFor(`document.querySelector('.form .check')`, '«Особая трата»')
 }
 
 /** Итог за период с концом в 2062 году. Счёт — новый: у прочих в эти дни операции. */
@@ -915,7 +944,7 @@ function type(placeholder, value) {
 /** Выбор в списке с такой подписью — по началу строки списка. */
 async function pick(label, option) {
   await run(`(() => {
-    const field = [...document.querySelectorAll('.form label.field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}));
+    const field = [...document.querySelectorAll('.form .field')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)}));
     const select = field.querySelector('select');
     const chosen = [...select.options].find((el) => el.textContent.trim().startsWith(${JSON.stringify(option)}));
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, chosen.value);
@@ -1444,6 +1473,8 @@ async function shoot(screen, view, width) {
   for (let pass = 0; pass < 3; pass++) {
     await resize(width, height)
     await settle()
+    if (screen.window) await run('scrollTo(0, 0)')
+    if (screen.window) break
     const full = await run('document.documentElement.scrollHeight')
     if (full <= height) break
     height = full
