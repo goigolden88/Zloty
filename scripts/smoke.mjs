@@ -4107,7 +4107,7 @@ async function foreignReceiptScenario() {
   await act(`startsWith('button', 'Загрузить ').click();`)
   await sleep(900)
   const second = await plan({ receipts: [receipt('Shufersal Deal')] })
-  check('тот же чек, магазин латиницей — «Уже есть», второй операции нет', has(second, 'Уже есть') && !/Добавится:/.test(second), line(second, 'Уже есть'))
+  check('тот же чек, магазин латиницей — «Уже есть», второй операции нет', has(second, 'не перезаписано: 1') && !/Добавится:/.test(second), line(second, 'не перезаписано'))
   await go('/settings')
 
   const ROW = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Шуферсаль'))`
@@ -4131,6 +4131,8 @@ async function foreignReceiptScenario() {
   })()`)
   for (const width of [360, 1280]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 1000 })
+    // Через другой экран: раскрытый чек прошлой ширины иначе закрылся бы.
+    await go('/settings')
     await go('/entries')
     await act(`[...${ROW}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Чек').click();`)
     await sleep(400)
