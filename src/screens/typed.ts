@@ -20,6 +20,8 @@ export const FORM = {
   spend: (eventId: string) => `spend:${eventId}`,
   /** Деление чека: у каждого чека форма своя. */
   split: (receiptId: string) => `split:${receiptId}`,
+  /** Ответ ИИ, вставленный на экране «Чек». */
+  receipt: 'receipt',
   // «Долги».
   repayment: 'repayment',
   loan: 'loan',

@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { SYNCED_STORES } from './app/model.ts'
 import { fetchRates, RATE_SOURCE } from './modules/money/currency-api.ts'
-import { importPrompt, planImport, recalledText, type Data } from './registry.ts'
+import { importPrompt, planImport, recalledText, receiptPrompt, type Data } from './registry.ts'
 import { mergeEntries } from './summary/entry-merge.ts'
 
 /** Всё выдумано: счета, суммы, заметки (CLAUDE.md, «Личные данные»). */
@@ -433,6 +433,67 @@ describe('промпт', () => {
     expect(prompt).toContain('"receipts"')
     expect(prompt).toContain('«Молочное и яйца»')
     expect(prompt).toContain('«Прочее»')
+  })
+})
+
+describe('короткий промпт экрана «Чек» (Р-104)', () => {
+  const address = 'https://example.org/Zloty/'
+  const books = (): Data => {
+    const base = { updatedAt: AT }
+    const account = { ...base, currency: 'RUB', kind: 'savings' as const }
+    return {
+      ...empty(),
+      currencies: [{ ...base, id: 'rub', code: 'RUB', name: 'Рубль', decimals: 2, order: 0 }],
+      accounts: [
+        { ...account, id: 'a1', name: 'Наличные', cash: true, order: 0 },
+        { ...account, id: 'a2', name: 'Синий банк', order: 1 },
+        { ...account, id: 'a3', name: 'Закрытый банк', archived: true, order: 2 },
+        { ...account, id: 'a4', name: 'Старая таблица', ledgerOnly: true, order: 3 },
+        { ...account, id: 'a5', name: 'Удалённый банк', deleted: true, order: 4 },
+      ],
+      categories: [
+        { ...base, id: 'k1', name: 'Продукты', side: 'expense', order: 0 },
+        { ...base, id: 'k2', name: 'Старьё', side: 'expense', archived: true, order: 1 },
+        { ...base, id: 'k3', name: 'Зарплата', side: 'income', order: 0 },
+      ],
+    }
+  }
+  const prompt = receiptPrompt(books(), '2026-09-23', address)
+
+  it('есть чеки, живые счета с валютой, категории и рецепт ссылки', () => {
+    expect(prompt).toContain('"receipts" — ')
+    expect(prompt).toContain('  - «Наличные» (RUB) — выписок не будет\n')
+    expect(prompt).toContain('  - «Синий банк» (RUB)\n')
+    expect(prompt).toContain('Расходные категории: Продукты.')
+    expect(prompt).toContain('«Молочное и яйца»')
+    expect(prompt).toContain(`'${address}#/receipt/'`)
+  })
+
+  it('архивного, удалённого и счёта истории нет, как и архивных и доходных категорий', () => {
+    for (const name of ['Закрытый банк', 'Удалённый банк', 'Старая таблица', 'Старьё', 'Зарплата']) {
+      expect(prompt).not.toContain(name)
+    }
+  })
+
+  it('других разделов нет ни описанием, ни словом', () => {
+    for (const name of ['entries', 'checks', 'balances', 'notes', 'rates', 'accounts']) {
+      expect(prompt).not.toContain(name)
+    }
+    expect(prompt.length).toBeLessThan(importPrompt(books(), '2026-09-23', address).length)
+  })
+
+  it('годится и через месяц: дата — только с чека, без неё чек назван, а не датирован сегодняшним', () => {
+    expect(prompt).toContain('только те, что напечатаны на самом чеке')
+    expect(prompt).toContain('назови его в списке после JSON; сегодняшнюю дату не ставь')
+  })
+
+  it('свой пример проходит разбор: чек и операция, без отказов и заметок', () => {
+    const example = /Пример файла:\n\n([\s\S]*?)\n\nМои данные:/.exec(prompt)?.[1] ?? ''
+    const plan = planImport(example, books(), ctx)
+    expect(plan.issues).toEqual([])
+    expect(plan.notes ?? []).toEqual([])
+    expect(plan.writes.receipts).toHaveLength(1)
+    expect(plan.writes.entries).toHaveLength(1)
   })
 })
 

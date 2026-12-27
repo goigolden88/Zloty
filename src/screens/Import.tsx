@@ -10,6 +10,7 @@ import { formatDate, today, type DateStr } from '../shared/core/dates.ts'
 import { ImportRecords } from '../shared/screens/ImportRecords.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
 import { broughtBy, type Brought, type BroughtInput } from '../summary/brought.ts'
+import { appAddress } from './address.ts'
 import { BroughtBlock } from './BroughtBlock.tsx'
 
 /**
@@ -124,15 +125,6 @@ function RecalledBlock({ list }: { list: readonly Recalled[] }) {
 }
 
 /**
- * Адрес приложения — того, где открыт промпт, а не константа: ссылка на чек
- * из беседы должна вести туда же — на сайт, на копию друга, на локальный
- * сервер (Р-65, п. 5).
- */
-function appAddress(): string {
-  return `${location.origin}${import.meta.env.BASE_URL}`
-}
-
-/**
  * Что загружают и с какого дня. Дата последней операции — не украшение:
  * выписка берётся с этого дня включительно, иначе потеряются операции,
  * случившиеся после того, как прошлая выписка была сформирована (Р-12, п. 5).
@@ -145,6 +137,9 @@ function Intro({ data }: { data: Data }) {
       <p>
         Сюда загружаются выписки банков и записи учёта — разобранные в беседе с ИИ по промпту внизу
         экрана. Руками вносится только то, чего в выписке не будет.
+      </p>
+      <p>
+        Чек магазина — на экране <Link to="/receipts">«Чек»</Link>.
       </p>
 
       {accounts.length === 0 ? (

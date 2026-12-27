@@ -121,19 +121,26 @@ const EXAMPLE = {
   ],
 }
 
+/** Как читать чек — одно у обоих промптов: общего и экрана «Чек». */
+const READING =
+  'чеки магазинов — что куплено, сколько и почём. Один чек — одна запись со строками внутри. ' +
+  'Перенеси все строки чека до одной.\n' +
+  'Сверка суммы. Прочитав чек, посчитай КОДОМ — запусти скрипт, а не в уме — сумму "sum" всех ' +
+  'строк, вычти строки со скидкой ("discount": true) и сравни с "total". Не сошлось — перечитай чек. ' +
+  'И после этого не сходится — запиши, как прочитал, и назови расхождение (обе суммы) в списке после ' +
+  'JSON. Не можешь запускать код — так и напиши в этом списке.\n' +
+  'Скидка на одну строку вычитается из её "sum" — пиши сумму строки уже со скидкой. Скидка на весь ' +
+  'чек — отдельной строкой с "discount": true и суммой скидки без минуса.'
+
+const TOTAL_RULE =
+  'Итог чека — "total" — переноси: правило «итоги не переноси» — про итоги месяца, а не про чек.'
+
 export const receiptsImportSpec: ImportSpec = {
   section: 'receipts',
   about:
-    'чеки магазинов — что куплено, сколько и почём. Один чек — одна запись со строками внутри. ' +
-    'Перенеси все строки чека до одной.\n' +
-    'Сверка суммы. Прочитав чек, посчитай КОДОМ — запусти скрипт, а не в уме — сумму "sum" всех ' +
-    'строк, вычти строки со скидкой ("discount": true) и сравни с "total". Не сошлось — перечитай чек. ' +
-    'И после этого не сходится — запиши, как прочитал, и назови расхождение (обе суммы) в списке после ' +
-    'JSON. Не можешь запускать код — так и напиши в этом списке.\n' +
-    'Скидка на одну строку вычитается из её "sum" — пиши сумму строки уже со скидкой. Скидка на весь ' +
-    'чек — отдельной строкой с "discount": true и суммой скидки без минуса.\n' +
+    `${READING}\n` +
     'Операцию для чека в «entries» не пиши: приложение найдёт её в выписке или создаст само. ' +
-    'Итог чека — "total" — переноси: правило «итоги не переноси» — про итоги месяца, а не про чек.',
+    TOTAL_RULE,
   fields: [
     '"shop" — магазин, как на чеке: «ООО Агроторг, магазин 1234». Обязательно',
     '"chain" — сеть, к которой ты приводишь магазин: «ООО Агроторг» → «Пятёрочка». Не узнал — не пиши',
@@ -170,13 +177,55 @@ export const receiptsImportSpec: ImportSpec = {
  * собирает ссылку на чек (Р-65); нет адреса — абзаца о ссылке нет.
  */
 export function receiptsSpecs(data: Pick<ReceiptsImportData, 'goodsCategories'>, address?: string): ImportSpec[] {
+  return [specWith(receiptsImportSpec.about, data, address)]
+}
+
+function specWith(intro: string, data: Pick<ReceiptsImportData, 'goodsCategories'>, address?: string): ImportSpec {
   const list = [
     'Товарные категории — только из этого списка:',
     ...goodsChoices(data.goodsCategories).map((each) => `  - «${each.name}»`),
   ].join('\n')
-  const about = [receiptsImportSpec.about, '', list]
+  const about = [intro, '', list]
   if (address) about.push('', receiptLinkRecipe(address))
-  return [{ ...receiptsImportSpec, about: about.join('\n') }]
+  return { ...receiptsImportSpec, about: about.join('\n') }
+}
+
+/** Счета, которыми платят по чеку: живые, не в архиве и не счета истории. */
+export function receiptAccounts(accounts: readonly Account[]): Account[] {
+  return accounts.filter((each) => !each.deleted && !each.archived && !each.ledgerOnly)
+}
+
+/**
+ * Дата чека — только напечатанная: промпт хранят в проекте ИИ месяцами,
+ * а ядро пишет в него день, когда его скопировали (Р-104).
+ */
+const DATE_RULE =
+  'Дата. Этот промпт хранят и присылают к нему новые чеки спустя недели, поэтому «Сегодня …» из начала ' +
+  'к чекам не относится. День, месяц и год — только те, что напечатаны на самом чеке; год двумя цифрами ' +
+  'допиши до четырёх. Даты или года не видно — чек в JSON не пиши, а назови его в списке после JSON; ' +
+  'сегодняшнюю дату не ставь.'
+
+/**
+ * Раздел чеков один, без разделов выписки, — для экрана «Чек» (Р-104). Счета
+ * и категории общий промпт даёт заметками учёта; здесь их пишет он сам,
+ * и ничего, что стареет за дни, — ни «загружено по», ни получателей.
+ */
+export function receiptsOnlySpec(
+  data: Pick<ReceiptsImportData, 'accounts' | 'categories' | 'goodsCategories'>,
+  address?: string,
+): ImportSpec {
+  const accounts = receiptAccounts(data.accounts)
+  const categories = data.categories.filter((each) => !each.deleted && !each.archived && each.side === 'expense')
+  const intro = [
+    READING,
+    `Операцию для чека отдельно не пиши: приложение найдёт её или создаст само. ${TOTAL_RULE}`,
+    DATE_RULE,
+    '',
+    'Мои счета:',
+    ...accounts.map((each) => `  - «${each.name}» (${each.currency})${each.cash ? ' — выписок не будет' : ''}`),
+  ]
+  if (categories.length > 0) intro.push('', `Расходные категории: ${categories.map((each) => each.name).join(', ')}.`)
+  return specWith(intro.join('\n'), data, address)
 }
 
 const TIME = /^(\d{1,2}):(\d{2})$/

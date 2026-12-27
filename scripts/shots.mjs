@@ -122,6 +122,10 @@ const SCREENS = [
   { name: 'found', path: '/entries', title: 'Операции', prepare: () => openFold('Нашёл сам'), crop: foldOf('Нашёл сам'), widths: [320, 390] },
   { name: 'foundtaken', path: '/entries', title: 'Операции', prepare: openFoundTaken, crop: foldOf('Нашёл сам'), widths: [320, 390] },
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
+  // «Чек» (Р-104): в демо вместо поля — «В демо импорта нет». Рядом — кнопки «Месяца» и форма, открытая по «Внести трату».
+  { name: 'enterrow', path: '/', title: 'Месяц', crop: `document.querySelector('.enter-row')`, widths: [320, 390] },
+  { name: 'receipts', path: '/receipts', title: 'Чек', widths: [320, 360, 390] },
+  { name: 'quickadd', path: '/entries?add=1', title: 'Операции', crop: `document.querySelector('.form')`, widths: [320, 390] },
   { name: 'books', path: '/books', title: 'Счета и категории' },
   { name: 'settings', path: '/settings', title: 'Настройки' },
   // «Напоминания» (Р-77). В демо звонка нет, а браузер без окна уведомлений не даёт: видно, о чём и когда зовёт.

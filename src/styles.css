@@ -185,6 +185,35 @@
   padding: 0;
 }
 
+/* «Внести трату» и «Чек» на «Месяце» (Р-104): поровну в ряд, на широком окне —
+   не во всю ширину. */
+.enter-row {
+  justify-content: center;
+  margin-bottom: 16px;
+}
+
+.enter-row > .btn {
+  flex: 1 1 8rem;
+  max-width: 16rem;
+  padding: 0 0.5rem;
+}
+
+/* Шаг экрана «Чек» (Р-104): заголовок и то, что в нём нажимают. */
+.step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.step > * {
+  margin: 0;
+}
+
+.step > h3 {
+  font-size: 1rem;
+}
+
 /* Главный ответ экрана «Месяц»: число крупно, основание — строкой под ним
    (Р-07). Крупнее заголовка намеренно: за ним сюда и приходят. */
 .big {
