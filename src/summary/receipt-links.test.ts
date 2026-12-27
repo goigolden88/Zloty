@@ -230,6 +230,17 @@ describe('привязка при загрузке выписки', () => {
 describe('операция по чеку', () => {
   const data = { accounts: [CASH, BANK], currencies: [RUB], categories: [FOOD], entries: [] }
 
+  it('заметка — сеть, нет её — магазин; хвост « · по чеку» узнаётся (Р-105)', () => {
+    const noteOf = (over: Partial<Receipt>) => {
+      const made = entryFromReceipt(receipt(over), data, 'id', NOW)
+      if ('problem' in made) throw new Error(made.problem)
+      expect(madeByReceipt(made.entry)).toBe(true)
+      return made.entry.note
+    }
+    expect(noteOf({ shop: 'שופרסל דיל', chain: 'Шуферсаль' })).toBe('Шуферсаль · по чеку')
+    expect(noteOf({ shop: 'Киоск' })).toBe('Киоск · по чеку')
+  })
+
   it('сумма переносится без двоичной дроби', () => {
     const made = entryFromReceipt(receipt({ total: { amount: 26890, currency: 'RUB' } }), data, 'id', NOW)
     expect('entry' in made && made.entry.money.amount).toBe(26890)

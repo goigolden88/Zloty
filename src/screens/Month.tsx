@@ -1066,11 +1066,19 @@ function UnlinkedReceipt({
   return (
     <li className="line">
       <div className="line__main">
-        <b>{receipt.chain ?? receipt.shop}</b> <span className="muted">· {show(receipt.total)}</span>
+        <b>
+          <bdi>{receipt.chain ?? receipt.shop}</bdi>
+        </b>{' '}
+        <span className="muted">· {show(receipt.total)}</span>
         <div className="basis">
           {formatDate(receipt.date)}
           {receipt.time && ` ${receipt.time}`} · {account?.name ?? 'счёт не найден'}
-          {receipt.chain && ` · ${receipt.shop}`}
+          {receipt.chain && (
+            <>
+              {' '}
+              · <bdi>{receipt.shop}</bdi>
+            </>
+          )}
         </div>
 
         <ReceiptSplit

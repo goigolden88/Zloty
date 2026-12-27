@@ -766,7 +766,11 @@ function EntryLine({
           {special && ` · ${special}`}
           {entry.for && ` · за ${formatMonth(entry.for)}`}
         </div>
-        {entry.note && <div className="muted">{entry.note}</div>}
+        {entry.note && (
+          <div className="muted">
+            <bdi>{entry.note}</bdi>
+          </div>
+        )}
         {/* Сумма банка не подменяется: рядом с ней стоит доля вместе
             с основанием — за что и в какой комнате (Р-31), «по чеку» —
             если связь от его деления (Р-69). */}

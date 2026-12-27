@@ -4062,6 +4062,95 @@ async function receiptScreenScenario() {
 }
 
 /**
+ * Чек на иврите (Р-105): подарок с нулём, залог с минусом, граммы и чужая
+ * единица чек не отвергают; тот же чек с названием латиницей — «Уже есть».
+ * Раскрытый чек — на телефоне и на компьютере: напечатанное под русским
+ * названием, дата и время в своём порядке. Счёт и валюта свои, всё выдумано.
+ */
+async function foreignReceiptScenario() {
+  const SHOP = 'שופרסל דיל'
+  const plan = async (sections) => {
+    await go('/import')
+    await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify({ format: 'zloty-import', version: 1, ...sections }))});`)
+    await sleep(300)
+    await act(`byText('button', 'Разобрать').click();`)
+    await sleep(700)
+    return screen()
+  }
+  const receipt = (shop) => ({
+    shop, chain: 'Шуферсаль', address: 'הרצל 12, תל אביב', date: '2026-09-24', time: '18:42', account: 'Кошелёк ₪',
+    currency: '₪', total: 41.7, category: 'Транспорт',
+    lines: [
+      { text: 'חלב 3% 1 ליטר', product: 'Молоко', sum: 7, goods: 'Молочное и яйца' },
+      { text: 'זיתים', product: 'Оливки', qty: 300, unit: 'г', price: 5, sum: 15 },
+      { text: 'ביצים', product: 'Яйца', qty: 1, unit: 'תבנית', sum: 20 },
+      { text: '1+1 מתנה', sum: 0 },
+      { text: 'פיקדון', sum: -0.3 },
+    ],
+  })
+
+  const first = await plan({
+    currencies: [{ code: 'ILS', name: 'Шекель', decimals: 2 }],
+    accounts: [{ name: 'Кошелёк ₪', currency: 'ILS', noStatements: true }],
+    receipts: [receipt(SHOP)],
+  })
+  check(
+    'чек на иврите с нулём, минусом, граммами и чужой единицей загружается (Р-105)',
+    /Добавится:[^\n]*1 чек/.test(first) && !has(first, 'Не разобрано'),
+    line(first, 'Добавится:'),
+  )
+  check(
+    'необычное названо заметками, расхождения суммы нет',
+    has(first, 'пропущено строк без суммы: 1') && has(first, 'с минусом, записана скидкой') && has(first, 'записана одной штукой') && !has(first, '≠ итог'),
+    line(first, 'пропущено строк'),
+  )
+  await act(`startsWith('button', 'Загрузить ').click();`)
+  await sleep(900)
+  const second = await plan({ receipts: [receipt('Shufersal Deal')] })
+  check('тот же чек, магазин латиницей — «Уже есть», второй операции нет', has(second, 'не перезаписано: 1') && !/Добавится:/.test(second), line(second, 'не перезаписано'))
+  await go('/settings')
+
+  const ROW = `[...document.querySelectorAll('li.line')].find((el) => el.textContent.includes('чек · Шуферсаль'))`
+  /** Стоит ли на экране дата левее времени (или строкой выше) — в строке о магазине. */
+  const ordered = () => run(`(() => {
+    const box = [...${ROW}.querySelectorAll('p.basis')].find((el) => el.textContent.includes(${JSON.stringify(SHOP)}));
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const at = {};
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const part of ['24.09.2026', '18:42']) {
+        const from = node.data.indexOf(part);
+        if (from < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, from);
+        range.setEnd(node, from + part.length);
+        at[part] = range.getBoundingClientRect();
+      }
+    }
+    const [date, time] = [at['24.09.2026'], at['18:42']];
+    return date.bottom <= time.top + 1 || (Math.abs(date.top - time.top) < 2 && date.right <= time.left);
+  })()`)
+  for (const width of [360, 1280]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 1000 })
+    // Через другой экран: раскрытый чек прошлой ширины иначе закрылся бы.
+    await go('/settings')
+    await go('/entries')
+    await act(`[...${ROW}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Чек').click();`)
+    await sleep(400)
+    const opened = String(await run(`${ROW}.innerText`))
+    check(`заметка операции — сеть: «Шуферсаль · по чеку» (${width} px)`, has(opened, 'Шуферсаль · по чеку'), line(opened, 'по чеку'))
+    check(
+      `под русским названием — напечатанное на чеке (${width} px)`,
+      /Молоко\s*\n\s*חלב 3% 1 ליטר/.test(opened) && has(opened, '0,3 кг') && has(opened, 'פיקדון') && !has(opened, 'מתנה'),
+      line(opened, 'Молоко'),
+    )
+    check(`дата и время рядом с ивритом — «24.09.2026 18:42» (${width} px)`, (await ordered()) === true)
+    check(`чек на иврите вбок не вылезает (${width} px)`, (await run('document.documentElement.scrollWidth - document.documentElement.clientWidth')) === 0)
+  }
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+}
+
+/**
  * «Корзина» на «Месяце» (Р-66), на ширине телефона 360 px. Два чека одной
  * сети в августе и сентябре с молоком по разной цене и один — другой сети
  * в мае: вне окна частых товаров, но в цене за всё время. Сентябрь —
@@ -6763,7 +6852,7 @@ const PARTS = {
   // «Поездка» считает чеки, которые ждут после «Корзины»; сверке счёта нужны её наличные,
   // «Что принесла выписка» помнит получателя из «Разобрать».
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
-  leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario, receiptScreenScenario],
+  leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario, receiptScreenScenario, foreignReceiptScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
   tabs: [seedRecords, seedDebts, twoTabsScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.

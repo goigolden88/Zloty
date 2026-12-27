@@ -1,13 +1,17 @@
 import { useState } from 'react'
 import { db } from '../app/core.ts'
-import type { Currency, Entry, GoodsCategory, Receipt } from '../app/model.ts'
+import type { Currency, Entry, GoodsCategory, Receipt, ReceiptLine } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { mismatchText, receiptMismatch } from '../modules/receipts/import.ts'
 import { formatDate, nowIso } from '../shared/core/dates.ts'
+import { sameText } from '../shared/core/importing.ts'
 import { notSaved, useOnce } from '../shared/ui/once.ts'
 import { quantityText, unlinkToWrite } from '../summary/receipt-links.ts'
 import { ReceiptSplit } from './ReceiptSplit.tsx'
+
+/** Как строка названа на экране; напечатанное на чеке — строкой ниже, если оно другое (Р-105). */
+const lineName = (line: ReceiptLine) => (line.discount ? 'Скидка на чек' : (line.product ?? line.text))
 
 /**
  * Строки чека (Р-63, п. 7): что куплено, сколько и почём, — под операцией
@@ -67,7 +71,12 @@ export function ReceiptLines({
         {receipt.lines.map((line, at) => (
           <li key={at} className="line">
             <div className="line__main">
-              {line.discount ? 'Скидка на чек' : (line.product ?? line.text)}
+              <bdi>{lineName(line)}</bdi>
+              {!sameText(lineName(line), line.text) && (
+                <div className="basis">
+                  <bdi>{line.text}</bdi>
+                </div>
+              )}
               {!line.discount && (
                 <div className="basis">
                   {quantityText(line)}
@@ -89,8 +98,14 @@ export function ReceiptLines({
       </ul>
       {mismatch && <p className="error">{mismatchText(mismatch, currency)}</p>}
       <p className="basis">
-        {receipt.shop}
-        {receipt.address && `, ${receipt.address}`} · {formatDate(receipt.date)}
+        {/* Чек на иврите пишется справа налево: без изоляции он переставил бы дату и время. */}
+        <bdi>{receipt.shop}</bdi>
+        {receipt.address && (
+          <>
+            , <bdi>{receipt.address}</bdi>
+          </>
+        )}{' '}
+        · {formatDate(receipt.date)}
         {receipt.time && ` ${receipt.time}`}
       </p>
       {split}

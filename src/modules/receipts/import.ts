@@ -11,6 +11,12 @@
  * — **Сумма строк сверяется с итогом** — кодом беседы и ещё раз здесь.
  *   Не сошлось — чек загружается, а расхождение называется заметкой
  *   с обеими суммами (Я-07 ядра): ошибка чтения фото видна сразу.
+ * — **Одна непривычная строка чек не хоронит** (Р-105): сумма цела — чек
+ *   загружается, а необычное названо заметкой. Строка без суммы пропущена,
+ *   с минусом — скидка, с незнакомой единицей — одна штука.
+ * — **Повтор без фискальных данных — счёт, дата, время и итог** (Р-105):
+ *   название магазина беседа пишет то на языке чека, то латиницей. Ключ `ext`
+ *   прежний, сравнение — по его частям, при разборе.
  * — **Операцию чек здесь не заводит и не ищет** — `entryId` не ставится:
  *   привязка — `summary/receipt-links.ts`, шагом `registry.ts` после
  *   сверки выписки. Учёт о чеках не знает.
@@ -24,7 +30,7 @@
  * — **Примеры выдуманные:** промпт уезжает к тому, с кем идёт беседа.
  */
 
-import { formatDate, plural } from '../../shared/core/dates.ts'
+import { daysBetween, formatDate, formatDateLoose, nowIso, plural, toDateStr } from '../../shared/core/dates.ts'
 import {
   absent,
   dayOf,
@@ -48,7 +54,7 @@ import type {
   ReceiptLine,
   StoreRecord,
 } from '../../app/model.ts'
-import { findCurrency, formatMoney, parseAmount } from '../money/money.ts'
+import { findCurrency, formatMoney, parseAmount, type Parsed } from '../money/money.ts'
 import { goodsChoices, OTHER_GOODS, OTHER_GOODS_ID, starterGoodsRecord } from './goods.ts'
 import { receiptLinkRecipe } from './link.ts'
 
@@ -65,6 +71,9 @@ export type ReceiptsImportData = {
 
 export const RECEIPT_FORMS: [string, string, string] = ['чек', 'чека', 'чеков']
 export const GOODS_FORMS: [string, string, string] = ['товарная категория', 'товарные категории', 'товарных категорий']
+
+/** Чек старше стольких дней загружается с заметкой: беседа могла поменять местами день и месяц. */
+export const RECEIPT_OLD_DAYS = 60
 
 // ─── Сверка суммы ──────────────────────────────────────────────────────────
 
@@ -91,16 +100,45 @@ export function mismatchText(mismatch: { lines: Money; total: Money }, currency:
 // ─── Раздел ────────────────────────────────────────────────────────────────
 
 /** Единицы строки чека: как их пишет беседа — и как хранятся. */
-const UNITS: Record<string, ReceiptLine['unit']> = {
-  шт: 'pcs',
-  pcs: 'pcs',
-  кг: 'kg',
-  kg: 'kg',
-  л: 'l',
-  l: 'l',
-}
+const UNITS: ReadonlyMap<string, ReceiptLine['unit']> = new Map([
+  ['шт', 'pcs'],
+  ['pcs', 'pcs'],
+  ['кг', 'kg'],
+  ['kg', 'kg'],
+  ['л', 'l'],
+  ['l', 'l'],
+])
 
-const UNIT_NAMES = Object.keys(UNITS).filter((key) => /[а-я]/.test(key))
+/** Мелкие единицы — тысячными долями тех, что хранятся: 500 г → 0.5 кг. В промпте их нет. */
+const SMALL_UNITS: ReadonlyMap<string, ReceiptLine['unit']> = new Map([
+  ['г', 'kg'],
+  ['гр', 'kg'],
+  ['g', 'kg'],
+  ['мл', 'l'],
+  ['ml', 'l'],
+])
+
+const SMALL_IN_BIG = 1000
+
+const UNIT_NAMES = [...UNITS.keys()].filter((key) => /[а-я]/.test(key))
+
+/** Валюта знаком или местным сокращением, как её печатает чек, — и её код. Кавычки — уже прямые. */
+const CURRENCY_SIGNS: ReadonlyMap<string, string> = new Map([
+  ['₪', 'ILS'],
+  ['NIS', 'ILS'],
+  ['ש"ח', 'ILS'],
+  ['₽', 'RUB'],
+  ['$', 'USD'],
+  ['€', 'EUR'],
+])
+
+/** Код валюты чека. Написанное как есть главнее: своя валюта могла быть заведена и под «NIS». */
+function currencyCodeOf(written: string, currencies: readonly Currency[]): string {
+  const code = written.toUpperCase()
+  if (findCurrency(currencies, code)) return code
+  // Кавычку в «ש״ח» печатают и знаком иврита (гершаим), и двумя апострофами.
+  return CURRENCY_SIGNS.get(code.replace(/[״“”„]|''|׳׳/g, '"')) ?? code
+}
 
 /** Пример — выдуманный чек: сумма строк, скидка минусом, равна итогу. */
 const EXAMPLE = {
@@ -130,7 +168,11 @@ const READING =
   'И после этого не сходится — запиши, как прочитал, и назови расхождение (обе суммы) в списке после ' +
   'JSON. Не можешь запускать код — так и напиши в этом списке.\n' +
   'Скидка на одну строку вычитается из её "sum" — пиши сумму строки уже со скидкой. Скидка на весь ' +
-  'чек — отдельной строкой с "discount": true и суммой скидки без минуса.'
+  'чек — отдельной строкой с "discount": true и суммой скидки без минуса.\n' +
+  'Что ещё писать строкой. НДС, уже входящий в цены, строкой не пиши. Залог за бутылку — своей строкой. ' +
+  'Округление наличных — строкой, вниз — с "discount": true. Чаевые, если я их заплатил, — строкой ' +
+  '«Чаевые» и в "total". Рассрочка: "total" — полная сумма покупки, а не первый платёж.\n' +
+  'Числа — без разделителя тысяч, дробная часть через точку: 1234.5.'
 
 const TOTAL_RULE =
   'Итог чека — "total" — переноси: правило «итоги не переноси» — про итоги месяца, а не про чек.'
@@ -142,10 +184,11 @@ export const receiptsImportSpec: ImportSpec = {
     'Операцию для чека в «entries» не пиши: приложение найдёт её в выписке или создаст само. ' +
     TOTAL_RULE,
   fields: [
-    '"shop" — магазин, как на чеке: «ООО Агроторг, магазин 1234». Обязательно',
-    '"chain" — сеть, к которой ты приводишь магазин: «ООО Агроторг» → «Пятёрочка». Не узнал — не пиши',
+    '"shop" — магазин, как напечатано, на языке чека: «ООО Агроторг, магазин 1234». Обязательно',
+    '"chain" — сеть, к которой ты приводишь магазин, — по-русски: «ООО Агроторг» → «Пятёрочка». ' +
+      'Не узнал — не пиши',
     '"address" — адрес магазина, если напечатан',
-    '"date" — дата чека, ГГГГ-ММ-ДД. Обязательно',
+    '"date" — дата чека, ГГГГ-ММ-ДД. День в дате чека вне США — первый: 05/12/26 — это 5 декабря. Обязательно',
     '"time" — время чека, ЧЧ:ММ, если напечатано',
     '"account" — название счёта, которым платили, из списка счетов выше: наличными — счёт наличных, ' +
       'картой — счёт банка карты. Обязательно. Заплатил не я, а кто-то другой, — счёт всё равно укажи: ' +
@@ -157,8 +200,8 @@ export const receiptsImportSpec: ImportSpec = {
       'из цифр. Нет их на чеке — не пиши',
     '"note" — что стоит запомнить про чек',
     '"lines" — строки чека, не пусто. Обязательно. У строки:',
-    '  "text" — как напечатано: «МОЛ.ПРОСТОКВ 3,2% 930Г». Обязательно',
-    '  "product" — обычное название товара: «Простокваша»',
+    '  "text" — как напечатано, на языке чека: «МОЛ.ПРОСТОКВ 3,2% 930Г». Обязательно',
+    '  "product" — обычное название товара, всегда по-русски, на каком бы языке ни был чек: «Простокваша»',
     `  "qty" — количество; дробное законно (вес). Нет — считается одна штука`,
     `  "unit" — ${UNIT_NAMES.map((each) => `«${each}»`).join(', ')}. Нет — «${UNIT_NAMES[0]}»`,
     '  "pack" — вес или объём упаковки в кг или л, если напечатан: 930 г → 0.93',
@@ -246,10 +289,29 @@ function positiveOf(value: unknown): number | null {
 }
 
 /** Сумма без знака в минимальных единицах, больше нуля, — или null. */
-function moneyOf(value: unknown, decimals: number): { amount: number; rounded: boolean } | null {
+function moneyOf(value: unknown, decimals: number): Parsed | null {
   if (typeof value !== 'number' && typeof value !== 'string') return null
   const parsed = parseAmount(value, decimals)
   return parsed && parsed.amount > 0 ? parsed : null
+}
+
+/** Минус перед числом или после него: кассы печатают и «-10.00», и «10.00-». */
+const MINUS = /^\s*[-−–]\s*|\s*[-−–]\s*$/
+
+/** Число без минуса — и был ли он. Не число и не строка — как есть. */
+function unsigned(value: unknown): { value: unknown; minus: boolean } {
+  const text = typeof value === 'number' ? String(value) : value
+  if (typeof text !== 'string' || !MINUS.test(text)) return { value, minus: false }
+  return { value: text.replace(MINUS, ''), minus: true }
+}
+
+/** Сумма строки: не написана — ноль, минус — отдельно. Не число — null. */
+function lineSumOf(value: unknown, decimals: number): (Parsed & { minus: boolean }) | null {
+  if (absent(value)) return { amount: 0, rounded: false, minus: false }
+  const { value: bare, minus } = unsigned(value)
+  if (typeof bare !== 'number' && typeof bare !== 'string') return null
+  const parsed = parseAmount(bare, decimals)
+  return parsed && { ...parsed, minus }
 }
 
 /** ФН, ФД и ФП — только цифры. Нет хотя бы одного — null. */
@@ -269,24 +331,69 @@ function plainKey(accountId: string, date: string, time: string | undefined, tot
   return [accountId, date, time ?? '', String(total), text].join(':')
 }
 
+/** Чек с ключом без фискальных данных: покупка и время — из ключа. */
+type PlainReceipt = { receipt: Receipt; time: string | undefined }
+
+/** Счёт, дата и итог покупки: по ним чек сравнивается с уже загруженными. */
+const buyOf = (accountId: string, date: string, total: string) => [accountId, date, total].join(':')
+
+const PLAIN_KEY = /^([^:]+):(\d{4}-\d{2}-\d{2}):(\d{2}:\d{2})?:(\d+):/
+
+/**
+ * Уже загруженные чеки без фискальных данных — по покупке. Читается ключ,
+ * а не поля чека: он — то, что пришло файлом, и есть у каждого надгробия.
+ * У фискального ключа частей нет — такой чек узнаётся только им (Р-105).
+ */
+function plainReceipts(receipts: readonly Receipt[]): Map<string, PlainReceipt[]> {
+  const found = new Map<string, PlainReceipt[]>()
+  for (const receipt of receipts) addPlain(found, receipt)
+  return found
+}
+
+function addPlain(found: Map<string, PlainReceipt[]>, receipt: Receipt): void {
+  const [, accountId, date, time, total] = PLAIN_KEY.exec(receipt.ext) ?? []
+  if (!accountId || !date || !total) return
+  const buy = buyOf(accountId, date, total)
+  found.set(buy, [...(found.get(buy) ?? []), { receipt, time }])
+}
+
+/** Первый из похожих: живой, нет живых — удалённый. */
+function firstOf(list: readonly PlainReceipt[]): Receipt | null {
+  return (list.find((each) => !each.receipt.deleted) ?? list[0])?.receipt ?? null
+}
+
+/** «26.12.2026 18:42, Магазин» — дата первой: после названия на иврите дата и время менялись бы местами. */
+function alikeText(receipt: Receipt): string {
+  const when = [formatDateLoose(receipt.date ?? ''), receipt.time].filter(Boolean).join(' ')
+  const what = [when, receipt.shop].filter(Boolean).join(', ')
+  return `похож на уже загруженный: ${what || 'удалённый чек'}${what && receipt.deleted ? ' — он удалён' : ''}`
+}
+
 /**
  * Ключи `ext` всех чеков файла, и уже загруженных тоже: повторно загруженный
  * чек ищет операцию заново (`summary/receipt-links.ts`), а раздел его лишь
- * считает в «Уже есть». Разбор тот же — на базе без чеков.
+ * считает в «Уже есть». Узнанный по времени и итогу, а не по ключу, даёт
+ * ключ чека из базы: по нему его и ищут. `data` — вместе с чеками базы.
  */
 export function receiptKeys(raw: unknown, data: ReceiptsImportData): Set<string> {
-  const plan = importReceipts(raw, { ...data, receipts: [] }, { newId: () => '', now: '' })
-  return new Set((plan.writes.receipts ?? []).map((each) => each.ext))
+  return readReceipts(raw, data, { newId: () => '', now: nowIso() }).keys
 }
 
 export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: ImportContext): Plan {
+  return readReceipts(raw, data, ctx).plan
+}
+
+function readReceipts(raw: unknown, data: ReceiptsImportData, ctx: ImportContext): { plan: Plan; keys: Set<string> } {
   const section = receiptsImportSpec.section
+  const today = toDateStr(new Date(ctx.now))
+  const keys = new Set<string>()
   const { records, issues } = recordsOf(section, raw)
   const notes: Note[] = []
   const choices = goodsChoices(data.goodsCategories)
   const other = choices.find((each) => each.id === OTHER_GOODS_ID) ?? null
   // Повтор ловится и по надгробиям: удалённый чек второй раз не загружается сам.
   const existing = new Set(data.receipts.map((each) => each.ext))
+  const plain = plainReceipts(data.receipts)
   const madeGoods = new Map<string, GoodsCategory>()
   const created: Receipt[] = []
   let skipped = 0
@@ -324,7 +431,8 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
     }
 
     const live = data.currencies.filter((each) => !each.deleted)
-    const code = textOf(record.currency)?.toUpperCase() ?? account.currency
+    const written = textOf(record.currency)
+    const code = written ? currencyCodeOf(written, live) : account.currency
     const currency = findCurrency(live, code)
     if (!currency) {
       refuse(`валюты ${code} нет в справочнике`)
@@ -343,8 +451,9 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
     }
 
     let roundedHere = total.rounded
-    const goodsNotes: string[] = []
+    const lineNotes: string[] = []
     const lines: ReceiptLine[] = []
+    let empty = 0
     let broken: string | null = null
     for (const [at, item] of (record.lines as unknown[]).entries()) {
       const where = `строка ${at + 1}`
@@ -353,33 +462,55 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
         break
       }
       const line = item as Record<string, unknown>
+      const sum = lineSumOf(line.sum, currency.decimals)
+      // Подарок, «1+1»: на суммы строка не влияет, и остальное в ней не важно.
+      if (sum?.amount === 0) {
+        empty += 1
+        continue
+      }
       const text = textOf(line.text)
       if (!text) {
         broken = `${where}: нет текста ("text")`
         break
       }
-      const sum = moneyOf(line.sum, currency.decimals)
       if (!sum) {
-        broken = `${where}: сумма «${shown(line.sum)}» — не положительное число`
+        broken = `${where}: сумма «${shown(line.sum)}» — не число`
         break
       }
-      const qty = absent(line.qty) ? 1 : positiveOf(line.qty)
-      if (qty === null) {
+      // Минус у строки чека — скидка или возврат залога: другого смысла у него нет.
+      const discount = sum.minus || line.discount === true
+      if (sum.minus && line.discount !== true) lineNotes.push(`${where} «${text}» — с минусом, записана скидкой`)
+
+      const unitName = textOf(line.unit)?.toLocaleLowerCase('ru').replace(/\.$/, '') ?? 'шт'
+      const small = SMALL_UNITS.get(unitName)
+      const unit = small ?? UNITS.get(unitName)
+      // Граммы без количества — не один грамм: сколько их, неизвестно.
+      const known = unit !== undefined && !(small && absent(line.qty))
+      if (!known) {
+        const why = unit ? 'без количества' : `не ${UNIT_NAMES.join(', ')}`
+        lineNotes.push(`${where}: единица «${shown(line.unit)}» — ${why}; записана одной штукой, без цены и упаковки`)
+      }
+
+      // У скидки минус бывает и у количества, и у цены: смысл тот же.
+      const bare = (value: unknown) => (discount ? unsigned(value).value : value)
+      const given = !known || absent(line.qty) ? 1 : positiveOf(bare(line.qty))
+      if (given === null) {
         broken = `${where}: количество «${shown(line.qty)}» — не положительное число`
         break
       }
-      const unitName = textOf(line.unit)?.toLocaleLowerCase('ru').replace(/\.$/, '')
-      const unit = unitName === undefined ? 'pcs' : UNITS[unitName]
-      if (!unit) {
-        broken = `${where}: единица «${shown(line.unit)}» — не ${UNIT_NAMES.join(', ')}`
-        break
-      }
 
-      const made: ReceiptLine = { text, qty, unit, sum: sum.amount }
+      const made: ReceiptLine = {
+        text,
+        qty: known && small ? given / SMALL_IN_BIG : given,
+        unit: known ? unit : 'pcs',
+        sum: sum.amount,
+      }
       if (sum.rounded) roundedHere = true
       const product = textOf(line.product)
       if (product) made.product = product
-      if (!absent(line.pack)) {
+      // У граммов цена напечатана неизвестно за что, а вес уже в количестве.
+      const measured = known && !small
+      if (measured && !absent(line.pack)) {
         const pack = positiveOf(line.pack)
         if (pack === null) {
           broken = `${where}: упаковка «${shown(line.pack)}» — не положительное число`
@@ -387,8 +518,8 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
         }
         made.pack = pack
       }
-      if (!absent(line.price)) {
-        const price = moneyOf(line.price, currency.decimals)
+      if (measured && !absent(line.price)) {
+        const price = moneyOf(bare(line.price), currency.decimals)
         if (!price) {
           broken = `${where}: цена «${shown(line.price)}» — не положительное число`
           break
@@ -396,13 +527,13 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
         if (price.rounded) roundedHere = true
         made.price = price.amount
       }
-      if (line.discount === true) made.discount = true
+      if (discount) made.discount = true
 
       const goods = textOf(line.goods)
       if (goods) {
-        const known = choices.find((each) => sameText(each.name, goods))
-        const chosen = known ?? other
-        if (!known) goodsNotes.push(`товарная категория «${goods}» не из списка — в «${OTHER_GOODS}»`)
+        const listed = choices.find((each) => sameText(each.name, goods))
+        const chosen = listed ?? other
+        if (!listed) lineNotes.push(`товарная категория «${goods}» не из списка — в «${OTHER_GOODS}»`)
         if (chosen) made.goodsCategoryId = chosen.id
       }
       lines.push(made)
@@ -411,14 +542,30 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
       refuse(broken)
       continue
     }
+    if (lines.length === 0) {
+      refuse('нет строк ("lines") — у всех сумма ноль')
+      continue
+    }
 
     const time = timeOf(record.time) ?? undefined
     const fiscal = fiscalOf(record.fiscal)
     const ext = fiscal ?? plainKey(account.id, date, time, total.amount, shop)
-    if (existing.has(ext)) {
+    // Та же покупка: счёт, дата, итог с валютой. У надгробия валюты может не быть.
+    const same = fiscal
+      ? []
+      : (plain.get(buyOf(account.id, date, String(total.amount))) ?? []).filter(
+          ({ receipt }) => !receipt.total || receipt.total.currency === currency.code,
+        )
+    const repeat = existing.has(ext)
+      ? ext
+      : firstOf(same.filter((each) => time !== undefined && each.time === time))?.ext
+    keys.add(repeat ?? ext)
+    if (repeat !== undefined) {
       skipped += 1
       continue
     }
+    // Времени нет хотя бы у одного — повтор это или вторая покупка, решает человек.
+    const alike = firstOf(same.filter((each) => time === undefined || each.time === undefined))
     existing.add(ext)
 
     const receipt: Receipt = {
@@ -462,15 +609,23 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
       note(`валюта чека ${currency.code}, а счёта «${account.name}» — ${account.currency}`)
     }
     if (!fiscal && !absent(record.fiscal)) {
-      note('фискальные данные неполны — повтор чека ловится по счёту, дате, итогу и магазину')
+      note('фискальные данные неполны — повтор чека ловится по счёту, дате, времени и итогу')
     }
-    for (const text of goodsNotes) note(text)
+    const age = daysBetween(date, today)
+    if (age < 0 || age > RECEIPT_OLD_DAYS) {
+      const what = age < 0 ? 'дата ещё не наступила' : `чеку больше ${RECEIPT_OLD_DAYS} дней`
+      note(`${what} — проверьте: день и месяц могли поменяться местами`)
+    }
+    if (alike) note(alikeText(alike))
+    if (empty > 0) note(`пропущено строк без суммы: ${empty}`)
+    for (const text of lineNotes) note(text)
     const mismatch = receiptMismatch(receipt)
     // Сводка показывает заметку с заголовком: «Магазин, 18.12.2026: строки … ≠ итог …».
     if (mismatch) note(mismatchText(mismatch, currency))
     if (roundedHere) rounded += 1
 
     created.push(receipt)
+    addPlain(plain, receipt)
   }
 
   if (rounded > 0) {
@@ -482,7 +637,7 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
   }
 
   const goods = [...madeGoods.values()]
-  return {
+  const plan: Plan = {
     writes: { receipts: created, goodsCategories: goods },
     added: [
       { count: created.length, forms: RECEIPT_FORMS },
@@ -492,4 +647,5 @@ export function importReceipts(raw: unknown, data: ReceiptsImportData, ctx: Impo
     issues,
     notes,
   }
+  return { plan, keys }
 }

@@ -121,7 +121,7 @@ export function madeByReceipt(entry: Entry): boolean {
 
 /**
  * Операция по чеку: расход, сумма, дата и время чека, его категория учёта,
- * заметка — магазин и «по чеку». Собирается `makeEntry` учёта и по его
+ * заметка — сеть, нет её — магазин, и «по чеку» (Р-105). Собирается `makeEntry` учёта и по его
  * правилам: нет категории, итог периода на счёте — отказ с причиной.
  * Ключа импорта у неё нет (Р-12, п. 4), сверку выписки она не проходит.
  */
@@ -144,7 +144,7 @@ export function entryFromReceipt(
     accountId: account.id,
     amount: majorText(receipt.total.amount, currency.decimals),
     date: receipt.date,
-    note: `${receipt.shop}${BY_RECEIPT}`,
+    note: `${receipt.chain ?? receipt.shop}${BY_RECEIPT}`,
   }
   if (receipt.time) draft.time = receipt.time
   if (receipt.categoryId) draft.categoryId = receipt.categoryId
