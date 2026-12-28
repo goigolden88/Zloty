@@ -178,6 +178,11 @@ const SCREENS = [
   { name: 'editover', path: '/entries', title: 'Операции', prepare: () => openEdited(false), crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
   { name: 'editgone', path: '/entries', title: 'Операции', prepare: () => openEdited(true), crop: `document.querySelector('.form')`, writes: true, widths: [320, 390] },
   { name: 'renamegone', path: '/books', title: 'Счета и категории', prepare: openRenameGone, crop: `document.querySelector('.line__note').closest('li')`, writes: true, widths: [320, 390] },
+  // Месяц «не учитываю» (Р-107): форма с причиной, отмеченный месяц целиком и он же с длинной причиной, «Регулярные».
+  { name: 'offform', path: '/', title: 'Месяц', prepare: openOffForm, crop: blockOf('Отложено'), writes: true, widths: [320, 390] },
+  { name: 'offmonth', path: '/', title: 'Месяц', prepare: () => markOff('выписок не будет'), writes: true, widths: [320, 390] },
+  { name: 'offlong', path: '/', title: 'Месяц', prepare: () => markOff(OFF_LONG), crop: `document.querySelector('.month-off')`, writes: true, widths: [320, 390] },
+  { name: 'offrecurring', path: '/entries', title: 'Операции', prepare: openOffRecurring, crop: foldOf('Регулярные'), writes: true, widths: [320, 390] },
   // Закрытую комнату держат разделённый чек кафе и доля в «Ужине», за который платил Боря (Р-101):
   // чек назван, совета «Снять деление» нет.
   { name: 'keptcheck', path: '/debts', title: 'Долги', prepare: openKeptCheck, crop: `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Удаление').closest('section')`, writes: true, widths: [320, 390] },
@@ -835,6 +840,39 @@ async function openNeedForeign() {
   await makeForeign()
   await moveTo('/', 'Месяц')
   await waitFor(`${blockOf('Какой доход мне нужен')}?.textContent.includes('реже раза в месяц')`, 'доля годовой')
+}
+
+/** Длинная причина — для замера: строки, а не вылет за край. */
+const OFF_LONG = 'банк закрыт, выписок за этот месяц не будет, а наличные записаны не все и вспомнить их уже не по чему'
+
+/** «Не учитывать месяц»: отметка от прошлого снимка снимается, форма открыта. */
+async function openOffForm() {
+  if (await run(`Boolean(document.querySelector('.month-off'))`)) await pressText('Вернуть')
+  await waitFor(`[...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Не учитывать месяц')`, '«Не учитывать месяц»')
+  await pressText('Не учитывать месяц')
+  await waitFor(`document.querySelector('.form input')`, 'поле причины')
+}
+
+async function markOff(reason) {
+  await openOffForm()
+  await fill(`document.querySelector('.form input')`, reason)
+  await pressText('Отметить')
+  await waitFor(`document.querySelector('.month-off')`, 'месяц отмечен')
+  await settle()
+}
+
+/** «Регулярные» отмеченного месяца: внесённые видны, «Внести» нет. */
+async function openOffRecurring() {
+  // Отметку прошлого снимка — прочь: при ней «Внести» у регулярных нет.
+  await moveTo('/', 'Месяц')
+  await openOffForm()
+  await pressText('Отмена')
+  await makeForeign()
+  await moveTo('/', 'Месяц')
+  await markOff('выписок не будет')
+  await moveTo('/entries', 'Операции')
+  await openFold('Регулярные')
+  await waitFor(`${foldOf('Регулярные')}.textContent.includes('месяц не учитывается')`, 'тихие «Регулярные»')
 }
 
 /** «Внести», сумма и «Назад»: приложение спрашивает о набранном. */

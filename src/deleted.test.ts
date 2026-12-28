@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { SYNCED_STORES, type Account, type Balance, type Category, type Currency, type Entry, type Recurring } from './app/model.ts'
+import { SYNCED_STORES, type Account, type Balance, type Category, type Currency, type Entry, type Note, type Recurring } from './app/model.ts'
 import { DELETED_SOFT, deletedRows, MAYBE_MERGED } from './deleted.ts'
 import { snapshotRemoval } from './modules/capital/row.ts'
 import type { Data } from './registry.ts'
@@ -157,6 +157,20 @@ describe('остальные хранилища', () => {
     const old: Category = { ...FOOD, id: 'old', deleted: true, updatedAt: GONE_AT }
     expect(titles(base({ categories: [FOOD, old] }))).toEqual([])
     expect(titles(base({ categories: [old] }))).toEqual(['Категория: Еда'])
+  })
+
+  it('отметка «месяц не учитывается» названа месяцем и причиной, заметка к капиталу — как была', () => {
+    const mark: Note = { id: 'off', updatedAt: GONE_AT, deleted: true, about: 'month', date: '2026-11-01', text: 'выписок не будет' }
+    expect(titles(base({ notes: [mark] }))).toEqual(['Месяц не учитывается: ноябрь 2026 — выписок не будет'])
+    expect(titles(base({ notes: [{ ...mark, text: '' }] }))).toEqual(['Месяц не учитывается: ноябрь 2026'])
+    expect(titles(base({ notes: [{ ...mark, about: 'capital', text: 'просадка' }] }))).toEqual(['Заметка к капиталу, 01.11.2026: просадка'])
+  })
+
+  it('месяц отмечен и сейчас — прежняя отметка не предлагается; другой месяц ей не мешает', () => {
+    const mark: Note = { id: 'off', updatedAt: GONE_AT, deleted: true, about: 'month', date: '2026-11-01', text: 'прежняя' }
+    const now: Note = { ...mark, id: 'now', deleted: false, updatedAt: LATER }
+    expect(titles(base({ notes: [mark, now] }))).toEqual([])
+    expect(titles(base({ notes: [mark, { ...now, date: '2026-12-01' }] }))).toHaveLength(1)
   })
 
   it('перевод в комнате — с именами и суммой в её валюте', () => {

@@ -24,6 +24,7 @@ import {
 } from '../summary/year.ts'
 import { formatDate, plural } from '../shared/core/dates.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
+import { useAlarm } from './quiet.ts'
 
 /** Как писать суммы: `show` — в валюте итогов, `own` — в валюте самой записи. */
 type Shown = { show: (amount: number) => string; own: (money: Money) => string }
@@ -52,6 +53,7 @@ export function YearBlock({
   names: ReadonlyMap<string, string>
   now: string
 }) {
+  const alarm = useAlarm()
   const capital = useCapital()
   const [chosen, setChosen] = useState<number | null>(null)
 
@@ -92,7 +94,7 @@ export function YearBlock({
           →
         </button>
       </div>
-      {capital.status === 'failed' && <p className="error">Снимки не прочитались: {capital.error}</p>}
+      {capital.status === 'failed' && <p className={alarm}>Снимки не прочитались: {capital.error}</p>}
       <Year report={yearReport(input, year, now)} names={names} people={debts.people} show={show} own={own} />
     </Fold>
   )
@@ -237,9 +239,10 @@ function Lacks({
   forms: [string, string, string]
   own: Shown['own']
 }) {
+  const alarm = useAlarm()
   if (list.length === 0) return null
   return (
-    <p className="error">
+    <p className={alarm}>
       {what} без курса — не вошло:{' '}
       {list
         .map((each) => `${each.currency}, ${each.count} ${plural(each.count, forms)} на ${own(each)}`)
@@ -366,6 +369,7 @@ function CapitalPart({ capital, show }: { capital: YearCapital; show: Shown['sho
 
 /** Оговорки одной из двух точек — словами «Капитала»: старые снимки и чего нет без курса. */
 function CapitalNotes({ capital }: { capital: FullCapital }) {
+  const alarm = useAlarm()
   const stale = staleOf(capital)
   return (
     <>
@@ -376,7 +380,7 @@ function CapitalNotes({ capital }: { capital: FullCapital }) {
         </p>
       )}
       {capital.missing.length > 0 && (
-        <p className="error">
+        <p className={alarm}>
           Вне итога — нет курса на {formatDate(capital.date)}:{' '}
           {capital.missing
             .map((each) => `${each.currency}, ${each.count} ${plural(each.count, ['позиция', 'позиции', 'позиций'])}`)

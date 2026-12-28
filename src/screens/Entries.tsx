@@ -43,6 +43,8 @@ import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { specialNote } from '../modules/ledger/feed.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
 import { useLedger, type LedgerData } from '../modules/ledger/useLedger.ts'
+import { monthOff } from '../modules/ledger/month-off.ts'
+import { useMonthOff } from '../modules/ledger/useMonthOff.ts'
 import { useSpecials } from '../modules/ledger/useSpecials.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import { addMonths, formatDate, formatMonth, monthOf, monthPeriod, nowIso, today } from '../shared/core/dates.ts'
@@ -75,6 +77,7 @@ export function Entries() {
   const debts = useDebts()
   const specials = useSpecials()
   const receipts = useReceipts()
+  const marks = useMonthOff()
   const [month, setMonth] = useState(() => monthOf(today()))
   const [adding, setAdding] = useState(false)
   // «Записать и ещё» (Р-106): форма открывается заново с прежними счётом и датой.
@@ -109,7 +112,8 @@ export function Entries() {
     setParams({}, { replace: true })
   }, [toAdd, setParams])
 
-  const busy = ledger.status === 'loading' || entries.status === 'loading'
+  // Без отметок (Р-107) «Регулярные» мигнули бы «не внесено» и «Внести».
+  const busy = ledger.status === 'loading' || entries.status === 'loading' || marks.status === 'loading'
   const failed = ledger.status === 'failed' || entries.status === 'failed'
   const accounts = active(ledger.data.accounts)
   const shown = entriesOfMonth(entries.all, month)
@@ -223,7 +227,12 @@ export function Entries() {
             <Search query={query} entries={entries.all} onEdit={edit} editing={editing} />
           ) : (
             <>
-              <RecurringBlock ledger={ledger.data} entries={entries.all} month={month} />
+              <RecurringBlock
+                ledger={ledger.data}
+                entries={entries.all}
+                month={month}
+                off={monthOff(marks.all, month) !== null}
+              />
 
               {/* Без чеков и особых периодов поиск предложил бы лишнее — ждём их. */}
               {specials.status === 'ready' && receipts.status === 'ready' && (
@@ -350,15 +359,19 @@ function Search({
  *
  * Внесённое из списка не исчезает: человеку нужно видеть, что платёж был,
  * а не только то, чего не хватает.
+ *
+ * Месяц «не учитывается» (Р-107) — ничего не ждём: остаётся внесённое.
  */
 function RecurringBlock({
   ledger,
   entries,
   month,
+  off,
 }: {
   ledger: LedgerData
   entries: readonly Entry[]
   month: string
+  off: boolean
 }) {
   const [problems, setProblems] = useState<string[]>([])
   const { busy, once } = useOnce()
@@ -371,7 +384,8 @@ function RecurringBlock({
   const due = dueThisMonth(data, month)
   if (due.length === 0) return null
 
-  const left = due.filter((each) => each.entries.length === 0)
+  const left = off ? [] : due.filter((each) => each.entries.length === 0)
+  const shown = off ? due.filter((each) => each.entries.length > 0) : due
 
   // Внесено ли — по записям из базы, а не с экрана: экран мог ещё
   // не перерисоваться после прошлого тапа (как у долгов, Р-60).
@@ -404,12 +418,17 @@ function RecurringBlock({
       title="Регулярные"
       summary={
         <span className="muted">
-          {left.length === 0 ? 'все внесены' : `не внесено ${left.length} из ${due.length}`}
+          {off
+            ? 'месяц не учитывается'
+            : left.length === 0
+              ? 'все внесены'
+              : `не внесено ${left.length} из ${due.length}`}
         </span>
       }
     >
+      {shown.length === 0 && <p className="muted">Внесённых платежей нет.</p>}
       <ul className="plain">
-        {due.map((one) => (
+        {shown.map((one) => (
           <li key={one.recurring.id} className="line">
             <div className="line__main">
               <b>{one.recurring.name}</b>{' '}
@@ -440,7 +459,7 @@ function RecurringBlock({
         </div>
       )}
 
-      {problems.map((problem) => (
+      {!off && problems.map((problem) => (
         <p key={problem} className="error">
           {problem}
         </p>

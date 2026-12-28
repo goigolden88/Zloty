@@ -46,7 +46,7 @@ const LABELS: Record<(typeof SYNCED_STORES)[number], string> = {
   roomTransfers: 'Переводы в комнатах',
   loans: 'Разовые долги',
   repayments: 'Возвраты долгов',
-  notes: 'Заметки к капиталу',
+  notes: 'Заметки и отметки месяцев',
   specials: 'Особые периоды',
   goodsCategories: 'Товарные категории',
   receipts: 'Чеки',
