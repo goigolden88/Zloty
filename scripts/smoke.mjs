@@ -7050,6 +7050,92 @@ async function offImportScenario() {
   )
 }
 
+/**
+ * Сколько на счёте без выписок сейчас (Р-110): снимок «Конверта» — 1 000,
+ * расход со счёта меняет строку, новый снимок её убирает; капитал и число
+ * счёта при этом — от снимка. На прошлой дате строки нет.
+ */
+async function accountNowScenario() {
+  const { open, press, input, type } = leaveTools()
+  const NAME = 'Прогон: конверт'
+  const ENVELOPE = seedId(321)
+  const flat = (text) => String(text).replace(/\s+/g, ' ')
+  const HOLDING = `[...document.querySelectorAll('ul.sub > li.line')].find((el) => el.textContent.startsWith('${NAME}'))`
+  const holding = async () => flat(await run(`${HOLDING}?.innerText ?? 'счёта нет'`))
+  const net = async () => flat(await run(`document.querySelector('.big')?.textContent ?? ''`))
+  const spend = (number, amount, date) => ({
+    id: seedId(number), kind: 'expense', accountId: ENVELOPE, money: { amount, currency: 'RUB' }, date, categoryId: FOOD,
+  })
+
+  await put({
+    accounts: [{ id: ENVELOPE, order: 9, name: NAME, currency: 'RUB', kind: 'savings', cash: true }],
+    balances: [{ id: seedId(322), accountId: ENVELOPE, date: '2026-09-21', amount: 100000 }],
+    entries: [spend(323, 700, '2026-09-21')],
+  })
+  await open('/capital')
+  const untouched = await holding()
+  const netWas = await net()
+  check('после снимка ничего не записано — строки «сейчас» нет (Р-110)', has(untouched, 'снимок 21.09.2026') && !has(untouched, 'по записям'), untouched)
+
+  // Расход — формой, сегодняшним днём.
+  await open('/entries')
+  await press('Внести')
+  await act(`
+    const list = [...document.querySelectorAll('.form select')].find((each) => [...each.options].some((option) => option.textContent.startsWith('${NAME}')));
+    set(list, [...list.options].find((option) => option.textContent.startsWith('${NAME}')).value);
+    list.dispatchEvent(new Event('change', { bubbles: true }));
+  `)
+  await type(input('Сумма'), '60')
+  await act(`[...document.querySelectorAll('.form .chip')].find((el) => el.textContent.trim() === 'Еда').click();`)
+  await press('Записать')
+  await sleep(900)
+  await open('/capital')
+  const spent = await holding()
+  check(
+    'расход со счёта без выписок — под ним «по записям сейчас ≈ 940», число счёта и капитал прежние',
+    has(spent, 'по записям сейчас ≈ 940,00 ₽, снимок от 21.09') && has(spent, '1 000,00 ₽') && (await net()) === netWas,
+    `${spent}; ${await net()}`,
+  )
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 780, deviceScaleFactor: 2, mobile: true })
+  await sleep(400)
+  const narrow = await run(`(() => {
+    const page = document.documentElement;
+    const row = ${HOLDING};
+    return {
+      sideways: page.scrollWidth - page.clientWidth,
+      over: [row, ...row.querySelectorAll('*')].some((el) => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > page.clientWidth),
+    };
+  })()`)
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+  check('320 px: строка переносится, а не вылезает', narrow?.sideways === 0 && !narrow.over, JSON.stringify(narrow))
+
+  // Новый снимок другой суммой: на счёте — вписанное, строки нет, разницу называет сверка.
+  await press('Новый снимок')
+  await type(`[...document.querySelectorAll('.snapshot-row')].find((el) => el.querySelector('b')?.textContent === '${NAME}').querySelector('input[inputmode="decimal"]')`, '900')
+  await press('Записать снимок')
+  await sleep(900)
+  const counted = await holding()
+  // Блок сверки появился только что и свёрнут: до второго снимка сверять было нечего.
+  await act(`unfoldAll(document);`)
+  await sleep(400)
+  check(
+    'новый снимок строку убирает: на счёте вписанная сумма, «Сверка с записями» — разница',
+    has(counted, '900,00 ₽') && !has(counted, 'по записям') && has(flat(await screen()), 'разница 40,00 ₽: прошло мимо записей'),
+    counted,
+  )
+
+  await act(`
+    const block = [...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim().startsWith('Все снимки')).closest('section');
+    const row = [...block.querySelectorAll('li.line')].find((el) => el.textContent.includes('21.09.2026'));
+    [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Открыть').click();
+  `)
+  await sleep(500)
+  const past = await holding()
+  check('открыта прошлая дата — строки нет', has(past, '1 000,00 ₽') && !has(past, 'по записям'), past)
+}
+
 // ─── Начало части ──────────────────────────────────────────────────────────
 
 /*
@@ -7279,7 +7365,7 @@ const PARTS = {
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
   leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario, receiptScreenScenario, foreignReceiptScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
-  quick: [seedRecords, quickEntryScenario, monthOffScenario, offImportScenario],
+  quick: [seedRecords, quickEntryScenario, monthOffScenario, offImportScenario, accountNowScenario],
   tabs: [seedRecords, seedDebts, twoTabsScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],
