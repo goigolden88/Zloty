@@ -424,7 +424,7 @@ describe('доля операции разделённого чека (Р-69)', 
   const divided = (over: Partial<DebtsData> = {}) => debts({ roomSpends: [spend, shared], ...over })
 
   const month = (entries: Entry[], base: DebtsData, receipts: Receipt[]) =>
-    monthData({ entries, currencies: [RUB], rates: [], base: 'RUB', debts: base, receipts, specials: [] })
+    monthData({ entries, currencies: [RUB], rates: [], base: 'RUB', debts: base, receipts, specials: [], notes: [] })
   const expense = (entries: Entry[], base: DebtsData, receipts: Receipt[]) =>
     monthReport(month(entries, base, receipts), '2026-09').expense.amount
 

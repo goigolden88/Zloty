@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import type { Category, Money } from '../app/model.ts'
 import { basisWords, rateWords, savingsRate, spanWords } from '../modules/ledger/month.ts'
+import { skippedWords } from '../modules/ledger/month-off.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import type { Brought, BroughtLargest, BroughtPlace, BroughtSaved } from '../summary/brought.ts'
 import { formatDate, formatMonth, plural } from '../shared/core/dates.ts'
@@ -35,6 +36,7 @@ export function BroughtBlock({ brought, categories }: { brought: Brought; catego
             {month}; обычно {show(grown.row.usual)}
             {spanWords(grown.row.usual, grown.running)} — по {grown.row.months}{' '}
             {plural(grown.row.months, ['месяцу', 'месяцам', 'месяцам'])}
+            {grown.off.length > 0 && `; ${skippedWords(grown.off)}`}
           </p>
         </Part>
       )}

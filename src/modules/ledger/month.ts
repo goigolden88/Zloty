@@ -22,6 +22,8 @@
  *   или по особому периоду, одной функцией `isSpecial` (Р-55).
  * — **Платил другой — своя доля в расходе в день траты** (Р-74), названная
  *   в основании отдельно от операций.
+ * — **Отмеченный «не учитываю» — не наблюдение** (Р-109): прошлые месяцы его
+ *   пропускают и называют, а окно вместо него дальше не тянется.
  */
 
 import {
@@ -37,6 +39,7 @@ import {
 import type { Account, Currency, Entry, Money, Rate, SpecialPeriod } from '../../app/model.ts'
 import { convert } from '../money/rates.ts'
 import type { Recorded } from './entries.ts'
+import { skippedWords, type OffMonths } from './month-off.ts'
 import { isSpecial, liveSpecials, specialPeriodOf } from './specials.ts'
 
 /** Сколько прошлых месяцев берёт «обычный месяц». Число видно в основании и в справке. */
@@ -203,6 +206,8 @@ export type MonthData = {
    * Нет — особые только по флагу.
    */
   specials?: readonly SpecialPeriod[]
+  /** Месяцы «не учитываю» с причинами (Р-109). Нет — учитываются все. */
+  off?: OffMonths
 }
 
 /** Особая ли трата — по флагу или по периоду данных (Р-55). */
@@ -743,6 +748,10 @@ export type Dropped = {
  * Месяц, где есть только доли в чужих тратах, — тоже (Р-74): к своим тратам они
  * прибавляются, но сами месяца не заводят.
  *
+ * Отмеченный «не учитываю» — тоже нет (Р-109): в нём записано не всё. Он назван
+ * в `off`, а взамен дальше в прошлое не берётся ни месяц, ни итог. Курса такой
+ * месяц не просит.
+ *
  * `running` — насколько записан сам `month`: по нему считается `span`. На то,
  * какие месяцы и траты войдут, он не влияет. Не передали — срок полный.
  */
@@ -750,7 +759,15 @@ export function observations(
   data: MonthData,
   month: string,
   options: { count?: number; without?: ReadonlySet<string>; running?: Running | null } = {},
-): { list: Observation[]; missing: Missing[]; excluded: number; periodsUncleaned: number; dropped: Dropped } {
+): {
+  list: Observation[]
+  missing: Missing[]
+  excluded: number
+  periodsUncleaned: number
+  dropped: Dropped
+  /** Отмеченные месяцы, которых в наблюдениях нет, — по порядку (Р-109). */
+  off: string[]
+} {
   const count = options.count ?? USUAL_MONTHS
   const running = options.running ?? null
   // Платежи по неежемесячным шаблонам выносятся из обычного месяца: они
@@ -758,11 +775,16 @@ export function observations(
   const without = options.without ?? new Set<string>()
   const found: Observation[] = []
   const missing: Missing[] = []
+  const off = new Set<string>()
   let excluded = 0
 
   let cursor = month
   for (let step = 0; step < count; step++) {
     cursor = addMonths(cursor, -1)
+    if (data.off?.has(cursor)) {
+      off.add(cursor)
+      continue
+    }
     // Месяцем владеет период — значит его расход записан периодом, а то,
     // что лежит в нём операциями, — часть той же суммы, а не второе
     // наблюдение (Р-20). Считать оба значило бы усреднить неполный месяц
@@ -817,6 +839,12 @@ export function observations(
   const fresh = spans.filter((each) => each.period.to >= since)
   const old = spans.slice(0, spans.length - fresh.length)
   for (const { period, totals } of fresh.slice(-count)) {
+    // После отбора последних, а не до: иначе место занял бы итог постарше (Р-109).
+    const skipped = offTotal(totals, period, data.off)
+    if (skipped !== null) {
+      for (const each of skipped) off.add(each)
+      continue
+    }
     const sum = sumOf(totals, data)
     missing.push(...sum.missing)
     if (sum.entries === 0) continue
@@ -836,7 +864,28 @@ export function observations(
 
   const dropped: Dropped = { count: old.length, last: old.at(-1)?.period.to ?? null }
 
-  return { list: found, missing, excluded, periodsUncleaned, dropped }
+  return { list: found, missing, excluded, periodsUncleaned, dropped, off: [...off].sort() }
+}
+
+/**
+ * Месяцы итога, если отмечены «не учитываю» все (Р-109); учитывается хоть
+ * один — null: разделить итог по месяцам нечем, и он идёт целиком. Месяцы
+ * итога — те, которыми он владеет (Р-20), а короткий, не владеющий ни одним, —
+ * те, которые он задевает.
+ */
+function offTotal(totals: readonly Entry[], period: { from: string; to: string }, off?: OffMonths): string[] | null {
+  if (!off || off.size === 0) return null
+  const own: string[] = []
+  const edges: string[] = []
+  const last = monthOf(period.to)
+  for (let month = monthOf(period.from); month <= last; month = addMonths(month, 1)) {
+    if (!ownsMonth(totals, month)) edges.push(month)
+    else if (off.has(month)) own.push(month)
+    // Первый же учитываемый — ответ: у итога с опечаткой в годе месяцев тысячи (Р-101).
+    else return null
+  }
+  if (own.length > 0) return own
+  return edges.length > 0 && edges.every((each) => off.has(each)) ? edges : null
 }
 
 /** Расход промежутка, приведённый к месяцу в 30,44 дня (Р-12, п. 6). */
@@ -870,13 +919,16 @@ const totalsSpan = () => `${TOTALS_MONTHS} ${plural(TOTALS_MONTHS, ['месяц�
  * Почему обычного месяца нет — одними словами на экране, в отчёте
  * и в «Спросить ИИ». Записи есть, но без курса — причина в курсе; остались
  * одни старые итоги — назван последний из них и то, что без обычного месяца
- * нет и нужного дохода (Р-92).
+ * нет и нужного дохода (Р-92). `off` — отмеченные месяцы (Р-109): записи в них
+ * бывают, и «записей нет» о них было бы неправдой.
  */
-export function noUsualWords(missing: readonly Missing[], dropped: Dropped): string {
-  if (missing.length > 0) return 'Считать не по чему: у прошлых записей нет курса к валюте итогов.'
+export function noUsualWords(missing: readonly Missing[], dropped: Dropped, off: readonly string[] = []): string {
+  const skipped = skippedWords(off)
+  const aside = skipped === null ? '' : ` (${skipped})`
+  if (missing.length > 0) return `Считать не по чему: у прошлых записей нет курса к валюте итогов${aside}.`
   const empty =
     `Считать не по чему: за прошлые ${USUAL_MONTHS} ` +
-    `${plural(USUAL_MONTHS, ['месяц', 'месяца', 'месяцев'])} записей нет`
+    `${plural(USUAL_MONTHS, ['месяц', 'месяца', 'месяцев'])} ${skipped === null ? '' : 'учитываемых '}записей нет${aside}`
   if (dropped.last === null) return `${empty}.`
   return (
     `${empty}, а последний итог прежней таблицы кончился ${formatDate(dropped.last)} — раньше чем ` +
@@ -1055,6 +1107,9 @@ export const GROWTH_SHOWN = 5
  *
  * Категория, которой нет в одной из половин, в список не идёт: «появилась»
  * и «подорожала» — разные вещи, и деление на ноль второй из них не заменяет.
+ *
+ * Отмеченные «не учитываю» не идут; называет их рост в целом — окно у них одно
+ * (`observations`, `off`; Р-109).
  */
 export function growthByCategory(
   data: MonthData,
@@ -1070,6 +1125,7 @@ export function growthByCategory(
   let cursor = month
   for (let step = 0; step < count; step++) {
     cursor = addMonths(cursor, -1)
+    if (data.off?.has(cursor)) continue
     if (ownsMonth(totalsTouching(data.entries, cursor), cursor)) continue
     if (operationsOf(data,cursor).some((each) => each.kind === 'expense')) past.push(cursor)
   }
@@ -1156,6 +1212,8 @@ export type OverUsualReport = {
    * у них нет, но пропадать молча они не должны (Р-07).
    */
   rare: number
+  /** Отмеченные «не учитываю» среди прошлых месяцев: в `months` их нет (Р-109). */
+  off: string[]
 }
 
 /**
@@ -1184,16 +1242,21 @@ export function overUsual(
     options.today === undefined ? null : monthShare(month, options.today, options.through)
 
   const past: string[] = []
+  const off: string[] = []
   let cursor = month
   for (let step = 0; step < count; step++) {
     cursor = addMonths(cursor, -1)
+    if (data.off?.has(cursor)) {
+      off.unshift(cursor)
+      continue
+    }
     // Тем же правилом, что и наблюдения: месяц, которым владеет период,
     // своих чисел по категориям не имеет — период их не разложен (Р-20).
     if (ownsMonth(totalsTouching(data.entries, cursor), cursor)) continue
     if (operationsOf(data,cursor).some((each) => each.kind === 'expense')) past.push(cursor)
   }
 
-  const empty: OverUsualReport = { months: past.length, running, over: [], fresh: [], rare: 0 }
+  const empty: OverUsualReport = { months: past.length, running, over: [], fresh: [], rare: 0, off }
   // Прошлых месяцев мало — «обычное» по ним равно им самим. Число молчит,
   // а экран говорит, чего ждёт (Р-21, п. 4).
   if (past.length < least) return empty
@@ -1252,6 +1315,7 @@ export function overUsual(
     over: over.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, shown),
     fresh: fresh.sort((a, b) => b.now - a.now).slice(0, shown),
     rare,
+    off,
   }
 }
 
@@ -1278,8 +1342,11 @@ function byCategory(
 
 // ─── Месяцы ────────────────────────────────────────────────────────────────
 
-/** Столбик месяца. `onlyShare` — в нём одни доли в чужих тратах, своих операций расхода нет (Р-90). */
-export type MonthBar = { month: string; amount: number; onlyShare?: true }
+/**
+ * Столбик месяца. `onlyShare` — в нём одни доли в чужих тратах, своих операций
+ * расхода нет (Р-90); `off` — месяц не учитывается, и записано в нём не всё (Р-109).
+ */
+export type MonthBar = { month: string; amount: number; onlyShare?: true; off?: true }
 
 /** Столбики по месяцам: расход каждого месяца в базовой валюте (`BarChart` ядра). */
 export function monthlyExpenses(data: MonthData, month: string, count: number): MonthBar[] {
@@ -1289,6 +1356,7 @@ export function monthlyExpenses(data: MonthData, month: string, count: number): 
     const expenses = flowsOf(data, cursor).filter((each) => each.kind === 'expense')
     const bar: MonthBar = { month: cursor, amount: sumOf(expenses, data).amount }
     if (bar.amount > 0 && !expenses.some(isOwn)) bar.onlyShare = true
+    if (data.off?.has(cursor)) bar.off = true
     bars.unshift(bar)
     cursor = addMonths(cursor, -1)
   }
@@ -1299,8 +1367,9 @@ const ONLY_SHARE = 'только ваша доля в тратах, за кот�
 
 /** Подпись столбика: что и сколько — и что это не весь расход месяца. */
 export function barTitle(bar: MonthBar, show: (amount: number) => string): string {
-  if (bar.amount <= 0) return `${formatMonth(bar.month)}: записей нет`
-  return `${formatMonth(bar.month)}: ${show(bar.amount)}${bar.onlyShare ? ` — ${ONLY_SHARE}` : ''}`
+  const off = bar.off ? ' — месяц не учитывается' : ''
+  if (bar.amount <= 0) return `${formatMonth(bar.month)}: записей нет${off}`
+  return `${formatMonth(bar.month)}: ${show(bar.amount)}${off}${bar.onlyShare ? ` — ${ONLY_SHARE}` : ''}`
 }
 
 /** Та же оговорка под графиком: на телефоне подписи столбика не видно. Таких столбиков нет — null. */

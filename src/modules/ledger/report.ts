@@ -44,6 +44,7 @@ import {
   type Sum,
   type Usual,
 } from './month.ts'
+import { skippedWords, type OffMonths } from './month-off.ts'
 import type { Need } from './need.ts'
 import { paidWords, type Due } from './recurring.ts'
 
@@ -58,6 +59,10 @@ export type ReportInput = {
   usualMissing: readonly Missing[]
   /** Итоги прежней таблицы, в обычный месяц не вошедшие по давности (Р-92). */
   usualDropped: Dropped
+  /** Месяцы «не учитываю», которых нет в обычном месяце и в росте (Р-109). */
+  usualOff: readonly string[]
+  growthOff: readonly string[]
+  offReasons: OffMonths
   need: Need | null
   growth: Growth | null
   categories: { rows: CategoryGrowth[]; months: number }
@@ -291,7 +296,7 @@ function percent(share: number): string {
 
 function usualPart(input: ReportInput, show: Show): string[] {
   if (input.usual === null) {
-    return ['## Обычный месяц', '', noUsualWords(input.usualMissing, input.usualDropped), '']
+    return ['## Обычный месяц', '', noUsualWords(input.usualMissing, input.usualDropped, input.usualOff), '']
   }
 
   const { usual } = input
@@ -301,11 +306,11 @@ function usualPart(input: ReportInput, show: Show): string[] {
     basis.push(`${usual.periods} ${plural(usual.periods, ['периоду', 'периодам', 'периодам'])} прежней таблицы`)
   }
 
-  const dropped = droppedWords(usual, input.usualDropped)
+  const notes = [skippedWords(input.usualOff), droppedWords(usual, input.usualDropped)].filter((each) => each !== null)
   const out = [
     '## Обычный месяц',
     '',
-    `${show(usual.monthly)} — по ${basis.join(' и ')}, без особых трат${dropped === null ? '' : `; ${dropped}`}`,
+    `${show(usual.monthly)} — по ${basis.join(' и ')}, без особых трат${notes.map((each) => `; ${each}`).join('')}`,
   ]
 
   // Главное сравнение месяца: иду ли я быстрее обычного. На экране оно
@@ -367,6 +372,9 @@ function growthPart(input: ReportInput, show: Show): string[] {
         ` раньше (${growth.earlyLabel}) — ${show(growth.early)}.`,
     )
   }
+
+  const skipped = skippedWords(input.growthOff)
+  if (skipped !== null) out.push(`В росте ${skipped}.`)
 
   if (input.categories.rows.length === 0) {
     out.push(
@@ -485,6 +493,12 @@ function unknownPart(input: ReportInput): string[] {
   }
 
   if (report.income.entries === 0) out.push('- Доход за месяц не внесён вовсе')
+
+  // Окно роста шире окна обычного месяца: в нём все неучтённые, и причины — здесь (Р-109).
+  const skipped = skippedWords(input.growthOff, { reasons: input.offReasons })
+  if (skipped !== null) {
+    out.push(`- Среди прошлых месяцев ${skipped}: записано там не всё, и в сравнения это не идёт`)
+  }
 
   const missing = [...report.income.missing, ...report.expense.missing]
   for (const each of missing) {

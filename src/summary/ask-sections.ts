@@ -6,7 +6,8 @@
  * у экрана, капитал — `capitalSeries`, раскладка — `capitalChange`, сверка —
  * `lastChecks`. Этот файл только выбирает и пишет словами.
  *
- * Имён людей в разделах нет: долги — одним числом.
+ * Имён людей из «Долгов» в разделах нет: долги — одним числом. Причина отметки
+ * «не учитываю» идёт как написана (Р-109): заметки операций в тексте уже есть.
  */
 
 import type { Account, StoreRecord } from '../app/model.ts'
@@ -31,6 +32,7 @@ import {
   type Sum,
   type Usual,
 } from '../modules/ledger/month.ts'
+import { offReasons, skippedWords } from '../modules/ledger/month-off.ts'
 import { rareIds } from '../modules/ledger/need.ts'
 import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
@@ -79,7 +81,12 @@ const NO_CURRENCY = 'Валют не заведено — считать не в
 // ─── Динамика по месяцам ───────────────────────────────────────────────────
 
 /** Месяц в динамике: отчёт экрана «Месяц» и оговорки к нему. */
-export type MonthLine = { report: MonthReport; marks: string[] }
+export type MonthLine = {
+  report: MonthReport
+  marks: string[]
+  /** Причина отметки «не учитываю», бывает пустой (Р-109). Нет поля — месяц учитывается. */
+  off?: string
+}
 
 export type Dynamics = {
   /** От давнего к нынешнему. */
@@ -91,6 +98,8 @@ export type Dynamics = {
   usualMissing: Missing[]
   /** Итоги прежней таблицы, не вошедшие в обычный месяц по давности (Р-92). */
   dropped: Dropped
+  /** Месяцы «не учитываю», которых нет в обычном месяце (Р-109). */
+  off: string[]
 }
 
 /** Месяц записан: в нём есть операции — или расход записан итогом за период. */
@@ -99,15 +108,15 @@ export function recordedMonth(entries: MonthData['entries'], month: string): boo
   return operations.length > 0 || ownsMonth(periods, month)
 }
 
-/** Последние месяцы с записями, позже нынешнего — нет. */
-function lastMonths(entries: MonthData['entries'], now: string): string[] {
+/** Последние месяцы с записями, позже нынешнего — нет. Отмеченный «не учитываю» — и без записей: он назван. */
+function lastMonths({ entries, off }: MonthData, now: string): string[] {
   const first = entries
     .map((each) => monthOf(each.date ?? each.period?.from ?? `${now}-01`))
     .reduce((least, each) => (each < least ? each : least), now)
 
   const found: string[] = []
   for (let month = now; month >= first && found.length < DYNAMICS_MONTHS; month = addMonths(month, -1)) {
-    if (recordedMonth(entries, month)) found.unshift(month)
+    if (off?.has(month) || recordedMonth(entries, month)) found.unshift(month)
   }
   return found
 }
@@ -122,14 +131,18 @@ export function dynamicsOf(records: AskRecords, day: string, base: string): Dyna
     debts: records,
     receipts: records.receipts,
     specials: records.specials,
+    notes: records.notes,
   })
   const now = monthOf(day)
   const { recorded, paused } = monthRecorded(records.accounts)
   const through = recorded?.day ?? null
 
-  const months = lastMonths(records.entries, now).map((month): MonthLine => {
+  const months = lastMonths(data, now).map((month): MonthLine => {
     const report = monthReport(data, month, day, through)
     const marks: string[] = []
+    // Срока и пауз у неучтённого нет: он весь записан не до конца (Р-109).
+    const off = data.off?.get(month)
+    if (off !== undefined) return { report, marks, off }
     const until = through !== null && through < day ? through : day
     if (report.running?.going) marks.push(`ещё идёт, по ${shortDate(until, month)}`)
     else if (report.running) marks.push(`записан не до конца, по ${shortDate(until, month)}`)
@@ -145,6 +158,7 @@ export function dynamicsOf(records: AskRecords, day: string, base: string): Dyna
     excluded: seen.excluded,
     usualMissing: seen.missing,
     dropped: seen.dropped,
+    off: seen.off,
   }
 }
 
@@ -161,12 +175,15 @@ function dynamicsText(data: AskRecords, day: string): string {
   if ('pick' in base) return [...head, NO_CURRENCY].join('\n')
 
   const show = showIn(data, base.code)
-  const { months, usual, excluded, usualMissing, dropped } = dynamicsOf(data, day, base.code)
+  const { months, usual, excluded, usualMissing, dropped, off } = dynamicsOf(data, day, base.code)
   if (months.length === 0) return [...head, 'Месяцев с записями нет.'].join('\n')
 
   head.push(
     `Суммы — в ${base.code}, числа — как на экране «Месяц»: своя доля в тратах за компанию, другая валюта — по курсу` +
-      ' на день операции, переводы между своими счетами не считаются. Отложено — доход минус весь расход, вместе с особым.',
+      ' на день операции, переводы между своими счетами не считаются. Отложено — доход минус весь расход, вместе с особым.' +
+      (months.some((each) => each.off !== undefined)
+        ? ' Месяц «не учитывается» отметил сам человек: записано в нём не всё, и сравнивать с ним нельзя.'
+        : ''),
     '',
     '| Месяц | Доход | Расход | Из него особый | Отложено | Основание и оговорки |',
     '|---|---|---|---|---|---|',
@@ -175,8 +192,8 @@ function dynamicsText(data: AskRecords, day: string): string {
   )
   head.push(
     usual === null
-      ? `Обычного месяца нет. ${noUsualWords(usualMissing, dropped)}`
-      : usualText(usual, excluded, dropped, show),
+      ? `Обычного месяца нет. ${noUsualWords(usualMissing, dropped, off)}`
+      : usualText(usual, excluded, dropped, skippedWords(off, { reasons: offReasons(data.notes) }), show),
   )
   return head.join('\n').trimEnd()
 }
@@ -186,7 +203,20 @@ export function noIncomeWords(income: Sum): string {
   return income.missing.length > 0 ? 'доход не посчитан: нет курса' : 'доход не внесён'
 }
 
-function monthRow({ report, marks }: MonthLine, show: Show): string {
+/** Строка неучтённого месяца: чисел в колонках нет, записанное — в примечании (Р-109). */
+function offRow({ income, expense, month }: MonthReport, reason: string, show: Show): string {
+  const notes = [
+    // Черта в причине разорвала бы строку таблицы.
+    ...(reason === '' ? [] : [reason.replaceAll('|', '/')]),
+    ...(isEmptySum(income) ? [] : [`записано дохода ${show(income.amount)} — по ${basisWords(income)}`]),
+    ...(isEmptySum(expense) ? [] : [`записано расхода ${show(expense.amount)} — по ${basisWords(expense)}`]),
+    ...lackWords([...income.missing, ...expense.missing]),
+  ]
+  return `| ${[formatMonth(month), ...Array<string>(4).fill('не учитывается'), notes.join('; ')].join(' | ')} |`
+}
+
+function monthRow({ report, marks, off }: MonthLine, show: Show): string {
+  if (off !== undefined) return offRow(report, off, show)
   const { income, expense, specialExpense } = report
   const covered = report.savedProblem === 'covered'
   const noIncome = noIncomeWords(income)
@@ -227,7 +257,7 @@ function lackWords(missing: readonly Missing[]): string[] {
   return [`не вошло без курса: ${[...counts].map(([currency, count]) => `${currency} — ${count}`).join(', ')}`]
 }
 
-function usualText(usual: Usual, excluded: number, dropped: Dropped, show: Show): string {
+function usualText(usual: Usual, excluded: number, dropped: Dropped, skipped: string | null, show: Show): string {
   const basis: string[] = []
   if (usual.months > 0) basis.push(`${usual.months} ${plural(usual.months, ['месяцу', 'месяцам', 'месяцам'])}`)
   if (usual.periods > 0) {
@@ -235,6 +265,7 @@ function usualText(usual: Usual, excluded: number, dropped: Dropped, show: Show)
   }
   const old = droppedWords(usual, dropped)
   const notes = [
+    ...(skipped === null ? [] : [skipped]),
     ...(old === null ? [] : [old]),
     ...(excluded > 0
       ? [`вынесено ${excluded} ${plural(excluded, ['платёж', 'платежа', 'платежей'])} по редким регулярным`]

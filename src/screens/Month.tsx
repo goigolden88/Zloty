@@ -40,7 +40,7 @@ import { ownLines, paidByOthers } from '../summary/receipt-split.ts'
 import { receiptAccounts } from '../modules/receipts/import.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { incomeNotEntered, type RecurringData } from '../modules/ledger/recurring.ts'
-import { monthOff } from '../modules/ledger/month-off.ts'
+import { monthOff, skippedWords } from '../modules/ledger/month-off.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
 import { useMonthOff } from '../modules/ledger/useMonthOff.ts'
@@ -80,6 +80,7 @@ import {
   type MonthData,
   type CategoryGrowth,
   type Growth,
+  type MonthBar,
   type MonthReport,
   type MonthSpecials,
   type Observation,
@@ -222,8 +223,8 @@ export function Month() {
             mark={monthOff(marks.all, month)}
             // Доли связанных операций (Р-31), в том числе по разделённым
             // чекам (Р-69), доли в тратах, за которые платил другой (Р-74),
-            // и особые периоды (Р-55) сводит сводка: учёт про комнаты
-            // и чеки не знает.
+            // особые периоды (Р-55) и неучтённые месяцы (Р-109) сводит
+            // сводка: учёт про комнаты и чеки не знает.
             data={monthData({
               entries: entries.all,
               currencies: ledger.data.currencies,
@@ -232,6 +233,7 @@ export function Month() {
               debts: debts.data,
               receipts: receipts.all,
               specials: specials.all,
+              notes: marks.all,
             })}
             goal={profile?.savingsGoal ?? null}
             names={new Map(ledger.data.categories.map((each) => [each.id, each.name]))}
@@ -312,6 +314,9 @@ function Report({
   const over = overUsual(data, month, { today: now, through: recorded?.day ?? null })
   const bars = monthlyExpenses(data, month, BARS)
   const shareNote = onlyShareNote(bars)
+  // Каких месяцев в сравнениях нет: человек отметил их сам (Р-109).
+  const offUsual = skippedWords(seen.off)
+  const offBars = skippedWords(bars.filter((each) => each.off).map((each) => each.month))
   const specials = monthSpecials(data, month)
   const off = mark !== null
   // Сколько ещё можно потратить (Р-84) — только у текущего месяца, который учитывается.
@@ -495,9 +500,9 @@ function Report({
         {usual === null ? (
           <>
             <p className="muted">
-              {noUsualWords(seen.missing, seen.dropped)}
+              {noUsualWords(seen.missing, seen.dropped, seen.off)}
               {seen.missing.length === 0 &&
-                ' Обычный месяц появится, когда наберётся хотя бы один прошлый месяц с записями.'}
+                ` Обычный месяц появится, когда наберётся хотя бы один прошлый ${offUsual === null ? '' : 'учитываемый '}месяц с записями.`}
             </p>
             <MissingNote list={seen.missing} />
           </>
@@ -505,6 +510,7 @@ function Report({
           <>
             <p className="big">{show(usual.monthly)}</p>
             <p className="basis">{usualBasis(usual.months, usual.periods)}</p>
+            {offUsual !== null && <p className="basis">{offUsual}</p>}
             {old !== null && <p className="basis">{old}</p>}
             <MissingNote list={usual.missing} />
             {!off && <ThisMonth report={report} usual={usual} show={show} />}
@@ -512,9 +518,9 @@ function Report({
         )}
       </div>
 
-      {!off && <NeedBlock need={need} income={report.income} excluded={seen.excluded} show={show} />}
+      {!off && <NeedBlock need={need} income={report.income} excluded={seen.excluded} skipped={offUsual} show={show} />}
 
-      <GrowthBlock growth={growth} seen={long.list} categories={byCategory} names={names} show={show} />
+      <GrowthBlock growth={growth} seen={long.list} skipped={skippedWords(long.off)}categories={byCategory} names={names} show={show} />
 
       {!off && (
         <>
@@ -530,6 +536,9 @@ function Report({
                 usual,
                 usualMissing: seen.missing,
                 usualDropped: seen.dropped,
+                usualOff: seen.off,
+                growthOff: long.off,
+                offReasons: data.off ?? new Map(),
                 need,
                 growth,
                 categories: byCategory,
@@ -554,17 +563,21 @@ function Report({
             за период, а они по месяцам не дробятся (Р-12, п. 6). */}
         {bars.some((bar) => bar.amount > 0) ? (
           <>
-            <BarChart
-              items={bars.map((bar): BarItem => ({
-                value: bar.amount > 0 ? bar.amount : null,
-                label: MONTHS_SHORT[Number(bar.month.slice(5, 7)) - 1] ?? bar.month,
-                title: barTitle(bar, show),
-                muted: bar.amount === 0,
-              }))}
-              label="Расход по месяцам"
-              tickText={show}
-              peakText={show}
-            />
+            <div className="month-bars">
+              <OffBars bars={bars} />
+              <BarChart
+                items={bars.map((bar): BarItem => ({
+                  value: bar.amount > 0 ? bar.amount : null,
+                  label: MONTHS_SHORT[Number(bar.month.slice(5, 7)) - 1] ?? bar.month,
+                  title: barTitle(bar, show),
+                  muted: bar.amount === 0 || bar.off === true,
+                }))}
+                label="Расход по месяцам"
+                tickText={show}
+                peakText={show}
+              />
+            </div>
+            {offBars !== null && <p className="basis">{offBars}</p>}
             {shareNote !== null && <p className="basis">{shareNote}</p>}
             <p className="basis">
               итоги периодов в столбики не входят: по месяцам они не дробятся
@@ -590,6 +603,18 @@ function Report({
       />
     </QuietMonth>
   )
+}
+
+/**
+ * Приглушает столбики неучтённых месяцев (Р-109). `muted` ядра делает серой
+ * только подпись, а она на узком телефоне бывает и скрыта, поэтому столбик
+ * находится по месту с конца: у графика по группе на каждый, и они последние.
+ */
+function OffBars({ bars }: { bars: readonly MonthBar[] }) {
+  const picked = bars.flatMap((bar, at) =>
+    bar.off ? [`.month-bars .chart__col:nth-last-child(${bars.length - at}) .chart__bar`] : [],
+  )
+  return picked.length === 0 ? null : <style>{`${picked.join(', ')} { opacity: 0.4 }`}</style>
 }
 
 /**
@@ -1321,11 +1346,14 @@ function NeedBlock({
   need,
   income,
   excluded,
+  skipped,
   show,
 }: {
   need: Need | null
   income: Sum
   excluded: number
+  /** Каких месяцев в обычном нет (Р-109). */
+  skipped: string | null
   show: (amount: number) => string
 }) {
   if (need === null) return null
@@ -1364,6 +1392,8 @@ function NeedBlock({
           )}
         </p>
       )}
+
+      {skipped !== null && <p className="basis">{skipped}</p>}
 
       {excluded > 0 && (
         <p className="basis">
@@ -1444,12 +1474,15 @@ function ReportCopy({ text }: { text: () => string }) {
 function GrowthBlock({
   growth,
   seen,
+  skipped,
   categories,
   names,
   show,
 }: {
   growth: Growth | null
   seen: readonly Observation[]
+  /** Каких месяцев в росте нет — и в целом, и по категориям (Р-109). */
+  skipped: string | null
   categories: { rows: CategoryGrowth[]; months: number }
   names: Map<string, string>
   show: (amount: number) => string
@@ -1485,6 +1518,7 @@ function GrowthBlock({
           )}
         </>
       )}
+      {skipped !== null && <p className="basis">{skipped}</p>}
 
       {/* По категориям рост стоит только на месяцах: у итогов прежней
           таблицы категорий нет вовсе (Р-12, п. 6). Поэтому месяцев может
@@ -1543,6 +1577,8 @@ function OverUsualBlock({
 }) {
   const nameOf = (id: string | null) =>
     id === null ? 'Без категории' : (names.get(id) ?? 'категория удалена')
+  const skipped = skippedWords(report.off)
+  const offLine = skipped !== null && <p className="basis">{skipped}</p>
 
   if (report.months < OVER_USUAL_MIN) {
     return (
@@ -1557,6 +1593,7 @@ function OverUsualBlock({
           Отклонения появятся, когда наберётся {OVER_USUAL_MIN}{' '}
           {plural(OVER_USUAL_MIN, ['месяц', 'месяца', 'месяцев'])} с операциями.
         </p>
+        {offLine}
       </div>
     )
   }
@@ -1616,6 +1653,7 @@ function OverUsualBlock({
           {plural(report.rare, ['у неё', 'у них', 'у них'])} нет
         </p>
       )}
+      {offLine}
     </div>
   )
 }

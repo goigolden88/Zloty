@@ -105,6 +105,7 @@ describe('демо «Злотых»', () => {
         debts: data,
         receipts: data.receipts,
         specials: data.specials,
+        notes: data.notes,
       }),
       monthOf(DAY),
       DAY,

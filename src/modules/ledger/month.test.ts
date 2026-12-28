@@ -646,6 +646,127 @@ describe('итоги прежней таблицы старше 12 месяце�
   })
 })
 
+describe('отмеченный «не учитываю» — не наблюдение (Р-109)', () => {
+  const spent = (month: string, amount: number, categoryId = 'food') =>
+    entry({ kind: 'expense', amount, date: `2026-${month}-10`, categoryId })
+  const total = (amount: number, from: string, to: string) => entry({ kind: 'expense', amount, period: { from, to } })
+  // Декабрь смотрит на июнь — ноябрь; в мае — запись за окном: взамен её брать нельзя.
+  const list = [
+    spent('05', 9000000),
+    ...['06', '07', '08', '09'].map((month) => spent(month, 3000000)),
+    spent('10', 60000),
+    spent('11', 30000),
+    spent('12', 4000000),
+  ]
+  const withOff = (entries: Entry[], ...months: string[]): MonthData => ({
+    ...data(entries),
+    off: new Map(months.map((month) => [month, 'выписок не будет'])),
+  })
+  const usualOf = (from: MonthData) => usualMonth(observations(from, '2026-12').list)
+
+  it('обычный месяц — по четырём из шести, окно в прошлое не тянется, отмеченные названы', () => {
+    const seen = observations(withOff(list, '2026-10', '2026-11'), '2026-12')
+    expect(usualMonth(seen.list)).toMatchObject({ monthly: 3000000, months: 4, periods: 0 })
+    expect(seen.off).toEqual(['2026-10', '2026-11'])
+    expect(usualOf(data(list))).toMatchObject({ months: 6, monthly: 2015000 })
+  })
+
+  it('нужный доход — от того же обычного месяца', () => {
+    const from = { ...withOff(list, '2026-10', '2026-11'), recurring: [], categories: [] }
+    expect(needed(usualOf(from), from, '2026-12', null)).toMatchObject({ amount: 3000000, months: 4 })
+  })
+
+  it('отмечено всё окно — обычного месяца нет, и сказано почему', () => {
+    const seen = observations(withOff(list, '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'), '2026-12')
+    expect(usualMonth(seen.list)).toBeNull()
+    expect(noUsualWords(seen.missing, seen.dropped, seen.off)).toBe(
+      'Считать не по чему: за прошлые 6 месяцев учитываемых записей нет (не учитываются: июнь 2026 — ноябрь 2026).',
+    )
+  })
+
+  it('трата без курса в отмеченном месяце курса не просит', () => {
+    const dollars = { ...spent('11', 5000), money: { amount: 5000, currency: 'USD' } }
+    expect(observations(data([...list, dollars]), '2026-12').missing).toHaveLength(1)
+    expect(observations(withOff([...list, dollars], '2026-11'), '2026-12').missing).toEqual([])
+  })
+
+  it('«вышло за обычное» — без отмеченных; не хватило трёх — молчит и называет их', () => {
+    expect(overUsual(data(list), '2026-12').over[0]).toMatchObject({ usual: 2015000, months: 6 })
+    const report = overUsual(withOff(list, '2026-10', '2026-11'), '2026-12')
+    expect(report.over).toMatchObject([{ now: 4000000, usual: 3000000, delta: 1000000, months: 4, seen: 4 }])
+    expect(report.off).toEqual(['2026-10', '2026-11'])
+    const few = overUsual(withOff(list, '2026-08', '2026-09', '2026-10', '2026-11'), '2026-12')
+    expect(few).toMatchObject({ months: 2, over: [], off: ['2026-08', '2026-09', '2026-10', '2026-11'] })
+  })
+
+  it('рост — и в целом, и по категориям — без отмеченных', () => {
+    const growth = (from: MonthData) => growthOf(observations(from, '2026-12', { count: GROWTH_MONTHS }).list)
+    const year = [...['03', '04', '05', '06'].map((month) => spent(month, 1000000)), ...['07', '08', '09'].map((month) => spent(month, 2000000)), spent('10', 2000000), spent('11', 10000)]
+    expect(growth(withOff(year, '2026-11'))).toMatchObject({ early: 1000000, late: 2000000, earlyCount: 4, lateCount: 4 })
+    expect(growthByCategory(withOff(year, '2026-11'), '2026-12')).toMatchObject({
+      months: 8,
+      rows: [{ categoryId: 'food', early: 1000000, late: 2000000 }],
+    })
+    expect(growthByCategory(data(year), '2026-12').rows[0]?.late).toBe(1502500)
+  })
+
+  it('итог за квартал: отмечен один месяц — идёт как раньше, все три — нет', () => {
+    const quarter = total(9000000, '2026-07-01', '2026-09-30')
+    const plain = observations(data([quarter]), '2026-12').list
+    expect(plain).toHaveLength(1)
+    expect(observations(withOff([quarter], '2026-08'), '2026-12').list).toEqual(plain)
+    const gone = observations(withOff([quarter], '2026-07', '2026-08', '2026-09'), '2026-12', { count: GROWTH_MONTHS })
+    expect(gone.list).toEqual([])
+    expect(gone.off).toEqual(['2026-07', '2026-08', '2026-09'])
+  })
+
+  it('владеет он по большинству дней: край в соседнем месяце отметки не ждёт (Р-20)', () => {
+    const august = total(3000000, '2026-08-01', '2026-09-02')
+    expect(observations(withOff([august], '2026-08'), '2026-12').list).toEqual([])
+    expect(observations(withOff([august], '2026-09'), '2026-12').list).toHaveLength(1)
+  })
+
+  it('короткий итог внутри отмеченного месяца не идёт; через границу с учитываемым — идёт', () => {
+    expect(observations(withOff([total(500000, '2026-11-03', '2026-11-09')], '2026-11'), '2026-12').list).toEqual([])
+    expect(observations(withOff([total(500000, '2026-10-28', '2026-11-04')], '2026-11'), '2026-12').list).toHaveLength(1)
+  })
+
+  it('взамен неучтённого итога старший не берётся, а месяц за окном операций назван', () => {
+    const months = ['01', '02', '03', '04', '05', '06', '07']
+    const table = months.map((month) => total(1000000, `2026-${month}-01`, `2026-${month}-28`))
+    const seen = observations(withOff(table, '2026-03'), '2026-12')
+    expect(seen.list.map((each) => each.end)).toEqual(['2026-02-28', '2026-04-28', '2026-05-28', '2026-06-28', '2026-07-28'])
+    expect(seen.off).toEqual(['2026-03'])
+  })
+
+  it('столбик отмеченного месяца помечен, и сумма его прежняя', () => {
+    const bars = monthlyExpenses(withOff(list, '2026-11', '2026-04'), '2026-12', 9)
+    expect(bars.filter((each) => each.off)).toEqual([
+      { month: '2026-04', amount: 0, off: true },
+      { month: '2026-11', amount: 30000, off: true },
+    ])
+    expect(bars.map((each) => barTitle(each, String)).slice(-2)).toEqual([
+      'ноябрь 2026: 30000 — месяц не учитывается',
+      'декабрь 2026: 4000000',
+    ])
+  })
+
+  it('без отметок — и с отметкой вне окна — числа те же', () => {
+    const all = (from: MonthData) => [
+      observations(from, '2026-12'),
+      overUsual(from, '2026-12'),
+      growthByCategory(from, '2026-12'),
+      monthlyExpenses(from, '2026-12', 12),
+    ]
+    expect(all(withOff(list))).toEqual(all(data(list)))
+    expect(all(withOff(list, '2025-10'))).toEqual(all(data(list)))
+  })
+
+  it('отчёт самого месяца от отметки не меняется: записанное видно', () => {
+    expect(monthReport(withOff(list, '2026-11'), '2026-11')).toEqual(monthReport(data(list), '2026-11'))
+  })
+})
+
 describe('вышло за обычное (Р-07)', () => {
   it('месяц, которым владеет период, прошлым месяцем не считается: категорий у периода нет', () => {
     const covered = [

@@ -1,6 +1,32 @@
 import { describe, expect, it } from 'vitest'
 import type { Note } from '../../app/model.ts'
-import { canMarkOff, monthOff, OFF_REASON, offDeletedTitle, offMonths, offRemoval, offToWrite, offWords } from './month-off.ts'
+import {
+  canMarkOff,
+  monthOff,
+  OFF_REASON,
+  offDeletedTitle,
+  offMonths,
+  offRemoval,
+  offToWrite,
+  offWords,
+  skippedWords,
+} from './month-off.ts'
+
+describe('каких месяцев в числе нет (Р-109)', () => {
+  it('один, подряд идущие парой, вразбивку, через год; нет таких — null', () => {
+    expect(skippedWords([])).toBeNull()
+    expect(skippedWords(['2026-11'])).toBe('не учитывается: ноябрь 2026')
+    expect(skippedWords(['2026-12', '2026-11', '2026-08'])).toBe('не учитываются: август 2026, ноябрь 2026 — декабрь 2026')
+    expect(skippedWords(['2026-12', '2027-01'])).toBe('не учитываются: декабрь 2026 — январь 2027')
+  })
+
+  it('с причинами — парой только месяцы с одной причиной; стёртая не пишется', () => {
+    const reasons = new Map([['2026-09', ''], ['2026-10', 'отъезд'], ['2026-11', 'нет выписок'], ['2026-12', 'нет выписок']])
+    expect(skippedWords([...reasons.keys()], { reasons })).toBe(
+      'не учитываются: сентябрь 2026, октябрь 2026 (отъезд), ноябрь 2026 — декабрь 2026 (нет выписок)',
+    )
+  })
+})
 
 /** Причины выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const TODAY = '2026-12-28'
