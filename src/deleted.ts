@@ -7,6 +7,7 @@ import type { DeletedRows } from './shared/core/deleted.ts'
 import { formatDateLoose } from './shared/core/dates.ts'
 import type { Entry, Money, StoreRecord } from './app/model.ts'
 import { entryFeed } from './modules/ledger/feed.ts'
+import { offDeletedTitle } from './modules/ledger/month-off.ts'
 import { findCurrency, formatMoney } from './modules/money/money.ts'
 import type { Data } from './registry.ts'
 import { MERGE_DAYS } from './summary/entry-merge.ts'
@@ -119,7 +120,10 @@ export const deletedRows: DeletedRows<StoreRecord> = {
   loans: (loan, data) =>
     `Долг: ${person(data, loan.personId)}, ${loan.direction === 'lent' ? 'я дал' : 'я взял'} ${sum(data, loan.money)}, ${formatDateLoose(loan.date)}`,
   repayments: (each, data) => `Возврат долга: ${sum(data, each.money)}, ${formatDateLoose(each.date)}`,
-  notes: (note) => `Заметка к капиталу, ${formatDateLoose(note.date)}: ${note.text}`,
+  notes: (note, data) =>
+    note.about === 'month'
+      ? offDeletedTitle(note, data.notes)
+      : `Заметка к капиталу, ${formatDateLoose(note.date)}: ${note.text}`,
   specials: (each) =>
     `Особый период: ${each.title ?? 'без названия'}, ${formatDateLoose(each.from)} — ${formatDateLoose(each.to)}`,
   receipts: (receipt, data) =>

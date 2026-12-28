@@ -214,6 +214,28 @@
   font-size: 1rem;
 }
 
+/* Месяц «не учитывается» (Р-107): серый блок на месте «Отложено». Длинная причина —
+   строками, «Вернуть» уходит под неё. */
+.month-off {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.month-off > p {
+  flex: 1 1 12rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: break-word;
+}
+
 /* Главный ответ экрана «Месяц»: число крупно, основание — строкой под ним
    (Р-07). Крупнее заголовка намеренно: за ним сюда и приходят. */
 .big {

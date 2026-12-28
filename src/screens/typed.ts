@@ -13,6 +13,8 @@ import { useUnsaved } from '../shared/ui/useUnsaved.ts'
 export const FORM = {
   entry: 'entry',
   special: 'special',
+  /** «Не учитывать месяц»: форма одного месяца, стрелки её закрывают. */
+  monthOff: 'monthOff',
   subscription: 'subscription',
   event: 'event',
   transfer: 'transfer',

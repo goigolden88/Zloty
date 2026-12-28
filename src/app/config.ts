@@ -80,7 +80,7 @@ export const config: AppConfig<StoreRecord> = {
     roomTransfers: { split: 'month', dir: 'transfers', dateOf: (transfer) => transfer.date },
     loans: { split: 'month', dir: 'loans', dateOf: (loan) => loan.date },
     repayments: { split: 'month', dir: 'repayments', dateOf: (repayment) => repayment.date },
-    // Заметки к капиталу (Р-36) — по своей дате.
+    // Заметки к капиталу (Р-36) и отметки месяцев (Р-107) — по своей дате.
     notes: { split: 'month', dir: 'notes', dateOf: (note) => note.date },
     // Особые периоды (Р-55) — справочник: их единицы за год.
     specials: { split: 'none', path: 'specials.json' },
@@ -105,7 +105,7 @@ export const config: AppConfig<StoreRecord> = {
     roomTransfers: 'переводы внутри комнаты — кто кому вернул',
     loans: 'разовые долги: дал или взял',
     repayments: 'возвраты разовых долгов, в том числе частями',
-    notes: 'заметки к капиталу — по дате',
+    notes: 'заметки к капиталу и отметки «месяц не учитывается» — по дате',
     specials: 'особые периоды трат — поездки, отдых: с какого по какое число',
     goodsCategories: 'товарные категории строк чеков: «Молочное и яйца», «Бакалея»',
     receipts: 'чеки магазинов со строками — по дате чека',

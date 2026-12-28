@@ -9,6 +9,7 @@ import type {
   Entry,
   GoodsCategory,
   Money,
+  Note,
   Person,
   Receipt,
   SpecialPeriod,
@@ -39,8 +40,10 @@ import { ownLines, paidByOthers } from '../summary/receipt-split.ts'
 import { receiptAccounts } from '../modules/receipts/import.ts'
 import { useReceipts } from '../modules/receipts/useReceipts.ts'
 import { incomeNotEntered, type RecurringData } from '../modules/ledger/recurring.ts'
+import { monthOff } from '../modules/ledger/month-off.ts'
 import { useLedger } from '../modules/ledger/useLedger.ts'
 import { useEntries } from '../modules/ledger/useEntries.ts'
+import { useMonthOff } from '../modules/ledger/useMonthOff.ts'
 import { useRates } from '../modules/ledger/useRates.ts'
 import { useSpecials } from '../modules/ledger/useSpecials.ts'
 import { specialProblem, specialTitle, specialToWrite } from '../modules/ledger/specials.ts'
@@ -105,6 +108,8 @@ import { useWhatsNew } from '../shared/screens/useWhatsNew.ts'
 import { Basket } from './Basket.tsx'
 import { FetchRates } from './FetchRates.tsx'
 import { MissingNote } from './MissingNote.tsx'
+import { MonthOff } from './MonthOff.tsx'
+import { QuietMonth, useAlarm } from './quiet.ts'
 import { freshDebts, ReceiptSplit } from './ReceiptSplit.tsx'
 import { SpendableBlock } from './SpendableBlock.tsx'
 import { closing, FORM } from './typed.ts'
@@ -134,9 +139,10 @@ export function Month() {
   const debts = useDebts()
   const specials = useSpecials()
   const receipts = useReceipts()
+  const marks = useMonthOff()
   const [month, setMonth] = useState(() => monthOf(today()))
 
-  // Без периодов особый расход посчитался бы только по флагу (Р-55), а без
+  // Без отметок (Р-107) отмеченный месяц мигнул бы красным. Без периодов особый расход посчитался бы только по флагу (Р-55), а без
   // долгов и чеков операция за компанию — целиком (Р-31, Р-69): число вышло
   // бы уверенным и другим, поэтому их ждут, как и записи.
   const busy =
@@ -145,7 +151,8 @@ export function Month() {
     rates.status === 'loading' ||
     debts.status === 'loading' ||
     receipts.status === 'loading' ||
-    specials.status === 'loading'
+    specials.status === 'loading' ||
+    marks.status === 'loading'
   const profile = readProfile(ledger.data.profile)
 
   // Валюта итогов: из настроек, а если их нет — первая заведённая (Р-41).
@@ -211,7 +218,8 @@ export function Month() {
           )}
           <Report
             month={month}
-            onMonth={setMonth}
+            onMonth={(next) => closing([FORM.monthOff], () => setMonth(next))}
+            mark={monthOff(marks.all, month)}
             // Доли связанных операций (Р-31), в том числе по разделённым
             // чекам (Р-69), доли в тратах, за которые платил другой (Р-74),
             // и особые периоды (Р-55) сводит сводка: учёт про комнаты
@@ -248,6 +256,7 @@ export function Month() {
 function Report({
   month,
   onMonth,
+  mark,
   data,
   goal,
   names,
@@ -259,6 +268,11 @@ function Report({
 }: {
   month: string
   onMonth: (month: string) => void
+  /**
+   * Отметка «месяц не учитывается» (Р-107): записанное видно, а сроков,
+   * сравнений и красного нет — исправить в таком месяце нечего.
+   */
+  mark: Note | null
   data: MonthData
   goal: number | null
   names: Map<string, string>
@@ -299,8 +313,9 @@ function Report({
   const bars = monthlyExpenses(data, month, BARS)
   const shareNote = onlyShareNote(bars)
   const specials = monthSpecials(data, month)
-  // Сколько ещё можно потратить (Р-84) — только у текущего месяца.
-  const spend = spendable({ data, waiting, report, goal, today: now, through: recorded?.day ?? null })
+  const off = mark !== null
+  // Сколько ещё можно потратить (Р-84) — только у текущего месяца, который учитывается.
+  const spend = off ? null : spendable({ data, waiting, report, goal, today: now, through: recorded?.day ?? null })
 
   const show = (amount: number) =>
     formatMoney({ amount, currency: data.base }, findCurrency(data.currencies, data.base))
@@ -308,7 +323,7 @@ function Report({
   const own = (money: Money) => formatMoney(money, findCurrency(data.currencies, money.currency))
 
   return (
-    <>
+    <QuietMonth value={off}>
       <div className="row month-row">
         <button type="button" className="btn" onClick={() => onMonth(addMonths(month, -1))} aria-label="Прошлый месяц">
           ←
@@ -332,44 +347,54 @@ function Report({
         </div>
       )}
 
-      <RunningNote running={report.running} recorded={recorded} />
-      <PausedNote paused={paused} none={recorded === null} />
+      {!off && (
+        <>
+          <RunningNote running={report.running} recorded={recorded} />
+          <PausedNote paused={paused} none={recorded === null} />
+        </>
+      )}
 
       {/* Главный ответ — первым. Всё остальное объясняет его. */}
       <div className="block">
-        <h2>Отложено</h2>
-        {report.savedProblem === 'covered' ? (
-          <p className="error">
-            Расход за этот месяц записан итогом за период, а не по дням. Сколько отложено именно в этом
-            месяце, посчитать нельзя: помесячно расход неизвестен. Числа периода — ниже.
-          </p>
-        ) : report.savedProblem === 'no-income' ? (
-          <p className="error">
-            Доход за этот месяц не внесён — считать не из чего. Это не ноль: ноль значил бы, что вы ничего
-            не заработали.
-          </p>
-        ) : (
+        {!off && (
           <>
-            {/* Сюда попадаем только когда `savedProblem` пуст, а значит
-                отложенное посчитано: причина его отсутствия разобрана выше. */}
-            <p className="big">{show(report.saved ?? 0)}</p>
-            <p className="basis">
-              {rateWords(savingsRate(report))} — {basis(report.income, 'доход')},{' '}
-              {basis(report.expense, 'расход')}
-            </p>
-            {pending.length > 0 && <p className="basis">предварительно: {pending.join('; ')}</p>}
-            {goal !== null && report.savingsRate !== null && savingsRate(report).kind === 'share' && (
-              <p className="basis">
-                {report.savingsRate >= goal
-                  ? pending.length > 0
-                    ? `цель — ${percent(goal)}, и пока она взята: месяц записан не до конца`
-                    : `цель — ${percent(goal)}, и в этом месяце она взята`
-                  : `цель — ${percent(goal)}: ${pending.length > 0 ? 'пока ' : ''}до неё не хватает ${show(Math.round(report.income.amount * goal) - (report.saved ?? 0))}`}
+            <h2>Отложено</h2>
+            {report.savedProblem === 'covered' ? (
+              <p className="error">
+                Расход за этот месяц записан итогом за период, а не по дням. Сколько отложено именно в этом
+                месяце, посчитать нельзя: помесячно расход неизвестен. Числа периода — ниже.
               </p>
+            ) : report.savedProblem === 'no-income' ? (
+              <p className="error">
+                Доход за этот месяц не внесён — считать не из чего. Это не ноль: ноль значил бы, что вы ничего
+                не заработали.
+              </p>
+            ) : (
+              <>
+                {/* Сюда попадаем только когда `savedProblem` пуст, а значит
+                    отложенное посчитано: причина его отсутствия разобрана выше. */}
+                <p className="big">{show(report.saved ?? 0)}</p>
+                <p className="basis">
+                  {rateWords(savingsRate(report))} — {basis(report.income, 'доход')},{' '}
+                  {basis(report.expense, 'расход')}
+                </p>
+                {pending.length > 0 && <p className="basis">предварительно: {pending.join('; ')}</p>}
+                {goal !== null && report.savingsRate !== null && savingsRate(report).kind === 'share' && (
+                  <p className="basis">
+                    {report.savingsRate >= goal
+                      ? pending.length > 0
+                        ? `цель — ${percent(goal)}, и пока она взята: месяц записан не до конца`
+                        : `цель — ${percent(goal)}, и в этом месяце она взята`
+                      : `цель — ${percent(goal)}: ${pending.length > 0 ? 'пока ' : ''}до неё не хватает ${show(Math.round(report.income.amount * goal) - (report.saved ?? 0))}`}
+                  </p>
+                )}
+              </>
             )}
+            <WaitingIncome data={waiting} month={month} running={report.running} show={own} names={names} />
           </>
         )}
-        <WaitingIncome data={waiting} month={month} running={report.running} show={own} names={names} />
+        {/* Одна на оба вида: набранная причина переживает отметку с другого устройства. */}
+        <MonthOff key={month} month={month} mark={mark} now={now} />
       </div>
 
       {spend !== null && (
@@ -408,7 +433,11 @@ function Report({
           <li className="line">
             <div className="line__main">Доход</div>
             <div>
-              {report.income.entries === 0 ? <span className="muted">не внесён</span> : show(report.income.amount)}
+              {report.income.entries === 0 ? (
+                <span className="muted">{off ? 'записей нет' : 'не внесён'}</span>
+              ) : (
+                recordedSum(report.income.amount, show, off)
+              )}
             </div>
           </li>
           <li className="line">
@@ -416,9 +445,9 @@ function Report({
               Расход обычный
               <div className="basis">без особых трат</div>
             </div>
-            <div>{spent(report, report.usualExpense.amount, show)}</div>
+            <div>{spent(report, report.usualExpense.amount, show, off)}</div>
           </li>
-          <SpecialLine report={report} parts={specials} show={show} />
+          <SpecialLine report={report} parts={specials} show={show} off={off} />
         </ul>
         <p className="basis">
           {report.byPeriod
@@ -444,7 +473,7 @@ function Report({
             ...report.expense.missing,
             ...(spend?.left.missing ?? []),
             ...seen.missing,
-            ...(need?.missing ?? []),
+            ...(off ? [] : (need?.missing ?? [])),
           ]}
           base={data.base}
           now={now}
@@ -478,40 +507,44 @@ function Report({
             <p className="basis">{usualBasis(usual.months, usual.periods)}</p>
             {old !== null && <p className="basis">{old}</p>}
             <MissingNote list={usual.missing} />
-            <ThisMonth report={report} usual={usual} show={show} />
+            {!off && <ThisMonth report={report} usual={usual} show={show} />}
           </>
         )}
       </div>
 
-      <NeedBlock need={need} income={report.income} excluded={seen.excluded} show={show} />
+      {!off && <NeedBlock need={need} income={report.income} excluded={seen.excluded} show={show} />}
 
       <GrowthBlock growth={growth} seen={long.list} categories={byCategory} names={names} show={show} />
 
-      <OverUsualBlock report={over} names={names} show={show} />
+      {!off && (
+        <>
+          <OverUsualBlock report={over} names={names} show={show} />
 
-      <ReportCopy
-        text={() =>
-          monthReportText({
-            month,
-            base: data.base,
-            currencies: data.currencies,
-            report,
-            usual,
-            usualMissing: seen.missing,
-            usualDropped: seen.dropped,
-            need,
-            growth,
-            categories: byCategory,
-            over,
-            recorded,
-            paused,
-            excluded: seen.excluded,
-            due: dueThisMonth(waiting, month),
-            names,
-            debts: debtsForReport({ month, entries: data.entries, debts, receipts, data }),
-          })
-        }
-      />
+          <ReportCopy
+            text={() =>
+              monthReportText({
+                month,
+                base: data.base,
+                currencies: data.currencies,
+                report,
+                usual,
+                usualMissing: seen.missing,
+                usualDropped: seen.dropped,
+                need,
+                growth,
+                categories: byCategory,
+                over,
+                recorded,
+                paused,
+                excluded: seen.excluded,
+                due: dueThisMonth(waiting, month),
+                names,
+                debts: debtsForReport({ month, entries: data.entries, debts, receipts, data }),
+              })
+            }
+          />
+        </>
+      )}
 
       <div className="block">
         <h2>Расход по месяцам</h2>
@@ -555,7 +588,7 @@ function Report({
         month={month}
         ctx={{ base: data.base, currencies: data.currencies, rates: data.rates }}
       />
-    </>
+    </QuietMonth>
   )
 }
 
@@ -720,10 +753,12 @@ function SpecialLine({
   report,
   parts,
   show,
+  off,
 }: {
   report: MonthReport
   parts: MonthSpecials
   show: (amount: number) => string
+  off: boolean
 }) {
   const [open, setOpen] = useState(false)
   const count = parts.periods.length
@@ -740,7 +775,7 @@ function SpecialLine({
           </div>
         </div>
         <div className="row">
-          <div>{spent(report, report.specialExpense.amount, show)}</div>
+          <div>{spent(report, report.specialExpense.amount, show, off)}</div>
           <button type="button" className="btn" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
             {open ? 'Свернуть' : 'Из чего'}
           </button>
@@ -1419,6 +1454,7 @@ function GrowthBlock({
   names: Map<string, string>
   show: (amount: number) => string
 }) {
+  const alarm = useAlarm()
 
   return (
     <div className="block">
@@ -1470,7 +1506,7 @@ function GrowthBlock({
                     было {show(row.early)} в месяц, стало {show(row.late)}
                   </div>
                 </div>
-                <div className={row.delta > 0 ? 'error' : 'muted'}>
+                <div className={row.delta > 0 ? alarm : 'muted'}>
                   {row.delta > 0 ? '+' : '−'}
                   {show(Math.abs(row.delta))}
                   {row.share !== null && ` · ${row.share > 0 ? '+' : ''}${percent(row.share)}`}
@@ -1592,11 +1628,16 @@ function OverUsualBlock({
  * хотя правда в том, что расход записан иначе (Р-07: число без основания
  * хуже, чем его отсутствие).
  */
-function spent(report: MonthReport, amount: number, show: (amount: number) => string) {
+function spent(report: MonthReport, amount: number, show: (amount: number) => string, off: boolean) {
   if (report.byPeriod) {
     return <span className="muted">записан периодом</span>
   }
-  return show(amount)
+  return recordedSum(amount, show, off)
+}
+
+/** Сумма месяца; у «не учитываемого» — серым и «записано»: это то, что внесено, а не итог месяца (Р-107). */
+function recordedSum(amount: number, show: (amount: number) => string, off: boolean) {
+  return off ? <span className="muted">записано {show(amount)}</span> : show(amount)
 }
 
 /** «по 142 операциям» — число вместе с тем, по чему оно посчитано (Р-07); чужие оплаты — отдельно (Р-74). */

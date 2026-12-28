@@ -3366,13 +3366,13 @@ async function settingsScenario() {
   check(
     'схема — версия 5, хранилища заметок, особых периодов, чеков и товарных категорий есть',
     /Версия схемы данных\D*5\b/.test(flat) &&
-      /Заметки к капиталу:\s*\d+/.test(flat) &&
+      /Заметки и отметки месяцев:\s*\d+/.test(flat) &&
       /Особые периоды:\s*\d+/.test(flat) &&
       /Чеки:\s*1\b/.test(flat) &&
       /Товарные категории:\s*\d+/.test(flat),
     [
       line(about, 'Версия схемы данных'),
-      line(about, 'Заметки к капиталу'),
+      line(about, 'Заметки и отметки месяцев'),
       line(about, 'Особые периоды'),
       line(about, 'Чеки:'),
       line(about, 'Товарные категории'),
@@ -6753,6 +6753,166 @@ async function quickEntryScenario() {
   await press('Отмена')
 }
 
+/**
+ * Месяц «не учитываю» (Р-107): отметить — серое без единой красной строки,
+ * «Вернуть» — экран слово в слово как был. Красное ищется по цвету, а не по
+ * классу, с раскрытыми блоками; чтобы искать было что, сентябрь запущен
+ * нарочно — счёт отстал, другой на паузе, трата без курса, категория выросла.
+ */
+async function monthOffScenario() {
+  const { asking, answer, back, open, press, input, type, valueOf, all } = leaveTools()
+  const REASON = input('Почему не учитывать')
+  const LONG = 'прогон: банк закрыт, выписок за этот месяц не будет, а наличные записаны не все и вспомнить их уже не по чему'
+  const rub = (amount) => ({ amount, currency: 'RUB' })
+  await put({
+    currencies: [{ id: seedId(301), order: 1, code: 'USD', name: 'Доллар', decimals: 2 }],
+    accounts: [{ id: seedId(302), order: 5, name: 'Банк на паузе', currency: 'RUB', kind: 'savings', loadedThrough: '2026-09-05', pausedSince: '2026-09-12' }],
+    entries: [
+      { id: seedId(303), kind: 'expense', accountId: CASH, money: { amount: 1000, currency: 'USD' }, date: '2026-09-12', categoryId: FOOD },
+      { id: seedId(304), kind: 'expense', accountId: BLUE, money: rub(300000), date: '2026-06-08', categoryId: FOOD },
+    ],
+    recurring: [{ id: seedId(305), order: 3, name: 'Прогон: вода', categoryId: FOOD, expected: rub(40000), every: { months: 1 }, from: TODAY.slice(0, 7), accountId: BLUE }],
+  })
+
+  const red = () => run(`(() => {
+    const probe = document.createElement('p');
+    probe.className = 'error';
+    document.querySelector('#root').append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return [...document.querySelectorAll('#root *')]
+      .filter((el) => el.checkVisibility() && getComputedStyle(el).color === color && [...el.childNodes].some((node) => node.nodeType === 3 && node.data.trim()))
+      .map((el) => el.textContent.trim().slice(0, 60));
+  })()`)
+  const heads = () => run(`[...document.querySelectorAll('#root h2')].map((el) => el.textContent.trim()).join(' | ')`)
+  const HIDDEN = ['Отложено', 'Можно тратить до конца месяца', 'Вышло за обычное', 'Какой доход мне нужен', 'Что улучшить']
+  const KEPT = ['Год в деньгах', 'Из чего это вышло', 'Чеки без операции', 'Особые периоды', 'Обычный месяц', 'Рост обычного месяца', 'Расход по месяцам']
+  const marks = async () => (await all('notes')).filter((each) => each.about === 'month' && !each.deleted)
+
+  // ── До отметки: красное есть, и всякое.
+  await open('/')
+  const before = await screen()
+  const alarms = (await red()) ?? []
+  check(
+    'сентябрь зовёт красным: срок записей, пауза, курс, рост категории',
+    ['Месяц ещё идёт', 'Без счёта «Банк на паузе»', 'В итог не вошло', '+'].every((each) => alarms.some((text) => text.startsWith(each))),
+    alarms.join(' | '),
+  )
+
+  // ── Форма: набранное не теряется ни «Назад», ни стрелкой.
+  await press('Не учитывать месяц')
+  const offered = await valueOf(REASON)
+  await type(REASON, LONG)
+  await back()
+  const left = await asking()
+  await answer('Остаться')
+  await press('→')
+  const turned = await asking()
+  await answer('Остаться')
+  check(
+    'причина подставлена; набрана — «Назад» и стрелка месяца спрашивают, «Остаться» — на месте (Р-107)',
+    offered === 'выписок не будет' && left && turned && (await valueOf(REASON)) === LONG,
+    `${offered}, ${left}, ${turned}`,
+  )
+
+  await act(`const button = byText('button', 'Отметить'); button.click(); button.click();`)
+  await sleep(900)
+  const made = await marks()
+  check(
+    'двойной тап «Отметить» — одна отметка на первое число',
+    made.length === 1 && made[0].date === '2026-09-01' && made[0].text === LONG,
+    JSON.stringify(made),
+  )
+
+  const quiet = await screen()
+  const shown = String(await heads())
+  const stillRed = (await red()) ?? ['не прочиталось']
+  check('отмеченный месяц — ни одной красной строки', stillRed.length === 0, stillRed.join(' | '))
+  check(
+    'вместо «Отложено» — «не учитывается» с причиной; сравнений, «Можно тратить» и «Что улучшить» нет, остальное на месте',
+    has(quiet, `не учитывается: ${LONG}`) && HIDDEN.every((each) => !has(shown, each)) && KEPT.every((each) => has(shown, each)),
+    shown,
+  )
+  check(
+    'записанное видно: «записано» у дохода и расхода; трата без курса названа',
+    has(quiet, 'записано 100 030,00 ₽') && quiet.split('записано ').length === 4 && has(quiet, 'В итог не вошло: нет курса USD') && !has(quiet, 'этот месяц — ') && !has(quiet, 'Доход внесён не весь'),
+    line(quiet, 'записано'),
+  )
+
+  // ── На узком телефоне длинная причина — строками.
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 780, deviceScaleFactor: 2, mobile: true })
+  await sleep(400)
+  const narrow = await run(`(() => {
+    const page = document.documentElement;
+    const box = document.querySelector('.month-off');
+    return {
+      sideways: page.scrollWidth - page.clientWidth,
+      over: [box, ...box.children].some((el) => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > page.clientWidth),
+      button: box.querySelector('button').getBoundingClientRect().height,
+    };
+  })()`)
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+  check('320 px: блок с длинной причиной не вылезает, «Вернуть» — под палец', narrow?.sideways === 0 && !narrow.over && narrow.button >= 44, JSON.stringify(narrow))
+
+  // ── «Операции»: регулярные не ждут, записи прежние.
+  const RECURRING = `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.includes('Регулярные')).closest('section')`
+  await open('/entries')
+  const block = String(await run(`${RECURRING}.innerText`))
+  const buttons = await run(`[...${RECURRING}.querySelectorAll('.btn')].length`)
+  check(
+    '«Регулярные» отмеченного месяца: «месяц не учитывается», внесённая видна, «Внести» нет',
+    has(block, 'месяц не учитывается') && !has(block, 'не внесено') && has(block, 'Связь') && !has(block, 'Прогон: вода') && buttons === 0,
+    block.replace(/\s+/g, ' '),
+  )
+  const listed = await run(`[...document.querySelectorAll('li.line button')].filter((el) => el.textContent.trim() === 'Слить с…').length`)
+  const dated = (await all('entries')).filter((each) => !each.deleted && each.date?.startsWith('2026-09')).length
+  check('записи месяца на «Операциях» все на месте', dated > 0 && listed === dated, `${listed} из ${dated}`)
+
+  // ── «Вернуть» снимает и отметку, о которой экран ещё не знает.
+  await open('/')
+  await putAside({ notes: [{ id: seedId(306), about: 'month', date: '2026-09-01', text: 'прогон: со второго устройства' }] })
+  await press('Вернуть')
+  await sleep(700)
+  const after = await screen()
+  check('«Вернуть» — живых отметок нет, экран слово в слово как до отметки', (await marks()).length === 0 && after === before, String((await marks()).length))
+
+  // ── «Недавно удалённое» называет месяц; вернули оттуда — отмечен снова.
+  await open('/settings')
+  const deleted = await screen()
+  check('в «Недавно удалённом» отметка названа месяцем и причиной', has(deleted, 'Месяц не учитывается: сентябрь 2026 — прогон'), line(deleted, 'Месяц не учитывается'))
+  await act(`[...document.querySelectorAll('.deleted__row')].find((el) => el.textContent.includes('Месяц не учитывается')).querySelector('button').click();`)
+  await sleep(900)
+  await open('/')
+  check('вернули отметку — месяц снова не учитывается', (await run(`Boolean(document.querySelector('.month-off'))`)) && (await marks()).length === 2)
+  await press('Вернуть')
+
+  // ── Прошлый месяц отмечается, будущий — нет; чужая отметка на будущий видна и снимается.
+  await press('←')
+  const covered = await run(`[...document.querySelectorAll('.error')].some((el) => el.textContent.includes('записан итогом за период'))`)
+  await press('Не учитывать месяц')
+  await type(REASON, '')
+  await press('Отметить')
+  await sleep(700)
+  const august = String(await run(`document.querySelector('.month-off')?.innerText ?? ''`))
+  const augustRed = (await red()) ?? ['не прочиталось']
+  check(
+    'август, записанный итогом: отмечен без причины — «не учитывается» без двоеточия и без красного',
+    covered && august.includes('не учитывается') && !august.includes(':') && augustRed.length === 0,
+    `${august.replace(/\s+/g, ' ')} | ${augustRed.join(' | ')}`,
+  )
+  await press('Вернуть')
+
+  await put({ notes: [{ id: seedId(307), about: 'month', date: '2026-10-01', text: 'часы забежали' }] })
+  await open('/')
+  await press('→')
+  const future = String(await run(`document.querySelector('.month-off')?.innerText ?? ''`))
+  await press('Вернуть')
+  await sleep(500)
+  const none = await run(`!document.querySelector('.month-off') && ![...document.querySelectorAll('button')].some((el) => el.textContent.trim() === 'Не учитывать месяц')`)
+  check('отметка на будущий месяц показана и снимается, а своей кнопки там нет', future.includes('часы забежали') && none === true, future.replace(/\s+/g, ' '))
+}
+
 // ─── Начало части ──────────────────────────────────────────────────────────
 
 /*
@@ -6982,7 +7142,7 @@ const PARTS = {
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
   leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario, receiptScreenScenario, foreignReceiptScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
-  quick: [seedRecords, quickEntryScenario],
+  quick: [seedRecords, quickEntryScenario, monthOffScenario],
   tabs: [seedRecords, seedDebts, twoTabsScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],
