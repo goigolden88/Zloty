@@ -195,6 +195,9 @@ const SCREENS = [
   { name: 'skipgrowth', path: '/', title: 'Месяц', prepare: skipPast, crop: blockOf('Рост обычного месяца'), writes: true, widths: [320, 390] },
   { name: 'skipbars', path: '/', title: 'Месяц', prepare: skipPast, crop: blockOf('Расход по месяцам'), writes: true, widths: [320, 390] },
   { name: 'skipyear', path: '/', title: 'Месяц', prepare: () => skipPast('Год в деньгах'), crop: foldOf('Год в деньгах'), writes: true, widths: [320, 390] },
+  // Сколько на счёте без выписок сейчас (Р-110): сегодняшнего снимка нет, траты наличными после прошлого есть.
+  // Последним: снимок дня удаляется насовсем.
+  { name: 'accountnow', path: '/capital', title: 'Капитал', prepare: openAccountNow, crop: blockOf('Из чего сложился'), writes: true, widths: [320, 360, 390] },
 ]
 
 /**
@@ -511,6 +514,21 @@ async function openDropSnapshot() {
     [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click();
   })()`)
   await waitFor(`${foldOf('Все снимки')}.querySelector('.btn--danger')`, '«Точно удалить»')
+}
+
+/** Снимок дня удалён — под «Наличными» «по записям сейчас ≈ …» от снимка конца прошлого месяца. */
+let todayDropped = false
+async function openAccountNow() {
+  if (!todayDropped) {
+    await openFold('Все снимки')
+    const top = `${foldOf('Все снимки')}.querySelector('li.line')`
+    await run(`[...${top}.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Удалить').click()`)
+    await waitFor(`${top}.querySelector('.btn--danger')`, '«Точно удалить»')
+    await run(`${top}.querySelector('.btn--danger').click()`)
+    todayDropped = true
+  }
+  await waitFor(`${blockOf('Из чего сложился')}?.textContent.includes('по записям сейчас')`, 'строка под наличными')
+  await settle()
 }
 
 /** Форма с датой в 2062 году: вопрос на месте её кнопок. */

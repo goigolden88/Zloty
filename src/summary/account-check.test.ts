@@ -3,6 +3,7 @@ import type { Account, Balance, Currency, Entry } from '../app/model.ts'
 import { draftRow, rowTotal, unchanged, withoutPart } from '../modules/capital/row.ts'
 import { formatMoney } from '../modules/money/money.ts'
 import {
+  accountNow,
   answerText,
   checkAccount,
   checksHeadline,
@@ -12,6 +13,7 @@ import {
   hasStatements,
   lastChecks,
   mismatched,
+  nowText,
   recordable,
   type AccountCheck,
 } from './account-check.ts'
@@ -340,6 +342,112 @@ describe('блок «Сверка с записями»', () => {
     const both = [...pair, balance(BANK.id, WAS, 40), ...first]
     expect(checksHeadline(lastChecks({ accounts: behind, entries, balances: both }))).toBe('сходится: 1, без ответа: 1')
     expect(checksHeadline(lastChecks({ accounts: behind, entries: [], balances: both }))).toBe('без ответа: 2')
+  })
+})
+
+describe('сколько на счёте без выписок сейчас (Р-110)', () => {
+  /** Строка под «Наличными»: снимок 10.12 — 1 000, сегодня 20.12. */
+  function line(entries: Entry[], over: { account?: Partial<Account>; balances?: Balance[]; today?: string } = {}): string | null {
+    const account = { ...CASH, ...over.account }
+    const balances = over.balances ?? [balance(CASH.id, WAS, 1000)]
+    const now = accountNow({ accounts: [account, BANK], entries, balances }, account, over.today ?? NOW)
+    return now && nowText(now, money).replace(/\s/g, ' ')
+  }
+  const spent = entry(60, '2026-12-12')
+  const total = (from: string, to: string) => entry(100, '', { date: undefined, period: { from, to } })
+  const PERIOD = 'по записям не посчитать: итог за период заходит за дату снимка'
+
+  it('снимок и всё записанное после него; то же число, что «должно быть» в форме на сегодня', () => {
+    const entries = [
+      entry(300, '2026-12-11', { kind: 'income' }),
+      spent,
+      entry(30, '2026-12-13', { kind: 'transfer', toAccountId: BANK.id }),
+      entry(7, '2026-12-14', { kind: 'transfer', accountId: 'card', toAccountId: CASH.id }),
+      total('2026-12-15', NOW),
+      entry(500, '2026-12-13', { accountId: 'card' }),
+    ]
+    expect(line(entries)).toBe(`по записям сейчас ≈ ${money(111700)}, снимок от 10.12`)
+    expect(expected(check(entries, null))).toBe(1117)
+  })
+
+  it('общая трата — целой суммой, а не своей долей', () => {
+    expect(line([entry(400, '2026-12-12', { refs: ['spend'] })])).toContain(`≈ ${money(60000)},`)
+  })
+
+  it('запись в день снимка не входит, сегодняшняя входит, завтрашняя — нет', () => {
+    expect(line([entry(1, WAS), entry(20, NOW), entry(300, '2026-12-21')])).toContain(`≈ ${money(98000)},`)
+    expect(line([entry(1, WAS), entry(300, '2026-12-21')])).toBeNull()
+  })
+
+  it('снимок другого года — с годом', () => {
+    expect(line([spent], { today: '2027-01-05' })).toBe(`по записям сейчас ≈ ${money(94000)}, снимок от 10.12.2026`)
+  })
+
+  it('счёт по частям — одно число на весь счёт', () => {
+    const balances = [balance(CASH.id, WAS, 700, { part: 'карта' }), balance(CASH.id, WAS, 300, { part: 'накопительный' })]
+    expect(line([spent], { balances })).toBe(`по записям сейчас ≈ ${money(94000)}, снимок от 10.12`)
+  })
+
+  it('отложенный платёж вычтен, и это сказано; погашенный — ни слова', () => {
+    const card = (owed: number) => [balance(CASH.id, WAS, 1000, { part: 'на счёте' }), balance(CASH.id, WAS, -owed, { part: 'кредитка' })]
+    expect(line([spent], { balances: card(200) })).toBe(
+      `по записям сейчас ≈ ${money(74000)} за вычетом отложенного платежа, снимок от 10.12`,
+    )
+    expect(line([spent], { balances: card(0) })).toBe(`по записям сейчас ≈ ${money(94000)}, снимок от 10.12`)
+  })
+
+  it('меньше нуля — как есть, с минусом', () => {
+    const text = line([entry(1200, '2026-12-12')])
+    expect(text).toContain(`≈ ${money(-20000)},`)
+    expect(text).toMatch(/≈ [-−]200,00/)
+  })
+
+  it('снимка нет, или после него ничего не записано — строки нет', () => {
+    expect(line([spent], { balances: [] })).toBeNull()
+    expect(line([])).toBeNull()
+    expect(line([entry(60, '2026-12-12', { deleted: true })])).toBeNull()
+  })
+
+  it('снимок от сегодня — последнее известное: строки нет, прошлый снимок не берётся', () => {
+    const balances = [balance(CASH.id, WAS, 1000), balance(CASH.id, NOW, 310)]
+    expect(line([spent, entry(5, NOW)], { balances })).toBeNull()
+    expect(line([spent, total('2026-12-01', '2026-12-31')], { balances })).toBeNull()
+  })
+
+  it('снимок с датой позже сегодня не берётся: считается от последнего наступившего', () => {
+    const ahead = balance(CASH.id, '2026-12-25', 5)
+    expect(line([spent], { balances: [balance(CASH.id, WAS, 1000), ahead] })).toBe(
+      `по записям сейчас ≈ ${money(94000)}, снимок от 10.12`,
+    )
+    expect(line([spent], { balances: [ahead] })).toBeNull()
+  })
+
+  it('перевод из другой валюты без «сколько пришло» — причина вместо числа', () => {
+    const exchange = (over: Partial<Entry> = {}) =>
+      entry(0, '2026-12-12', { kind: 'transfer', accountId: BANK.id, toAccountId: CASH.id, money: { amount: 900000, currency: 'RUB' }, ...over })
+    expect(line([exchange(), spent])).toBe('по записям не посчитать: у 1 перевода не указано, сколько пришло')
+    expect(line([exchange(), exchange()])).toBe('по записям не посчитать: у 2 переводов не указано, сколько пришло')
+    expect(line([exchange({ toMoney: { amount: 35000, currency: 'ILS' } })])).toContain(`≈ ${money(135000)},`)
+  })
+
+  it('итог за период начался до снимка или кончается позже сегодня — причина вместо числа', () => {
+    expect(line([total('2026-12-05', '2026-12-12'), spent])).toBe(PERIOD)
+    expect(line([total(WAS, '2026-12-12')])).toBe(PERIOD)
+    expect(line([total('2026-12-15', '2026-12-31')])).toBe(PERIOD)
+    // Кончился до снимка или ещё не начался — ни при чём.
+    expect(line([total('2026-12-01', WAS), total('2026-12-21', '2026-12-31')])).toBeNull()
+  })
+
+  it('счёт с выписками, без пометки, архивный, на паузе, счёт истории — строки нет', () => {
+    const not: Partial<Account>[] = [
+      { cash: undefined, loadedThrough: NOW },
+      { cash: undefined },
+      { archived: true },
+      { pausedSince: WAS },
+      { ledgerOnly: true },
+      { deleted: true },
+    ]
+    for (const account of not) expect(line([spent], { account }), JSON.stringify(account)).toBeNull()
   })
 })
 

@@ -15,6 +15,8 @@
  * — **Ответа нет — говорится почему,** а не показывается число, которому
  *   нельзя верить.
  *
+ * Тем же расчётом — сколько на счёте без выписок сейчас (Р-110, `accountNow`).
+ *
  * Знает и снимки, и операции, потому лежит здесь: модули капитала и учёта
  * друг про друга не знают.
  */
@@ -93,6 +95,47 @@ export function checkAccount(data: CheckData, account: Account, date: string, ac
 
   const previous = { date: first.date, amount: totalOf(before) }
   return { account, date, previous, actual, answer: answerOf(data.entries, account, previous, date, actual) }
+}
+
+/** Сколько на счёте без выписок сейчас, по записям, — или почему не посчитать (Р-110). */
+export type AccountNow = {
+  /** Последний снимок счёта не позже сегодня: от него и считается. */
+  since: string
+  today: string
+  /** В снимке есть отложенный платёж: число — за его вычетом (Р-35). */
+  deferred: boolean
+  answer: Extract<Answer, { kind: 'counted' | 'period' | 'unknown' }>
+}
+
+/**
+ * Последний снимок и записанное после него по сегодня — тем же расчётом, что
+ * «должно быть» в форме снимка. Подсказка: никуда не пишется, в капитал
+ * не входит и снимок не заменяет (Р-05, Р-110).
+ *
+ * null — сказать нечего: счёт с выписками, архивный, на паузе или счёт
+ * истории, снимка нет, после снимка ничего не записано. Снимок от сегодня —
+ * тоже: он и есть последнее известное, срок после него пуст.
+ */
+export function accountNow(data: CheckData, account: Account, today: string): AccountNow | null {
+  if (!account.cash || !checkable(account)) return null
+
+  // Не `checkAccount`: он берёт снимок строго раньше даты и сегодняшний пропустил бы.
+  const found = latestOf(data.balances, account.id, today)
+  const since = found[0]?.date
+  if (!since || since === today) return null
+
+  const answer = answerOf(data.entries, account, { date: since, amount: totalOf(found) }, today, null)
+  if (answer.kind === 'first' || answer.kind === 'statement') return null
+  if (answer.kind === 'counted' && answer.count === 0) return null
+  return { since, today, deferred: usedOf(found).some((each) => each.amount < 0), answer }
+}
+
+/** Строка под счётом на «Капитале». `money` — сумма в валюте счёта. */
+export function nowText({ since, today, deferred, answer }: AccountNow, money: (amount: number) => string): string {
+  if (answer.kind !== 'counted') return `по записям не посчитать: ${obstacleText(answer)}`
+  const less = deferred ? ' за вычетом отложенного платежа' : ''
+  // После «≈» — неразрывный пробел: на узком телефоне знак не отрывается от числа.
+  return `по записям сейчас ≈ ${money(answer.expected)}${less}, снимок от ${shortDate(since, today)}`
 }
 
 /** Записанное по счёту за срок, в его валюте: операции целиком, без долей. */
@@ -215,6 +258,13 @@ function shortDate(day: string, near: string): string {
   return day.slice(0, 4) === near.slice(0, 4) ? full.slice(0, 5) : full
 }
 
+/** Что в записях не даёт посчитать: одни слова у сверки и у «сейчас». */
+function obstacleText(answer: Extract<Answer, { kind: 'period' | 'unknown' }>): string {
+  if (answer.kind === 'period') return 'итог за период заходит за дату снимка'
+  const count = answer.entries.length
+  return `у ${count} ${plural(count, ['перевода', 'переводов', 'переводов'])} не указано, сколько пришло`
+}
+
 /** Ответ словами. `money` — сумма в валюте счёта. */
 export function answerText({ account, date, answer }: AccountCheck, money: (amount: number) => string): string {
   switch (answer.kind) {
@@ -223,11 +273,8 @@ export function answerText({ account, date, answer }: AccountCheck, money: (amou
     case 'statement':
       return `выписка по ${shortDate(answer.through, date)} — сверится, когда догрузите`
     case 'period':
-      return 'сверить нельзя: итог за период заходит за дату снимка'
-    case 'unknown': {
-      const count = answer.entries.length
-      return `сверить нельзя: у ${count} ${plural(count, ['перевода', 'переводов', 'переводов'])} не указано, сколько пришло`
-    }
+    case 'unknown':
+      return `сверить нельзя: ${obstacleText(answer)}`
     case 'counted': {
       const { difference } = answer
       if (difference === null) return expectedText(answer.expected, money)

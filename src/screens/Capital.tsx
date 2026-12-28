@@ -37,6 +37,7 @@ import { EditedNote } from '../shared/ui/EditedNote.tsx'
 import type { FieldNames } from '../shared/ui/edited.ts'
 import { Fold } from '../shared/ui/Fold.tsx'
 import {
+  accountNow,
   answerText,
   checkAccount,
   checksHeadline,
@@ -45,6 +46,7 @@ import {
   formText,
   lastChecks,
   mismatched,
+  nowText,
   recordable,
   type AccountCheck,
 } from '../summary/account-check.ts'
@@ -67,7 +69,8 @@ import { useEdited, useHold, useOpenedRows } from './useEdited.ts'
  *
  * Снимок вносится строкой по всем счетам сразу, как строка прежней таблицы
  * (Р-39): форма заполнена прошлыми значениями. Под суммой счёта и блоком
- * «Сверка с записями» — сходится ли она с операциями (Р-49, Р-79).
+ * «Сверка с записями» — сходится ли она с операциями (Р-49, Р-79). У счёта
+ * без выписок между снимками — сколько на нём сейчас по записям (Р-110).
  */
 export function Capital() {
   const ledger = useLedger()
@@ -221,6 +224,12 @@ function Body({
   const index = series.findIndex((point) => point.date === date)
   const previous = index > 0 ? series[index - 1] : undefined
 
+  // «Сейчас» — только у последней даты: на прошлой экран говорит, как было тогда (Р-110).
+  const nowOf = (account: Account): string | null => {
+    const now = date === last ? accountNow({ accounts: raw.accounts, entries, balances: raw.balances }, account, today()) : null
+    return now && nowText(now, (amount) => money(amount, account, raw.currencies))
+  }
+
   return (
     <>
       {form || <div className="row capital-actions">{add}</div>}
@@ -233,7 +242,7 @@ function Body({
         </p>
       )}
       <Total capital={capital} previous={previous} show={show} data={data} />
-      <Parts capital={capital} show={show} currencies={data.currencies} />
+      <Parts capital={capital} show={show} currencies={data.currencies} nowOf={nowOf} />
       <Checks ledger={ledger} entries={entries} balances={raw.balances} />
       <Notes date={date} notes={notes} />
       <Rates date={date} data={data} series={series} />
@@ -350,10 +359,13 @@ function Parts({
   capital,
   show,
   currencies,
+  nowOf,
 }: {
   capital: FullCapital
   show: (amount: number) => string
   currencies: readonly Currency[]
+  /** Сколько на счёте сейчас по записям — строкой; сказать нечего — null. */
+  nowOf: (account: Account) => string | null
 }) {
   const savings = capital.holdings.filter((each) => each.account.kind !== 'investment')
   const investments = capital.holdings.filter((each) => each.account.kind === 'investment')
@@ -363,8 +375,16 @@ function Parts({
     <div className="block">
       <h2>Из чего сложился</h2>
       <ul className="plain">
-        <Group title="Сбережения" note="деньги как лежат" amount={show(capital.savings)} list={savings} show={show} currencies={currencies} />
-        <Group title="Вложения" amount={show(capital.investments)} list={investments} show={show} currencies={currencies} />
+        <Group
+          title="Сбережения"
+          note="деньги как лежат"
+          amount={show(capital.savings)}
+          list={savings}
+          show={show}
+          currencies={currencies}
+          nowOf={nowOf}
+        />
+        <Group title="Вложения" amount={show(capital.investments)} list={investments} show={show} currencies={currencies} nowOf={nowOf} />
         {capital.deferred > 0 && (
           <li className="line">
             <div className="line__main">
@@ -422,6 +442,7 @@ function Group({
   list,
   show,
   currencies,
+  nowOf,
 }: {
   title: string
   note?: string
@@ -429,6 +450,7 @@ function Group({
   list: readonly Holding[]
   show: (amount: number) => string
   currencies: readonly Currency[]
+  nowOf: (account: Account) => string | null
 }) {
   return (
     <li>
@@ -445,15 +467,19 @@ function Group({
         <p className="muted">счетов со снимками нет</p>
       ) : (
         <ul className="plain sub">
-          {list.map((each) => (
-            <li key={each.account.id} className="line">
-              <div className="line__main">
-                {each.account.name}
-                <div className="basis">{holdingBasis(each, currencies)}</div>
-              </div>
-              <div>{each.heldBase === null ? <span className="muted">нет курса</span> : show(each.heldBase)}</div>
-            </li>
-          ))}
+          {list.map((each) => {
+            const now = nowOf(each.account)
+            return (
+              <li key={each.account.id} className="line">
+                <div className="line__main">
+                  {each.account.name}
+                  <div className="basis">{holdingBasis(each, currencies)}</div>
+                  {now && <div className="basis">{now}</div>}
+                </div>
+                <div>{each.heldBase === null ? <span className="muted">нет курса</span> : show(each.heldBase)}</div>
+              </li>
+            )
+          })}
         </ul>
       )}
     </li>
