@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import type { Category, Money } from '../app/model.ts'
 import { basisWords, rateWords, savingsRate, spanWords } from '../modules/ledger/month.ts'
@@ -11,15 +10,10 @@ import { Part } from './YearBlock.tsx'
 /**
  * «Что принесла выписка» (Р-87) — первым на «Загрузить выписку» сразу после
  * записи. Расчёт — `summary/brought.ts`, здесь только слова. Не сворачивается:
- * блок живёт до следующего разбора или ухода с экрана.
+ * блок живёт до следующего разбора или ухода с экрана. Прокручивает к нему
+ * `Import`: над ним бывает вопрос о неучтённом месяце.
  */
 export function BroughtBlock({ brought, categories }: { brought: Brought; categories: readonly Category[] }) {
-  const block = useRef<HTMLElement>(null)
-  // Кнопка «Загрузить» — внизу экрана, ответ — наверху.
-  useEffect(() => {
-    block.current?.scrollIntoView({ block: 'start' })
-  }, [brought])
-
   const { saved, largest, place, grown, receipts } = brought
   const month = formatMonth(brought.month)
   const own = (money: Money) => formatMoney(money, findCurrency(brought.currencies, money.currency))
@@ -27,7 +21,7 @@ export function BroughtBlock({ brought, categories }: { brought: Brought; catego
   const nameOf = (id: string) => categories.find((each) => each.id === id)?.name ?? 'категория удалена'
 
   return (
-    <section ref={block} className="block brought" aria-label="Что принесла выписка">
+    <section className="block brought" aria-label="Что принесла выписка">
       <h2>Что принесла выписка</h2>
       <Saved saved={saved} month={month} show={show} />
       {largest && <Largest largest={largest} nameOf={nameOf} own={own} />}

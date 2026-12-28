@@ -8,7 +8,8 @@
  * Срок — всегда месяц: дня у шаблона нет (Р-06), и придумывать его нельзя.
  * Сумм нет ни в каком виде. Ждём ли шаблон и внесён ли он, решает `waitingIn`:
  * второе правило рядом разошлось бы с «Операциями». Порядок, число и длину
- * названий ставит ядро.
+ * названий ставит ядро. Из месяца, отмеченного «не учитываю», не идёт ничего:
+ * регулярную называет следующий её месяц (Р-108).
  *
  * Название шаблона пишет человек, и это единственное его слово в срезе.
  * Поэтому шаблон о здоровье и шаблон с именем из «Долгов» не идут вовсе —
@@ -20,9 +21,11 @@ import type { Ahead } from '../shared/core/ahead.ts'
 import { addMonths, monthOf } from '../shared/core/dates.ts'
 import type { DateStr } from '../shared/core/dates.ts'
 import type { Category, Entry, Person, Recurring } from '../app/model.ts'
-import { waitingIn, type RecurringData } from '../modules/ledger/recurring.ts'
+import { monthOff } from '../modules/ledger/month-off.ts'
+import { waitingIn } from '../modules/ledger/recurring.ts'
+import type { RemindData } from '../modules/ledger/remind.ts'
 
-export type AheadData = RecurringData & { readonly people: readonly Person[] }
+export type AheadData = RemindData & { readonly people: readonly Person[] }
 
 /** Ключ строки ежемесячных. У редкой — `recurring.<id>`: `id` не меняется при переименовании. */
 export const MONTHLY_KEY = 'recurring.monthly'
@@ -84,6 +87,7 @@ export function recurringAhead(data: AheadData, day: DateStr): Ahead[] {
 
   for (let step = 0; step <= AHEAD_MONTHS; step += 1) {
     const when = addMonths(monthOf(day), step)
+    if (monthOff(known.notes, when)) continue
     let everyMonth = 0
     for (const { recurring } of waitingIn(known, when)) {
       const key = `recurring.${recurring.id}`

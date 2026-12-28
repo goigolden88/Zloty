@@ -13,12 +13,16 @@
  * — **«Регулярные»** — этого месяца ждут платежи, которых ещё нет.
  *
  * Оба молчат, пока молчать честно: напоминание, которое приходит всегда,
- * перестают читать.
+ * перестают читать. Молчат и о месяце, отмеченном «не учитываю» (Р-108).
  */
 
 import { addMonths, formatMonth } from '../../shared/core/dates.ts'
-import type { Entry } from '../../app/model.ts'
+import type { Entry, Note } from '../../app/model.ts'
+import { monthOff } from './month-off.ts'
 import { waitingIn, type Due, type RecurringData } from './recurring.ts'
+
+/** Что нужно правилам: учёт и заметки — в них отметки месяцев (Р-107). */
+export type RemindData = RecurringData & { notes: readonly Note[] }
 
 /**
  * С какого числа напоминать о прошлом месяце.
@@ -83,22 +87,25 @@ export function monthHasEntries(entries: readonly Entry[], month: string): boole
  * на напоминание и на срез итогов (Р-50): второе рядом разошлось бы молча.
  * Молчит, если месяц уже внесён, если сегодня слишком рано или если записей
  * нет вовсе — новому человеку напоминать не о чем, ему показывают приветствие.
+ * Молчит и об отмеченном месяце — а о том, что раньше него, вместо него не зовёт.
  */
-export function missingMonth(entries: readonly Entry[], day: string): string | null {
+export function missingMonth({ entries, notes }: Pick<RemindData, 'entries' | 'notes'>, day: string): string | null {
   if (dayNumber(day) < REMIND_FROM_DAY) return null
   if (entries.every((each) => each.deleted)) return null
 
   const past = addMonths(monthOf(day), -1)
-  return monthHasEntries(entries, past) ? null : past
+  return monthHasEntries(entries, past) || monthOff(notes, past) ? null : past
 }
 
 /**
  * Регулярные идущего месяца, о которых пора звать: ждут и ещё не внесены.
- * Пусто — звать рано или не о чем. Правило одно на напоминание и срез (Р-50).
+ * Пусто — звать рано, не о чем или месяц отмечен «не учитываю». Правило одно
+ * на напоминание и срез (Р-50).
  */
-export function waitingRecurring(data: RecurringData, day: string): Due[] {
-  if (dayNumber(day) < RECURRING_FROM_DAY) return []
-  return waitingIn(data, monthOf(day))
+export function waitingRecurring(data: RemindData, day: string): Due[] {
+  const month = monthOf(day)
+  if (dayNumber(day) < RECURRING_FROM_DAY || monthOff(data.notes, month)) return []
+  return waitingIn(data, month)
 }
 
 /**
@@ -120,8 +127,8 @@ export function ringDaysText(ringDays: readonly number[]): string {
 }
 
 /** «Пора внести месяц» — текст к правилу `missingMonth`. */
-export function monthNotice(entries: readonly Entry[], day: string): Notice {
-  const past = missingMonth(entries, day)
+export function monthNotice(data: Pick<RemindData, 'entries' | 'notes'>, day: string): Notice {
+  const past = missingMonth(data, day)
   if (past === null) return null
 
   return {
@@ -133,7 +140,7 @@ export function monthNotice(entries: readonly Entry[], day: string): Notice {
 /**
  * «Регулярные ждут». Считает только то, чего ещё нет: внесённое молчит.
  */
-export function recurringNotice(data: RecurringData, day: string): Notice {
+export function recurringNotice(data: RemindData, day: string): Notice {
   const left = waitingRecurring(data, day)
   if (left.length === 0) return null
   const month = monthOf(day)

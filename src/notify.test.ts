@@ -1,8 +1,9 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { db } from './app/core.ts'
-import type { Account, Category, Entry, Recurring } from './app/model.ts'
-import type { RecurringData } from './modules/ledger/recurring.ts'
+import type { Account, Category, Entry, Note, Recurring } from './app/model.ts'
+import { offRemoval } from './modules/ledger/month-off.ts'
+import type { RemindData } from './modules/ledger/remind.ts'
 import { dayTopics, RECURRING_DAY_KEYS, reminders } from './notify.ts'
 import { DAY_KEYS } from './shared/notify.ts'
 
@@ -35,10 +36,13 @@ const JULY: Entry = {
   date: '2026-07-10',
 }
 
-const DATA: RecurringData = { entries: [JULY], recurring: [PHONE], categories: [LINK], accounts: [BANK] }
+const DATA: RemindData = { entries: [JULY], recurring: [PHONE], categories: [LINK], accounts: [BANK], notes: [] }
+
+/** Отметка «не учитываю» (Р-107). */
+const off = (month: string): Note => ({ id: `off-${month}`, updatedAt: AT, about: 'month', date: `${month}-01`, text: 'выписок не будет' })
 
 /** Условные имена тем, у которых в этот день есть повод. */
-const called = (data: RecurringData, day: number, ringing: boolean) =>
+const called = (data: RemindData, day: number, ringing: boolean) =>
   dayTopics(data, `2026-09-${String(day).padStart(2, '0')}`, ringing).flatMap((each) => (each.notice ? [each.tag] : []))
 
 describe('по каким числам зовёт', () => {
@@ -56,7 +60,7 @@ describe('по каким числам зовёт', () => {
   })
 
   it('пустая база молчит — и со звонком, и без него', () => {
-    const empty: RecurringData = { entries: [], recurring: [], categories: [], accounts: [] }
+    const empty: RemindData = { entries: [], recurring: [], categories: [], accounts: [], notes: [] }
     for (const day of [2, 3, 4, 10, 20, 21]) {
       expect(called(empty, day, false)).toEqual([])
       expect(called(empty, day, true)).toEqual([])
@@ -68,6 +72,14 @@ describe('по каким числам зовёт', () => {
     const paid: Entry = { ...JULY, id: 'e3', date: '2026-09-05', recurringId: PHONE.id }
     expect(called({ ...DATA, entries: [JULY, august] }, 10, true)).toEqual(['t2'])
     expect(called({ ...DATA, entries: [JULY, august, paid] }, 10, true)).toEqual([])
+  })
+
+  it('месяц отмечен «не учитываю» — своя тема молчит, соседняя зовёт (Р-108)', () => {
+    for (const ringing of [false, true]) {
+      expect(called({ ...DATA, notes: [off('2026-08')] }, 10, ringing)).toEqual(['t2'])
+      expect(called({ ...DATA, notes: [off('2026-09')] }, 10, ringing)).toEqual(['t1'])
+      expect(called({ ...DATA, notes: [off('2026-08'), off('2026-09')] }, 10, ringing)).toEqual([])
+    }
   })
 
   it('сумм в уведомлениях нет', () => {
@@ -122,6 +134,43 @@ describe('месяц не внесён и регулярные ждут', () => 
     expect(plan.alarms.map((each) => new Date(each.at).getHours())).toEqual([20, 20, 20, 20])
     expect(text).not.toMatch(/[а-яё]|60000|RUB/i)
   })
+
+  it('отметил месяц — звонки переставлены без перезапуска, вернул — встали обратно (Р-108)', async () => {
+    let alarms: string[] = []
+    vi.stubGlobal('Notification', { permission: 'granted', requestPermission: () => Promise.resolve('granted') })
+    vi.stubGlobal('registration', {
+      pushManager: {
+        getSubscription: () => Promise.resolve(null),
+        subscribe: () => Promise.resolve({ endpoint: 'https://push.example.test/1', options: {} }),
+      },
+    })
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (new URL(url).pathname === '/v1/plan') {
+        const plan = JSON.parse(String(init?.body)) as { alarms: { id: string }[] }
+        alarms = plan.alarms.map((each) => each.id).sort()
+      }
+      return Promise.resolve(new Response(JSON.stringify({ key: 'AQID' })))
+    })
+    // `start` слушает страницу: здесь её нет, а важны только правки базы.
+    const page = { addEventListener: () => undefined, removeEventListener: () => undefined, visibilityState: 'visible' }
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('document', page)
+
+    await reminders.enableReminders()
+    const stop = reminders.bell?.start()
+    try {
+      const all = ['t1-2026-09-10', 't1-2026-09-20', 't2-2026-09-10', 't2-2026-09-20']
+      // Пересчёт при открытии — позади: дальше план меняет только правка базы.
+      // Прежний план сервер уже знает от теста выше, второй раз он не уходит.
+      await reminders.bell?.replan()
+      await db.put('notes', off('2026-08'))
+      await vi.waitFor(() => expect(alarms).toEqual(all.slice(2)), 5000)
+      await db.updateMany('notes', (fresh) => offRemoval(fresh, '2026-08'))
+      await vi.waitFor(() => expect(alarms).toEqual(all), 5000)
+    } finally {
+      stop?.()
+    }
+  }, 20_000)
 
   it('браузер разбудил — приходят оба напоминания, каждое один раз в день', async () => {
     const shown: string[] = []

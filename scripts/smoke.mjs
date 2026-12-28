@@ -6913,6 +6913,106 @@ async function monthOffScenario() {
   check('отметка на будущий месяц показана и снимается, а своей кнопки там нет', future.includes('часы забежали') && none === true, future.replace(/\s+/g, ' '))
 }
 
+/**
+ * Загрузка в отмеченный месяц (Р-108): вопрос по каждому, «Оставить» и уход
+ * с экрана отметку не трогают, «Вернуть» снимает, чужой ответ убирает вопрос.
+ * Месяцы — январь и февраль: записей у части там нет, и сверка сходится.
+ */
+async function offImportScenario() {
+  const { press, all } = leaveTools()
+  const flat = (text) => String(text).replace(/\s+/g, ' ')
+  const marks = async () => (await all('notes')).filter((each) => each.about === 'month' && !each.deleted).map((each) => each.date.slice(0, 7)).sort().join(' ')
+  const asked = async () => ((await run(`[...document.querySelectorAll('.month-ask > p')].map((el) => el.textContent)`)) ?? ['не прочиталось']).map(flat)
+  const ask = (month) => `[...document.querySelectorAll('.month-ask')].find((el) => el.textContent.includes(${JSON.stringify(month)}))`
+  const examine = async (file) => {
+    await act(`set(document.querySelector('.import__text'), ${JSON.stringify(JSON.stringify({ format: 'zloty-import', version: 1, ...file }))});`)
+    await sleep(300)
+    await act(`byText('button', 'Разобрать').click();`)
+    await sleep(700)
+  }
+  const load = async (file) => {
+    await examine(file)
+    await act(`startsWith('button', 'Загрузить ').click();`)
+    await waitFor(`[...document.querySelectorAll('.import p')].some((el) => el.textContent.startsWith('Загружено записей'))`, 5000)
+    await sleep(500)
+  }
+  const statement = (rows) => ({
+    entries: rows.map(([date, amount]) => ({ kind: 'expense', account: 'Синий банк', amount, date, category: 'Еда', bankText: `ПРОГОН ЗИМА ${amount}.00` })),
+    checks: [{ account: 'Синий банк', from: rows[0][0], to: rows.at(-1)[0], income: 0, expense: rows.reduce((sum, [, amount]) => sum + amount, 0) }],
+  })
+  const JANUARY = 'Январь 2026 отмечен «не учитывается». Вернуть?'
+  const FEBRUARY = 'Февраль 2026 отмечен «не учитывается». Вернуть?'
+
+  const february = { id: seedId(312), about: 'month', date: '2026-02-01', text: 'прогон: выписок не будет' }
+  await put({ notes: [{ ...february, id: seedId(311), date: '2026-01-01' }, february] })
+
+  await go('/import')
+  await load({ categories: [{ name: 'Прогон: зимнее', side: 'expense' }] })
+  check('загружен один справочник — вопроса о месяце нет (Р-108)', (await asked()).length === 0 && has(await screen(), 'Загружено записей: 1'))
+
+  // ── Два отмеченных месяца в файле — два вопроса, над итогом загрузки.
+  const both = statement([['2026-01-15', 701], ['2026-02-15', 702]])
+  await load(both)
+  const first = await asked()
+  check('в файле два отмеченных месяца — вопрос по каждому', first.join(' | ') === `${JANUARY} | ${FEBRUARY}`, first.join(' | '))
+  const placed = await run(`(() => {
+    const top = document.querySelector('.month-ask').getBoundingClientRect().top;
+    const block = document.querySelector('[aria-label="Что принесла выписка"]').getBoundingClientRect().top;
+    return { top, block };
+  })()`)
+  check('вопрос — над «Что принесла выписка», экран прокручен к нему', placed?.top >= 0 && placed.top < 100 && placed.block > placed.top, JSON.stringify(placed))
+  check('сама загрузка отметок не сняла', (await marks()) === '2026-01 2026-02', await marks())
+
+  const bad = []
+  for (const width of [320, 360, 390, 768, 1280, 1920]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: width < 1024 })
+    await sleep(300)
+    const found = await run(`(() => {
+      const page = document.documentElement;
+      const bad = [];
+      if (page.scrollWidth > page.clientWidth) bad.push('прокрутка вбок');
+      for (const el of document.querySelectorAll('.month-ask, .month-ask p, .month-ask .btn')) {
+        const rect = el.getBoundingClientRect();
+        if (rect.left < 0 || rect.right > page.clientWidth || el.scrollWidth > el.clientWidth) bad.push('вылезает: ' + el.textContent.slice(0, 30));
+        if (el.matches('.btn') && rect.height < 44) bad.push('кнопка ' + rect.height + ' px');
+      }
+      return bad;
+    })()`)
+    for (const each of found ?? ['замер не прошёл']) bad.push(`${width}: ${each}`)
+  }
+  await send('Emulation.clearDeviceMetricsOverride')
+  await sleep(300)
+  check('вопрос на ширинах от 320 до 1920 — без вылета, кнопки от 44 px', bad.length === 0, bad.join('; '))
+
+  // ── «Оставить» — и ответ с другого устройства.
+  await press('Оставить', ask('Январь'))
+  check('«Оставить» убрало свой вопрос, соседний и отметки на месте', (await asked()).join() === FEBRUARY && (await marks()) === '2026-01 2026-02', (await asked()).join(' | '))
+  await putAside({ notes: [{ ...february, deleted: true, updatedAt: '2026-09-25T20:00:00.000Z' }] })
+  await run(`new BroadcastChannel('zloty:changed').postMessage(['notes'])`)
+  await sleep(700)
+  check('месяц вернули на другом устройстве — вопрос исчез, ошибки нет', (await asked()).length === 0 && !(await run(`Boolean(document.querySelector('.import-result .error'))`)))
+
+  await examine(both)
+  check('тот же файл второй раз — «Добавлять нечего», вопроса нет', has(await screen(), 'Добавлять нечего') && (await asked()).length === 0)
+
+  // ── Ушли без ответа — месяц отмечен; следующая загрузка спросит снова.
+  await load(statement([['2026-01-17', 703]]))
+  const again = await asked()
+  await go('/')
+  await go('/import')
+  check('ушли без ответа — вопроса нет, месяц остался отмеченным', again.join() === JANUARY && (await asked()).length === 0 && (await marks()) === '2026-01', `${again.join()} | ${await marks()}`)
+
+  await load(statement([['2026-01-19', 704]]))
+  await press('Вернуть', ask('Январь'))
+  await sleep(700)
+  const text = await screen()
+  check(
+    '«Вернуть» сняло отметку, вопрос исчез, итог загрузки на месте',
+    (await asked()).length === 0 && (await marks()) === '' && has(text, 'Что принесла выписка') && has(text, 'Загружено записей: 1'),
+    await marks(),
+  )
+}
+
 // ─── Начало части ──────────────────────────────────────────────────────────
 
 /*
@@ -7142,7 +7242,7 @@ const PARTS = {
   trip: [seedRecords, seedDebts, seedCapital, basketScenario, goodsScenario, tripScenario, accountCheckScenario, sortOutScenario, yearScenario, broughtScenario],
   leave: [seedRecords, seedDebts, leaveScenario, oddTotalScenario, receiptScreenScenario, foreignReceiptScenario],
   leaveBooks: [seedRecords, seedDebts, seedCapital, leaveBooksScenario, untouchedBooksScenario],
-  quick: [seedRecords, quickEntryScenario, monthOffScenario],
+  quick: [seedRecords, quickEntryScenario, monthOffScenario, offImportScenario],
   tabs: [seedRecords, seedDebts, twoTabsScenario],
   // Сосед из «Рядом» лежит в базе и при демо; без сети — последним.
   demo: [seedRecords, seedDebts, seedCapital, receiptsScenario, whatsNewScenario, nearbyScenario, demoScenario, offlineScenario],

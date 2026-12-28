@@ -22,8 +22,8 @@ import {
   monthNotice,
   RECURRING_RING_DAYS,
   recurringNotice,
+  type RemindData,
 } from './modules/ledger/remind.ts'
-import type { RecurringData } from './modules/ledger/recurring.ts'
 import { zvonok } from './push.ts'
 
 /**
@@ -48,10 +48,10 @@ export const DEFAULT_TIME = '20:00'
  * Темы на день. Чистая: ядро зовёт её и на дни вперёд — ставит будильники.
  * `ringing` — звонок включён, и звать можно реже (`callsOn`).
  */
-export function dayTopics(data: RecurringData, day: string, ringing: boolean): Topic[] {
+export function dayTopics(data: RemindData, day: string, ringing: boolean): Topic[] {
   return [
     {
-      notice: callsOn(day, ringing, MONTH_RING_DAYS) ? monthNotice(data.entries, day) : null,
+      notice: callsOn(day, ringing, MONTH_RING_DAYS) ? monthNotice(data, day) : null,
       tag: MONTH_TOPIC,
       target: '/import',
       loudKey: DAY_KEYS.loud,
@@ -73,13 +73,15 @@ export const reminders = createReminders(
   db.settings,
   {
     async topics(day, ringing) {
-      const [entries, recurring, categories, accounts] = await Promise.all([
+      const [entries, recurring, categories, accounts, notes] = await Promise.all([
         db.getAll('entries'),
         db.getAll('recurring'),
         db.getAll('categories'),
         db.getAll('accounts'),
+        // Отметки «месяц не учитывается» (Р-108).
+        db.getAll('notes'),
       ])
-      return dayTopics({ entries, recurring, categories, accounts }, day, ringing)
+      return dayTopics({ entries, recurring, categories, accounts, notes }, day, ringing)
     },
     idle: {
       title: 'Напоминать не о чем',

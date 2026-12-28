@@ -30,8 +30,14 @@ export function monthOff(notes: readonly Note[], month: string): Note | null {
   return offMarks(notes, month)[0] ?? null
 }
 
+/** Все отмеченные месяцы по порядку, каждый — один раз. */
+export function offMonths(notes: readonly Note[]): string[] {
+  const months = notes.map((each) => (each.deleted ? null : markedMonth(each))).filter((each) => each !== null)
+  return [...new Set(months)].sort()
+}
+
 /**
- * Можно ли отметить: прошлый и идущий — да, идущий с первого числа. Будущий
+ * Можно ли отметить:прошлый и идущий — да, идущий с первого числа. Будущий
  * не зовёт, а отметка заглушила бы платежи, которые впереди.
  */
 export function canMarkOff(month: string, today: string): boolean {
