@@ -3536,6 +3536,43 @@ async function yearScenario() {
   await act(`document.querySelector('[aria-label="Следующий год"]').click();`)
   await sleep(300)
   check('и обратно — тот же год', has(await text(), `· ${year}`))
+
+  // ── Апрель и май «не учитываю» (Р-109): год — без них, записанное рядом; сняли — всё как было.
+  const marks = [
+    { id: seedId(321), about: 'month', date: '2026-04-01', text: 'прогон: выписок не будет' },
+    { id: seedId(322), about: 'month', date: '2026-05-01', text: 'прогон: выписок не будет' },
+  ]
+  const opened = async () => {
+    await go('/')
+    await waitFor(`${block}?.querySelector('.year-part')`)
+    await sleep(300)
+    return text()
+  }
+  const kopecks = (whole, before) => Number((whole.match(new RegExp(`${before} ([\\d ]+,\\d\\d) ₽`))?.[1] ?? 'NaN').replace(/\D/g, ''))
+  const tail = (whole) => whole.slice(whole.indexOf('Капитал'))
+  const plain = await opened()
+  const wholeMonth = await screen()
+  await put({ notes: marks })
+  const skipped = await opened()
+  const [spentBefore, spentAfter, aside] = [kopecks(plain, 'Потрачено'), kopecks(skipped, 'Потрачено'), kopecks(skipped, 'расход —')]
+  check(
+    'год с отмеченными апрелем и маем: названы, «Потрачено» меньше ровно на записанное в них (Р-109)',
+    has(skipped, 'не учитываются: апрель — май; в них записано:') && aside > 0 && spentBefore - spentAfter === aside && !/(апрель|май)[^;]*: (записей нет|доход не внесён)/.test(skipped),
+    `${spentBefore} − ${spentAfter} ≠ ${aside}: ${skipped.slice(0, 500)}`,
+  )
+  check('капитал и люди года от отметки не изменились', tail(plain).length > 20 && tail(skipped).replace('Неучтённые месяцы здесь считаются, а в «Потрачено» их нет. ', '') === tail(plain), tail(skipped))
+  const usual = flat(await run(`[...document.querySelectorAll('.block')].find((el) => el.querySelector('h2')?.textContent === 'Обычный месяц')?.innerText ?? ''`))
+  check('в основании обычного месяца — «не учитываются: апрель 2026 — май 2026»', has(usual, 'не учитываются: апрель 2026 — май 2026'), usual)
+  const dimmed = await run(`[...document.querySelectorAll('.month-bars .chart__col')].filter((el) => el.querySelector('.chart__bar') && getComputedStyle(el.querySelector('.chart__bar')).opacity !== '1').map((el) => el.querySelector('title').textContent)`)
+  check(
+    'столбики отмеченных месяцев приглушены — только их',
+    dimmed?.length === 2 && dimmed[0].startsWith('апрель 2026') && dimmed[1].startsWith('май 2026') && dimmed.every((each) => each.includes('месяц не учитывается')),
+    JSON.stringify(dimmed),
+  )
+  await put({ notes: marks.map((each) => ({ ...each, deleted: true })) })
+  await opened()
+  check('отметки сняты — экран слово в слово прежний', (await screen()) === wholeMonth)
+
   await act(`${block}.querySelector('.fold__btn').click();`)
   await sleep(300)
 }

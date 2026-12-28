@@ -78,7 +78,8 @@ export type Brought = {
   saved: BroughtSaved
   largest: BroughtLargest | null
   place: BroughtPlace | null
-  grown: { row: OverUsual; running: Running | null } | null
+  /** `off` — неучтённые месяцы, которых в «обычно» нет (Р-109). */
+  grown: { row: OverUsual; running: Running | null; off: string[] } | null
   /** Сколько чеков эта загрузка связала с пришедшей операцией. */
   receipts: number
 }
@@ -124,13 +125,15 @@ export function broughtBy({ before, written, after, today }: BroughtInput): Brou
     debts: after,
     receipts: after.receipts,
     specials: after.specials,
+    notes: after.notes,
   })
   const month = monthOfBlock(arrived, today)
   const { recorded, paused } = monthRecorded(after.accounts)
   const through = recorded?.day ?? null
   const report = monthReport(data, month, today, through)
   const over = overUsual(data, month, { today, through })
-  const row = over.over.find((each) => each.delta > 0)
+  // Сам неучтённый месяц с обычным не сравнивается, как и на «Месяце» (Р-107).
+  const row = data.off?.has(month) ? undefined : over.over.find((each) => each.delta > 0)
 
   const spends = spendsOf(arrived, data)
   const arrivedIds = new Set(arrived.map((each) => each.id))
@@ -146,7 +149,7 @@ export function broughtBy({ before, written, after, today }: BroughtInput): Brou
     },
     largest: largestOf(spends),
     place: placeOf(spends, before),
-    grown: row ? { row, running: over.running } : null,
+    grown: row ? { row, running: over.running, off: over.off } : null,
     receipts: after.receipts.filter((each) => !each.deleted && each.entryId !== undefined && arrivedIds.has(each.entryId))
       .length,
   }

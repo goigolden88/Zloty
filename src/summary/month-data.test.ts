@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Currency, Entry, SpecialPeriod } from '../app/model.ts'
+import type { Currency, Entry, Note, SpecialPeriod } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
 import { monthReport, observations, usualMonth } from '../modules/ledger/month.ts'
 import { monthData } from './month-data.ts'
@@ -25,9 +25,27 @@ function spend(date: string, amount: number): Entry {
   return { id: `e-${++seq}`, updatedAt: AT, kind: 'expense', accountId: 'acc', money: { amount, currency: 'RUB' }, date }
 }
 
-function screen(entries: Entry[], specials: SpecialPeriod[]) {
-  return monthData({ entries, currencies: [RUB], rates: [], base: 'RUB', debts: NO_DEBTS, receipts: [], specials })
+function screen(entries: Entry[], specials: SpecialPeriod[], notes: Note[] = []) {
+  return monthData({ entries, currencies: [RUB], rates: [], base: 'RUB', debts: NO_DEBTS, receipts: [], specials, notes })
 }
+
+describe('данные «Месяца» с неучтёнными месяцами (Р-109)', () => {
+  const past = [spend('2026-06-05', 500000), spend('2026-07-05', 500000), spend('2026-08-05', 10000)]
+  const august: Note = { id: 'n-aug', updatedAt: AT, about: 'month', date: '2026-08-01', text: ' выписок не будет ' }
+  const usual = (notes: Note[]) => {
+    const seen = observations(screen(past, [], notes), '2026-09')
+    return { monthly: usualMonth(seen.list)?.monthly, off: seen.off }
+  }
+
+  it('отметка доходит до расчёта вместе с причиной; снятая и заметка к капиталу — нет', () => {
+    expect([...(screen(past, [], [august]).off ?? [])]).toEqual([['2026-08', 'выписок не будет']])
+    expect(usual([august])).toEqual({ monthly: 500000, off: ['2026-08'] })
+    const plain = usual([])
+    expect(plain).toEqual({ monthly: 336667, off: [] })
+    expect(usual([{ ...august, deleted: true }])).toEqual(plain)
+    expect(usual([{ ...august, about: 'capital' }])).toEqual(plain)
+  })
+})
 
 describe('данные «Месяца» с особыми периодами (Р-55)', () => {
   const list = [spend('2026-09-03', 200000), spend('2026-09-12', 700000)]

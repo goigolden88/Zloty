@@ -12,6 +12,9 @@
  *   они не прибавляются.
  * — **Ничего не дорисовывается:** неполный год на двенадцать месяцев
  *   не растягивается, пробел назван словами.
+ * — **Месяцы «не учитываю» — вне года** (Р-109): в них записано не всё. Они
+ *   названы, и записанное в них стоит рядом. Капитал, итоги прежней таблицы
+ *   и доли людей от отметки не зависят.
  *
  * Имена людей — только на экране: в срез итогов и в тексты для ИИ год не идёт.
  */
@@ -114,12 +117,17 @@ export type YearPeople =
       covered: YearSide
     }
 
+/** Месяцы года, которые не учитываются (Р-109), и сколько в них записано. */
+export type YearOff = { months: string[]; income: Sum; expense: Sum; noRate: NoRate[] }
+
 export type YearReport = {
   year: number
   /** Год нынешний: ещё идёт. */
   going: boolean
-  /** Месяцы года — отчётами «Месяца»; будущие — только если в них что-то записано. */
+  /** Учитываемые месяцы года — отчётами «Месяца»; будущие — только если в них что-то записано. */
   months: MonthReport[]
+  /** Отмеченных месяцев нет — null. */
+  off: YearOff | null
   saved: YearSaved
   /** Почему месяцы записаны не до конца — словами «Месяца». */
   pending: MonthRun[]
@@ -209,7 +217,7 @@ function runsOf(list: readonly { month: string; text: string }[]): MonthRun[] {
   return out
 }
 
-const nameOfMonth = (month: string) => monthName(Number(month.slice(5, 7)))
+export const nameOfMonth =(month: string) => monthName(Number(month.slice(5, 7)))
 
 /** «январь — февраль», а один месяц — «март»: год стоит рядом с заголовком. */
 export function runMonths({ from, to }: Pick<MonthRun, 'from' | 'to'>): string {
@@ -242,9 +250,11 @@ export function yearReport(input: YearData, year: number, today: string): YearRe
   const { data, accounts, debts, receipts } = input
   const now = monthOf(today)
   const { recorded, paused } = monthRecorded(accounts)
-  const months = monthsOf(year)
+  const all = monthsOf(year)
     .map((month) => monthReport(data, month, today, recorded?.day ?? null))
     .filter((each) => each.month <= now || each.savedProblem === 'covered' || flowsOf(data, each.month).length > 0)
+  const isOff = (month: string) => data.off?.has(month) ?? false
+  const months = all.filter((each) => !isOff(each.month))
   const flows = months.flatMap((each) => flowsOf(data, each.month))
   const expenses = flows.filter((each) => each.kind === 'expense')
 
@@ -260,6 +270,7 @@ export function yearReport(input: YearData, year: number, today: string): YearRe
     year,
     going: year === Number(today.slice(0, 4)),
     months,
+    off: offOf(all.filter((each) => isOff(each.month)), data),
     saved: savedOf(months, data),
     pending: runsOf(months.map((each) => ({ month: each.month, text: pendingOf(each) }))),
     spent: together(months.map((each) => each.expense)),
@@ -272,7 +283,8 @@ export function yearReport(input: YearData, year: number, today: string): YearRe
     hints: new Set(
       transferHints(data.entries, debts, receipts)
         .flatMap((each) => each.entries)
-        .filter((each) => inYear(each.date ?? '', year))
+        // Подсказка — о расходе года, а в неучтённых месяцах его нет.
+        .filter((each) => inYear(each.date ?? '', year) && !isOff(monthOf(each.date ?? '')))
         .map((each) => each.id),
     ).size,
     totals: totalsOf(data, year),
@@ -280,6 +292,17 @@ export function yearReport(input: YearData, year: number, today: string): YearRe
     categories: categoriesOf(expenses, data),
     capital: capitalOf(input, year),
     people: peopleOf(input, year),
+  }
+}
+
+function offOf(months: readonly MonthReport[], data: MonthData): YearOff | null {
+  if (months.length === 0) return null
+  const flows = months.flatMap((each) => flowsOf(data, each.month)).filter((each) => each.kind !== 'transfer')
+  return {
+    months: months.map((each) => each.month),
+    income: together(months.map((each) => each.income)),
+    expense: together(months.map((each) => each.expense)),
+    noRate: lacks(flows.map((each) => partOf(each, data)), data),
   }
 }
 

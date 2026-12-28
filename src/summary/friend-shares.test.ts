@@ -91,6 +91,7 @@ const data = (entries: Entry[], given: Given = {}) =>
     debts: given.debts ?? debts(),
     receipts: given.receipts ?? [],
     specials: given.specials ?? [],
+    notes: [],
   })
 
 /** Расход сентября и октября — в рублях, как в таблице задачи. */

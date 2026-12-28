@@ -4,6 +4,7 @@ import type {
   Balance,
   Currency,
   Entry,
+  Note,
   Person,
   Rate,
   Receipt,
@@ -104,10 +105,11 @@ type Given = {
   rates?: Rate[]
   debts?: DebtsData
   receipts?: Receipt[]
+  notes?: Note[]
 }
 
-function given({ entries = [], accounts = [BANK, DEPOSIT, DOLLARS], balances = [], rates = [], debts = roomDebts([]), receipts = [] }: Given): YearData {
-  const data = monthData({ entries, currencies: [RUB, USD], rates, base: 'RUB', debts, receipts, specials: [] })
+function given({ entries = [], accounts = [BANK, DEPOSIT, DOLLARS], balances = [], rates = [], debts = roomDebts([]), receipts = [], notes = [] }: Given): YearData {
+  const data = monthData({ entries, currencies: [RUB, USD], rates, base: 'RUB', debts, receipts, specials: [], notes })
   return { data, accounts, balances, debts, receipts }
 }
 
@@ -219,6 +221,74 @@ describe('«Год в деньгах»: пример задачи', () => {
     expect(later.saved.amount).toBe(23300000)
     expect(later.spent.amount).toBe(61800000)
     expect(runs(later.pending)).toEqual(['декабрь: записи доведены по 18.12.2026 — по счёту «Синий банк»'])
+  })
+})
+
+describe('месяцы «не учитываю» — вне года (Р-109)', () => {
+  const off = (...months: string[]): Note[] =>
+    months.map((month) => ({ id: `off-${month}`, updatedAt: AT, about: 'month', date: `2026-${month}-01`, text: 'выписок не будет' }))
+  const balances = [balance(BANK, '2026-01-01', 1000), balance(BANK, '2026-12-20', 5000)]
+  const base = { ...example(), balances }
+  const plain = yearOf(base)
+
+  it('отложено, потрачено, категории — без ноября и декабря; записанное в них — рядом', () => {
+    const report = yearOf({ ...base, notes: off('11', '12') })
+    // Было 23 300 000: минус 34 000 ₽ ноября и 55 000 ₽ декабря.
+    expect(report.saved).toMatchObject({ amount: 14400000, months: 6, income: { amount: 60000000 } })
+    expect(report.saved.rate).toEqual({ kind: 'share', share: 0.24 })
+    expect(report.spent.amount).toBe(plain.spent.amount - 6600000 - 4500000)
+    expect(report.special.amount).toBe(4000000)
+    const food = (each: YearReport) => each.categories.top.find((one) => one.categoryId === 'food')?.sum.amount
+    expect(food(report)).toBe((food(plain) ?? 0) - 11100000)
+    expect(report.off).toMatchObject({ months: ['2026-11', '2026-12'], income: { amount: 20000000, entries: 2 }, expense: { amount: 11100000, entries: 2 }, noRate: [] })
+    // Ни «Записано не до конца», ни «Не вошли» их не называют.
+    expect(report.pending).toEqual([])
+    expect(runs(report.saved.skipped)).toEqual(runs(plain.saved.skipped))
+    expect(report.months.some((each) => each.month >= '2026-11')).toBe(false)
+  })
+
+  it('самый дорогой месяц отмечен — следующий за ним', () => {
+    expect(yearOf({ ...base, notes: off('08') }).dearest?.report.month).toBe('2026-07')
+  })
+
+  it('капитал, люди и итоги прежней таблицы — те же; итог отмеченного месяца тоже показан', () => {
+    const report = yearOf({ ...base, notes: off('01', '02', '05', '06') })
+    expect(report.capital).toEqual(plain.capital)
+    expect(report.people).toEqual(plain.people)
+    expect(report.totals).toEqual(plain.totals)
+    expect(runs(report.saved.skipped)).toEqual(['март: записей нет', 'апрель: доход не внесён'])
+  })
+
+  it('отмечены все месяцы — не посчитано, а не ноль; снял отметки — всё вернулось', () => {
+    const all = off(...Array.from({ length: 12 }, (_, at) => String(at + 1).padStart(2, '0')))
+    const report = yearOf({ ...base, notes: all })
+    expect(report.months).toEqual([])
+    expect(report.saved).toMatchObject({ amount: null, months: 0, skipped: [], rate: { kind: 'none' } })
+    expect(report.spent.entries).toBe(0)
+    expect(report.dearest).toBeNull()
+    expect(report.off?.expense.amount).toBe(plain.spent.amount)
+    expect(yearOf({ ...base, notes: all.map((each) => ({ ...each, deleted: true })) })).toEqual(plain)
+    expect(plain.off).toBeNull()
+  })
+
+  it('записанное без курса названо, перевод другу из отмеченного месяца — не подсказка', () => {
+    const usd = entry('expense', 20, '2026-11-05', { accountId: DOLLARS.id, money: { amount: 2000, currency: 'USD' } })
+    const report = yearOf({ entries: [usd, entry('expense', 10, '2026-10-05')], notes: off('11') })
+    expect(report.off?.noRate).toEqual([{ currency: 'USD', count: 1, amount: 2000 }])
+    expect(report.noRate.expense).toEqual([])
+
+    const debts = roomDebts([spend('Кино', ANYA, 2000, '2026-11-21', [ME, ANYA])], {
+      roomTransfers: [{ id: 'tr', updatedAt: AT, roomId: ROOM.id, date: '2026-11-25', fromId: ME.id, toId: ANYA.id, amount: 100000 }],
+    })
+    const sent = [entry('expense', 1000, '2026-11-25')]
+    expect(yearOf({ entries: sent, debts }).hints).toBe(1)
+    expect(yearOf({ entries: sent, debts, notes: off('11') }).hints).toBe(0)
+  })
+
+  it('отмечен месяц без записей — назван, записанного нет; другой год о нём молчит', () => {
+    const notes = off('03')
+    expect(yearOf({ ...base, notes }).off).toMatchObject({ months: ['2026-03'], income: { entries: 0 }, expense: { entries: 0 } })
+    expect(yearOf({ ...base, notes }, 2025).off).toBeNull()
   })
 })
 

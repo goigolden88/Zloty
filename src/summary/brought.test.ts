@@ -198,6 +198,7 @@ describe('отложено', () => {
       debts: base(),
       receipts: [],
       specials: [],
+      notes: [],
     })
     const month = monthReport(data, '2026-11', TODAY, BANK.loadedThrough)
     expect(saved.report).toEqual(month)
@@ -337,6 +338,29 @@ describe('выросло', () => {
     const less = [spend(100, '2026-11-10', { categoryId: 'food' })]
     expect(loaded(past, less).grown).toBeNull()
     expect(loaded(past.slice(2), [spend(9000, '2026-11-10', { categoryId: 'food' })]).grown).toBeNull()
+  })
+})
+
+describe('сравнение без неучтённых месяцев (Р-109)', () => {
+  const off = (month: string): Note => ({ id: `off-${month}`, updatedAt: AT, about: 'month', date: `${month}-01`, text: '' })
+  const past = [
+    ...['06', '07', '08', '09'].map((month) => spend(500, `2026-${month}-10`, { categoryId: 'fun' })),
+    spend(10, '2026-10-10', { categoryId: 'fun' }),
+  ]
+  const came = () => [spend(450, '2026-11-11', { categoryId: 'fun' })]
+
+  it('отмечен прошлый месяц — в «обычно» его нет', () => {
+    expect(loaded(past, came()).grown).toMatchObject({ row: { usual: 40200, months: 5 }, off: [] })
+    // Без октября обычное — 500, и 450 — уже не больше.
+    expect(loaded(past, came(), { notes: [off('2026-10')] }).grown).toBeNull()
+    const more = [spend(900, '2026-11-11', { categoryId: 'fun' })]
+    expect(loaded(past, more, { notes: [off('2026-10')] }).grown).toMatchObject({ row: { usual: 50000, months: 4 }, off: ['2026-10'] })
+  })
+
+  it('загружено в сам отмеченный месяц — сравнения нет, остальное на месте', () => {
+    const brought = loaded(past, came(), { notes: [off('2026-11')] })
+    expect(brought.grown).toBeNull()
+    expect(brought.largest?.spend?.money.amount).toBe(45000)
   })
 })
 

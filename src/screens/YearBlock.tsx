@@ -6,8 +6,10 @@ import { useCapital } from '../modules/capital/useCapital.ts'
 import { nameOf } from '../modules/debts/records.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
 import { basisWords, isEmptySum, rateWords, type MonthData } from '../modules/ledger/month.ts'
+import { skippedWords } from '../modules/ledger/month-off.ts'
 import type { FullCapital } from '../summary/capital.ts'
 import {
+  nameOfMonth,
   runMonths,
   yearChoices,
   YEAR_PEOPLE,
@@ -16,6 +18,7 @@ import {
   type NoRate,
   type YearCapital,
   type YearCategories,
+  type YearOff,
   type YearPeople,
   type YearReport,
   type YearSaved,
@@ -107,19 +110,31 @@ function Year({
   show,
   own,
 }: Shown & { report: YearReport; names: ReadonlyMap<string, string>; people: readonly Person[] }) {
-  const { spent, special, dearest, totals } = report
+  const { spent, special, dearest, totals, off } = report
+  // Отмечен каждый месяц года — считать не из чего, и это не ноль (Р-109).
+  const allOff = off !== null && report.months.length === 0
 
   return (
     <>
       {report.going && <p className="basis">Год ещё идёт.</p>}
+      {off !== null && <Off off={off} show={show} own={own} />}
       {report.pending.length > 0 && <Runs head="Записано не до конца" list={report.pending} />}
 
-      <Saved saved={report.saved} show={show} />
+      <Saved saved={report.saved} allOff={allOff} show={show} />
 
       <Part
         title="Потрачено"
-        value={isEmptySum(spent) ? <span className="muted">{spent.missing.length > 0 ? 'не посчитано' : 'записей нет'}</span> : show(spent.amount)}
+        value={
+          isEmptySum(spent) ? (
+            <span className="muted">{spent.missing.length > 0 || off !== null ? 'не посчитано' : 'записей нет'}</span>
+          ) : (
+            show(spent.amount)
+          )
+        }
       >
+        {isEmptySum(spent) && spent.missing.length === 0 && off !== null && (
+          <p className="basis">{allOff ? ALL_OFF : 'в учитываемых месяцах трат нет'}</p>
+        )}
         {!isEmptySum(spent) && (
           <p className="basis">
             по {basisWords(spent)}
@@ -161,7 +176,29 @@ function Year({
 
       <Categories list={report.categories} names={names} show={show} />
       <CapitalPart capital={report.capital} show={show} />
-      {report.people && <People list={report.people} people={people} show={show} own={own} />}
+      {report.people && <People list={report.people} people={people} off={off !== null} show={show} own={own} />}
+    </>
+  )
+}
+
+const ALL_OFF = 'все месяцы не учитываются'
+
+/** Каких месяцев в числах года нет и сколько в них записано (Р-109): записанное не пропало. */
+function Off({ off, show, own }: Shown & { off: YearOff }) {
+  const parts = [
+    ...(isEmptySum(off.income) ? [] : [`доход — ${show(off.income.amount)}`]),
+    ...(isEmptySum(off.expense) ? [] : [`расход — ${show(off.expense.amount)}`]),
+  ]
+  const there = off.months.length === 1 ? 'в нём' : 'в них'
+  return (
+    <>
+      <p className="basis">
+        {skippedWords(off.months, { name: nameOfMonth })}
+        {parts.length > 0
+          ? `; ${there} записано: ${parts.join(', ')} — в «Отложено», «Потрачено» и категории не вошло`
+          : off.noRate.length === 0 && `; операций ${there} нет`}
+      </p>
+      <Lacks what="В неучтённых месяцах" list={off.noRate} forms={['запись', 'записи', 'записей']} own={own} />
     </>
   )
 }
@@ -195,7 +232,7 @@ function Runs({ head, list }: { head: string; list: readonly MonthRun[] }) {
   )
 }
 
-function Saved({ saved, show }: { saved: YearSaved; show: Shown['show'] }) {
+function Saved({ saved, allOff, show }: { saved: YearSaved; allOff: boolean; show: Shown['show'] }) {
   return (
     <Part
       title="Отложено"
@@ -207,6 +244,7 @@ function Saved({ saved, show }: { saved: YearSaved; show: Shown['show'] }) {
           {show(saved.income.amount)}, расход {show(saved.expense.amount)}
         </p>
       )}
+      {allOff && <p className="basis">{ALL_OFF}</p>}
       {saved.skipped.length > 0 && (
         <Runs head={saved.amount === null ? 'Считать не из чего' : 'Не вошли'} list={saved.skipped} />
       )}
@@ -395,9 +433,15 @@ function CapitalNotes({ capital }: { capital: FullCapital }) {
 function People({
   list,
   people,
+  off,
   show,
   own,
-}: Shown & { list: YearPeople; people: readonly Person[] }) {
+}: Shown & {
+  list: YearPeople
+  people: readonly Person[]
+  /** В году есть неучтённые месяцы: здесь они есть, а в «Потрачено» — нет (Р-109). */
+  off: boolean
+}) {
   if (list.kind === 'no-self') {
     return (
       <Part title="Кто за кого платил">
@@ -423,6 +467,7 @@ function People({
       <Side title="За вас платили другие" side={covered} people={people} show={show} own={own}>
         <p className="basis">ваши доли; в «Потрачено» они уже есть</p>
       </Side>
+      {off && <p className="basis">Неучтённые месяцы здесь считаются, а в «Потрачено» их нет.</p>}
       <p className="basis">
         Это не долг: вернули ли — в <Link to="/debts">«Долгах»</Link>. Разовые долги и возвраты сюда не идут.
       </p>

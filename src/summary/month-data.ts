@@ -8,9 +8,10 @@
  * и экран не показывал этого ничем.
  */
 
-import type { Currency, Entry, Rate, Receipt, SpecialPeriod } from '../app/model.ts'
+import type { Currency, Entry, Note, Rate, Receipt, SpecialPeriod } from '../app/model.ts'
 import type { DebtsData } from '../modules/debts/summary.ts'
 import type { MonthData } from '../modules/ledger/month.ts'
+import { offReasons } from '../modules/ledger/month-off.ts'
 import { liveSpecials } from '../modules/ledger/specials.ts'
 import { friendShares } from './friend-shares.ts'
 import { ownShares } from './shares.ts'
@@ -24,6 +25,8 @@ export function monthData(input: {
   /** Операция разделённого чека входит своей долей (Р-69). */
   receipts: readonly Receipt[]
   specials: readonly SpecialPeriod[]
+  /** Заметки — ради отметок «не учитываю» (Р-107, Р-109). */
+  notes: readonly Note[]
 }): MonthData {
   return {
     entries: input.entries,
@@ -37,5 +40,7 @@ export function monthData(input: {
     friendShares: friendShares(input.entries, input.debts, input.receipts),
     // Расход с датой внутри живого периода — особый (Р-55).
     specials: liveSpecials(input.specials),
+    // Отмеченный месяц в сравнения и год не идёт (Р-109).
+    off: offReasons(input.notes),
   }
 }

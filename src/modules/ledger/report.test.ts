@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Category, Currency, Entry, Money, Rate, Recurring } from '../../app/model.ts'
-import { againstUsual, monthReport, observations, overUsual, usualMonth, type MonthData } from './month.ts'
+import { againstUsual, GROWTH_MONTHS, monthReport, observations, overUsual, usualMonth, type MonthData } from './month.ts'
+import type { OffMonths } from './month-off.ts'
 import { needed } from './need.ts'
 import { dueThisMonth } from './recurring.ts'
 import { monthReportText, REPORT_PROMPT, type ReportInput } from './report.ts'
@@ -22,8 +23,8 @@ function entry(fields: Partial<Entry> & { kind: Entry['kind']; amount: number })
   } as Entry
 }
 
-function input(entries: Entry[], over: Partial<ReportInput> = {}): ReportInput {
-  const data: MonthData = { entries, currencies: [RUB], rates: [], base: 'RUB' }
+function input(entries: Entry[], over: Partial<ReportInput> = {}, off: OffMonths = new Map()): ReportInput {
+  const data: MonthData = { entries, currencies: [RUB], rates: [], base: 'RUB', off }
   const seen = observations(data, '2026-09')
   return {
     month: '2026-09',
@@ -33,6 +34,9 @@ function input(entries: Entry[], over: Partial<ReportInput> = {}): ReportInput {
     usual: usualMonth(seen.list, seen.missing),
     usualMissing: seen.missing,
     usualDropped: seen.dropped,
+    usualOff: seen.off,
+    growthOff: observations(data, '2026-09', { count: GROWTH_MONTHS }).off,
+    offReasons: off,
     need: null,
     growth: null,
     categories: { rows: [], months: 0 },
@@ -118,6 +122,25 @@ describe('отчёт месяца (Р-29)', () => {
     ]
     const text = flat(monthReportText(input(past)))
     expect(text).toContain('В этом месяце — 10 000,00 ₽, то есть меньше обычного на 20 000,00 ₽.')
+  })
+
+  it('неучтённые месяцы названы с причиной, и сравнение — без них (Р-109)', () => {
+    const past = [
+      entry({ kind: 'expense', amount: 3000000, date: '2026-06-10', categoryId: 'food' }),
+      entry({ kind: 'expense', amount: 3000000, date: '2026-07-10', categoryId: 'food' }),
+      entry({ kind: 'expense', amount: 10000, date: '2026-08-10', categoryId: 'food' }),
+      entry({ kind: 'expense', amount: 4000000, date: '2026-09-10', categoryId: 'food' }),
+    ]
+    const off = new Map([['2025-12', ''], ['2026-08', 'выписок не будет']])
+    const text = flat(monthReportText(input(past, {}, off)))
+    expect(text).toContain('30 000,00 ₽ — по 2 месяцам, без особых трат; не учитывается: август 2026\n')
+    expect(text).toContain('В этом месяце — 40 000,00 ₽, то есть больше обычного на 10 000,00 ₽.')
+    expect(text).toContain('В росте не учитываются: декабрь 2025, август 2026.')
+    expect(text).toContain('- Среди прошлых месяцев не учитываются: декабрь 2025, август 2026 (выписок не будет): записано там не всё')
+    expect(monthReportText(input(past))).not.toContain('не учитыва')
+
+    const all = new Map(['03', '04', '05', '06', '07', '08'].map((month) => [`2026-${month}`, '']))
+    expect(monthReportText(input(past, {}, all))).toContain('учитываемых записей нет (не учитываются: март 2026 — август 2026).')
   })
 
   it('у месяца, который ещё идёт, сравнение урезано до записанного срока', () => {
