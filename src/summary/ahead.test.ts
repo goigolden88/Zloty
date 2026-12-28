@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Ahead } from '../shared/core/ahead.ts'
 import { buildSummary, checkSummary } from '../shared/core/summary.ts'
-import type { Category, Entry, Person, Recurring } from '../app/model.ts'
+import type { Category, Entry, Note, Person, Recurring } from '../app/model.ts'
 import { MONTHLY_KEY } from './ahead.ts'
 import { summary, type SliceData } from './slice.ts'
 
@@ -56,6 +56,7 @@ function plans(over: Partial<SliceData>, day = DAY): Ahead[] {
     entries: [],
     balances: [],
     people: [],
+    notes: [],
     ...over,
   }
   const { ahead } = checkSummary(buildSummary(summary(data, day), data, day))
@@ -147,6 +148,29 @@ describe('регулярные вперёд — ежемесячные одно�
     expect(monthly(entries, ending)).toEqual([
       { key: MONTHLY_KEY, name: 'Ежемесячные: 2', when: '2026-10', link: LINK },
     ])
+  })
+})
+
+describe('регулярные вперёд — месяц отмечен «не учитываю» (Р-108)', () => {
+  const off = (month: string, fields: Partial<Note> = {}): Note => ({
+    id: `off-${month}`,
+    updatedAt: AT,
+    about: 'month',
+    date: `${month}-01`,
+    text: 'выписок не будет',
+    ...fields,
+  })
+  const recurring = [template('water', 'Вода', 3, '2026-06'), template('net', 'Интернет', 1, '2026-01')]
+  const months = (notes: Note[]) => plans({ recurring, notes }).map(({ key, when }) => `${key} ${when}`)
+
+  it('из отмеченного месяца не идёт ничего — каждую называет следующий её месяц', () => {
+    expect(months([])).toEqual([`${MONTHLY_KEY} 2026-09`, 'recurring.water 2026-09'])
+    expect(months([off('2026-09')])).toEqual([`${MONTHLY_KEY} 2026-10`, 'recurring.water 2026-12'])
+  })
+
+  it('отмечены два подряд — оба мимо; отметка снята — как раньше', () => {
+    expect(months([off('2026-09'), off('2026-10')])).toEqual([`${MONTHLY_KEY} 2026-11`, 'recurring.water 2026-12'])
+    expect(months([off('2026-09', { deleted: true })])).toEqual(months([]))
   })
 })
 

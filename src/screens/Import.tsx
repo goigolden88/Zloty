@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../app/core.ts'
+import type { Note } from '../app/model.ts'
 import { lastDayOn } from '../modules/ledger/entries.ts'
 import type { Recalled } from '../modules/ledger/import.ts'
 import { active } from '../modules/ledger/ledger.ts'
 import { OTHER_CATEGORY, payeeKey, UNSORTED_INCOME } from '../modules/ledger/payee.ts'
+import { useMonthOff } from '../modules/ledger/useMonthOff.ts'
 import { importPrompt, planImport, recalledText, type Data } from '../registry.ts'
 import { formatDate, today, type DateStr } from '../shared/core/dates.ts'
 import { ImportRecords } from '../shared/screens/ImportRecords.tsx'
 import { Fold } from '../shared/ui/Fold.tsx'
-import { broughtBy, type Brought, type BroughtInput } from '../summary/brought.ts'
+import { broughtBy, offMonthsBrought, type Brought, type BroughtInput } from '../summary/brought.ts'
 import { appAddress } from './address.ts'
 import { BroughtBlock } from './BroughtBlock.tsx'
+import { OffMonthsAsk } from './OffMonthAsk.tsx'
 
 /**
  * Импорт выписок и учёта — единственная дверь в данные извне (Р-09).
@@ -25,7 +28,8 @@ export function Import() {
   const [data, setData] = useState<Data | null>(null)
   const [error, setError] = useState('')
   const [recalled, setRecalled] = useState<readonly Recalled[]>([])
-  const [brought, setBrought] = useState<Brought | null>(null)
+  const [result, setResult] = useState<Result | null>(null)
+  const marks = useMonthOff()
   // Что разобрано последним: ядро зовёт `onChanged` после записи без плана,
   // а базу до загрузки после записи уже не прочитать.
   const parsed = useRef<Pick<BroughtInput, 'before' | 'written'> | null>(null)
@@ -62,14 +66,14 @@ export function Import() {
         </div>
       </header>
 
-      {brought && <BroughtBlock brought={brought} categories={data.categories} />}
+      {result && <ResultBlock result={result} data={data} notes={marks.all} />}
 
       <ImportRecords
         planImport={(text, was: Data, context) => {
           // Прежнее убирается до разбора: негодный файл бросает исключение,
           // и под ошибкой висел бы список от прошлого.
           setRecalled([])
-          setBrought(null)
+          setResult(null)
           parsed.current = null
           const plan = planImport(text, was, context)
           setRecalled(plan.recalled)
@@ -82,11 +86,32 @@ export function Import() {
           setRecalled([])
           const done = parsed.current
           const after = await load()
-          if (after && done) setBrought(broughtBy({ ...done, after, today: today() }))
+          if (!after || !done) return
+          const brought = broughtBy({ ...done, after, today: today() })
+          const offMonths = offMonthsBrought({ ...done, after })
+          setResult(brought || offMonths.length > 0 ? { brought, offMonths } : null)
         }}
       />
       <RecalledBlock list={recalled} />
     </>
+  )
+}
+
+/** Итог последней загрузки: что она принесла и о каких неучтённых месяцах спросить (Р-108). */
+type Result = { brought: Brought | null; offMonths: readonly string[] }
+
+function ResultBlock({ result, data, notes }: { result: Result; data: Data; notes: readonly Note[] }) {
+  const block = useRef<HTMLDivElement>(null)
+  // Кнопка «Загрузить» — внизу экрана, ответ — наверху.
+  useEffect(() => {
+    block.current?.scrollIntoView({ block: 'start' })
+  }, [result])
+
+  return (
+    <div ref={block} className="import-result">
+      <OffMonthsAsk months={result.offMonths} notes={notes} />
+      {result.brought && <BroughtBlock brought={result.brought} categories={data.categories} />}
+    </div>
   )
 }
 

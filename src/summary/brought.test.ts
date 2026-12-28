@@ -5,6 +5,7 @@ import {
   type Category,
   type Currency,
   type Entry,
+  type Note,
   type Person,
   type Rate,
   type Receipt,
@@ -16,7 +17,7 @@ import {
 import { monthReport, savingsRate } from '../modules/ledger/month.ts'
 import { planImport } from '../registry.ts'
 import type { StoreData } from '../shared/core/db.ts'
-import { broughtBy, type Brought } from './brought.ts'
+import { broughtBy, offMonthsBrought, type Brought } from './brought.ts'
 import { monthData } from './month-data.ts'
 
 /** Счета, люди, получатели и суммы выдуманы (CLAUDE.md, «Личные данные»). */
@@ -126,6 +127,51 @@ describe('когда блок есть', () => {
 
     const second = planImport(file, after, ctx).writes.entries ?? []
     expect(broughtBy({ before: after.entries, written: second, after, today: TODAY })).toBeNull()
+  })
+})
+
+describe('принесла записи неучтённого месяца — о каких спросить (Р-108)', () => {
+  const off = (month: string, over: Partial<Note> = {}): Note => ({
+    id: `off-${month}`,
+    updatedAt: AT,
+    about: 'month',
+    date: `${month}-01`,
+    text: 'выписок не будет',
+    ...over,
+  })
+  const total = (from: string, to: string): Entry => {
+    const { date: _date, ...rest } = spend(500, from)
+    return { ...rest, period: { from, to } }
+  }
+  const ask = (came: Entry[], notes: Note[], was: Entry[] = []) =>
+    offMonthsBrought({ written: came, after: base({ entries: [...was, ...came], notes }) })
+
+  it('операция с датой в отмеченном месяце — он; другой месяц — нет', () => {
+    expect(ask([spend(1, '2026-11-01')], [off('2026-11')])).toEqual(['2026-11'])
+    expect(ask([entry('transfer', 1, '2026-11-30')], [off('2026-11')])).toEqual(['2026-11'])
+    expect(ask([spend(1, '2026-10-31'), spend(1, '2026-12-01')], [off('2026-11')])).toEqual([])
+  })
+
+  it('отмеченных два — оба, по порядку, каждый раз по одному', () => {
+    const came = [spend(1, '2026-12-02'), spend(1, '2026-11-15'), spend(1, '2026-11-16')]
+    expect(ask(came, [off('2026-12'), off('2026-11'), off('2026-11', { id: 'phone' })])).toEqual(['2026-11', '2026-12'])
+  })
+
+  it('итог периода — только накрывший месяц целиком', () => {
+    expect(ask([total('2026-11-01', '2026-11-30')], [off('2026-11')])).toEqual(['2026-11'])
+    expect(ask([total('2026-10-15', '2026-12-31')], [off('2026-10'), off('2026-11'), off('2026-12')])).toEqual(['2026-11', '2026-12'])
+    expect(ask([total('2026-11-02', '2026-11-30')], [off('2026-11')])).toEqual([])
+  })
+
+  it('ничего нового, операция по чеку, удалённое, прежние записи месяца — не спрашивает', () => {
+    const was = [spend(1, '2026-11-15')]
+    expect(ask([], [off('2026-11')], was)).toEqual([])
+    expect(ask([spend(1, '2026-11-20', { note: 'Ромашка · по чеку' })], [off('2026-11')])).toEqual([])
+    expect(ask([spend(1, '2026-11-20', { deleted: true })], [off('2026-11')])).toEqual([])
+  })
+
+  it('отметка снята — не спрашивает', () => {
+    expect(ask([spend(1, '2026-11-15')], [off('2026-11', { deleted: true })])).toEqual([])
   })
 })
 

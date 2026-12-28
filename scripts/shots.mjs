@@ -5,7 +5,8 @@
  * компьютере — картинками в `shots/` — и где вёрстка вылезла за край.
  * Работу приложения проверяет прогон (`smoke.mjs`), не этот сценарий.
  *
- * Данные — только демо приложения (Я-44 «FamilyCore»): браузер запускается
+ * Данные — демо приложения (Я-44 «FamilyCore»), а чего в демо нет — импорта, —
+ * выдуманный файл в пустой базе того же профиля (`own`): браузер запускается
  * с пустым временным профилем, токена нет, запрос за пределы просмотра —
  * ошибка. Часы страницы закреплены: два запуска дают одни и те же экраны.
  *
@@ -66,7 +67,8 @@ function blockOf(title) {
  * `prepare` — что нажать после открытия, в обоих видах. `crop` — блок,
  * который попадает на снимок вместо всей страницы. `widths` — свои ширины
  * снимка вместо общих телефонных. `window` — снять окно, а не всю страницу:
- * видно, что стоит на экране без прокрутки.
+ * видно, что стоит на экране без прокрутки. `own` — снять до входа в демо,
+ * в своей базе: в демо импорта нет.
  */
 const SCREENS = [
   // В сентябре демо — трата, за которую платил другой (Р-74): видна в основании расхода.
@@ -123,6 +125,8 @@ const SCREENS = [
   { name: 'found', path: '/entries', title: 'Операции', prepare: () => openFold('Нашёл сам'), crop: foldOf('Нашёл сам'), widths: [320, 390] },
   { name: 'foundtaken', path: '/entries', title: 'Операции', prepare: openFoundTaken, crop: foldOf('Нашёл сам'), widths: [320, 390] },
   { name: 'import', path: '/import', title: 'Загрузить выписку' },
+  // Загрузка в два неучтённых месяца (Р-108): вопрос по каждому — над «Что принесла выписка».
+  { name: 'offask', path: '/import', title: 'Загрузить выписку', prepare: openOffAsk, crop: `document.querySelector('.import-result')`, own: true, widths: [320, 390] },
   // «Чек» (Р-104): в демо вместо поля — «В демо импорта нет». Рядом — кнопки «Месяца» и форма, открытая по «Внести трату».
   { name: 'enterrow', path: '/', title: 'Месяц', crop: `document.querySelector('.enter-row')`, widths: [320, 390] },
   { name: 'receipts', path: '/receipts', title: 'Чек', widths: [320, 360, 390] },
@@ -861,6 +865,55 @@ async function markOff(reason) {
   await settle()
 }
 
+/** Файл импорта — вставкой в поле и «Загрузить». */
+async function loadFile(file) {
+  await run(`(() => {
+    const field = document.querySelector('.import__text');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(JSON.stringify({ format: 'zloty-import', version: 1, ...file }))});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await settle()
+  await pressText('Разобрать')
+  await waitFor(`document.querySelector('.import__plan .btn--primary')`, 'сводка файла')
+  await run(`document.querySelector('.import__plan .btn--primary').click()`)
+  await waitFor(`!document.querySelector('.import__plan') && document.querySelector('.import-result')`, 'итог загрузки')
+  await settle()
+}
+
+/**
+ * Вопрос о неучтённых месяцах (Р-108): своя база — счёт и две операции
+ * из файла, июль и август отмечены, ещё одна выписка принесла их записи.
+ */
+let askShots = 0
+async function openOffAsk() {
+  askShots += 1
+  // Сумма каждый раз своя: ту же операцию импорт второй раз не загрузит.
+  const statement = (from, to, amount) => ({
+    entries: [
+      { kind: 'expense', account: 'Синий банк', amount, date: from, category: 'Еда', bankText: `ЛАВКА ЛЮТИК ${amount}.00` },
+      { kind: 'income', account: 'Синий банк', amount: amount * 3, date: to, category: 'Зарплата', bankText: `ЗАРПЛАТА ${amount * 3}.00` },
+    ],
+    checks: [{ account: 'Синий банк', from, to, income: amount * 3, expense: amount }],
+  })
+  if (askShots === 1) {
+    await loadFile({
+      currencies: [{ code: 'RUB', name: 'Рубль', decimals: 2 }],
+      accounts: [{ name: 'Синий банк', currency: 'RUB', kind: 'savings' }],
+      ...statement('2026-09-02', '2026-09-03', 1200),
+    })
+    await moveTo('/', 'Месяц')
+    for (const _month of ['август', 'июль']) {
+      await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+      await settle()
+      await markOff('выписок не будет')
+    }
+    await moveTo('/import', 'Загрузить выписку')
+  }
+  // Каждая следующая выписка — внутри прежней: её операций между своими днями сверка не увидит.
+  await loadFile(statement(`2026-07-${10 + askShots}`, `2026-08-${25 - askShots}`, 1300 + askShots))
+  await waitFor(`document.querySelectorAll('.month-ask').length === 2`, 'вопрос о двух месяцах')
+}
+
 /** «Регулярные» отмеченного месяца: внесённые видны, «Внести» нет. */
 async function openOffRecurring() {
   // Отметку прошлого снимка — прочь: при ней «Внести» у регулярных нет.
@@ -1547,7 +1600,8 @@ async function visit(screen, view) {
   await openPath(path)
   const opened = await run(`document.querySelector('#root h1').textContent.trim()`)
   if (opened !== title) throw new Error(`открылся «${opened}», а не «${title}»`)
-  if (!(await run(`Boolean(document.querySelector('.demo-bar'))`))) throw new Error('открылся не в демо')
+  const demo = await run(`Boolean(document.querySelector('.demo-bar'))`)
+  if (demo === Boolean(screen.own)) throw new Error(demo ? 'открылся в демо' : 'открылся не в демо')
   await screen.prepare?.()
 
   if (view === 'unfolded') {
@@ -1594,22 +1648,25 @@ try {
       { name: 'prefers-reduced-motion', value: 'reduce' },
     ],
   })
-  await enterDemo()
 
   // Сначала все экраны как открылись, потом раскрытые: что раскрыто, помнит
   // устройство, а блок с одним ключом бывает на двух экранах.
   const views = ['open', 'unfolded']
+  const inDemo = chosen.filter((each) => !each.own)
   const passes = [
-    ...views.flatMap((view) => chosen.filter((each) => !each.writes).map((screen) => ({ screen, view }))),
-    ...chosen.filter((each) => each.writes).flatMap((screen) => views.map((view) => ({ screen, view }))),
+    ...views.flatMap((view) => inDemo.filter((each) => !each.writes).map((screen) => ({ screen, view }))),
+    ...inDemo.filter((each) => each.writes).flatMap((screen) => views.map((view) => ({ screen, view }))),
   ]
-  for (const { screen, view } of passes) {
+  const pass = async ({ screen, view }) => {
     try {
       await visit(screen, view)
     } catch (failure) {
       problems.push(`${screen.name} · ${VIEW_NAMES[view]}: ${failure.message}`)
     }
   }
+  for (const screen of chosen.filter((each) => each.own)) for (const view of views) await pass({ screen, view })
+  if (passes.length > 0) await enterDemo()
+  for (const each of passes) await pass(each)
 } catch (failure) {
   problems.push(failure instanceof Error ? failure.message : String(failure))
 } finally {

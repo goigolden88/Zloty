@@ -8,6 +8,10 @@
  * счетов и категорий — тоже (Я-14). Название шаблона идёт в одно место — в планы
  * вперёд, `ahead` (Р-96; `ahead.ts`); в показателях и «требует внимания» его нет.
  *
+ * Месяц, отмеченный «не учитываю» (Р-108), не зовёт, а его записи и регулярные —
+ * «не известно»: ноль читался бы как «записей нет». Причина отметки не идёт:
+ * её пишет человек, там бывают имена.
+ *
  * Считается только из синхронизируемых записей и дня расчёта: два устройства
  * с одинаковыми данными в один день обязаны дать одинаковый срез (Я-16).
  *
@@ -20,8 +24,9 @@ import { formatDate, formatMonth, lastDayOf, monthOf, plural } from '../shared/c
 import type { DateStr } from '../shared/core/dates.ts'
 import { summaryPeriods, UNKNOWN } from '../shared/core/summary.ts'
 import type { Attention, Metric, PeriodSummary, SummaryBody, SummaryPeriod, Unknown } from '../shared/core/summary.ts'
-import type { Account, Balance, Category, Entry, Person, Recurring } from '../app/model.ts'
+import type { Account, Balance, Category, Entry, Note, Person, Recurring } from '../app/model.ts'
 import { recordedThrough } from '../modules/ledger/entries.ts'
+import { monthOff } from '../modules/ledger/month-off.ts'
 import { dueThisMonth, waitingIn } from '../modules/ledger/recurring.ts'
 import {
   missingMonth,
@@ -41,6 +46,8 @@ export type SliceData = {
   readonly balances: readonly Balance[]
   /** Только чтобы имя из «Долгов» не ушло названием регулярной (Р-96). */
   readonly people: readonly Person[]
+  /** Только чтобы знать отмеченные месяцы (Р-107); текст заметок не идёт. */
+  readonly notes: readonly Note[]
 }
 
 /** Постоянные ключи среза (Р-50). Меняются только правкой состава договора. */
@@ -54,6 +61,11 @@ export const KEYS = {
 
 /** Свой код «не известно»: выписки не дошли ни до одного дня месяца (Р-50, п. 6). */
 export const NOT_LOADED = 'not-loaded'
+
+/** Свой код «не известно»: человек отметил месяц «не учитываю» (Р-108). */
+export const MONTH_SKIPPED = 'month-skipped'
+
+const SKIPPED_BASIS = 'месяц отмечен «не учитывать» на «Месяце»'
 
 /** Куда ведёт «требует внимания» — пути хеш-роутинга экранов. */
 const LINKS = { import: '/import', entries: '/entries' } as const
@@ -109,9 +121,20 @@ function coverage(period: SummaryPeriod, day: DateStr, recorded: DateStr | null)
 
 function recordsMetric(data: SliceData, period: SummaryPeriod, cover: Coverage, day: DateStr): Metric {
   const label = 'Записей за месяц'
-  const { operations: ops, totals: tot } = monthRecords(data.entries, monthOf(period.from))
+  const month = monthOf(period.from)
+  const { operations: ops, totals: tot } = monthRecords(data.entries, month)
   const count = ops + tot
   const recorded = cover.recorded
+
+  // Раньше «выписки не дошли»: слово человека о месяце главнее отметок сверки.
+  if (monthOff(data.notes, month)) {
+    return {
+      key: KEYS.records,
+      label,
+      value: { unknown: MONTH_SKIPPED, text: `месяц не учитывается; записей сейчас ${count}` },
+      basis: SKIPPED_BASIS,
+    }
+  }
 
   if (!cover.loaded && recorded !== null) {
     return {
@@ -138,6 +161,12 @@ function recordsMetric(data: SliceData, period: SummaryPeriod, cover: Coverage, 
 
 function waitingMetric(data: SliceData, period: SummaryPeriod, day: DateStr): Metric {
   const month = monthOf(period.from)
+  const label = 'Регулярных не внесено'
+  if (monthOff(data.notes, month)) {
+    const value = { unknown: MONTH_SKIPPED, text: 'месяц не учитывается: его регулярных не ждём' }
+    return { key: KEYS.waiting, label, value, basis: SKIPPED_BASIS }
+  }
+
   const due = dueThisMonth(data, month).length
   const left = waitingIn(data, month).length
   const when = period.to >= day ? `; ${onDay(day)}` : ''
@@ -145,7 +174,7 @@ function waitingMetric(data: SliceData, period: SummaryPeriod, day: DateStr): Me
     due === 0
       ? `регулярных в этом месяце не ждали${when}`
       : `ждут ${left} из ${due} по шаблонам месяца; внесённой считается запись, отмеченная шаблоном${when}`
-  return { key: KEYS.waiting, label: 'Регулярных не внесено', value: { n: left, unit: 'count' }, basis }
+  return { key: KEYS.waiting, label, value: { n: left, unit: 'count' }, basis }
 }
 
 function snapshotsMetric(data: SliceData, period: SummaryPeriod, day: DateStr): Metric {
@@ -191,7 +220,7 @@ function monthSummary(data: SliceData, period: SummaryPeriod, day: DateStr, reco
 function attention(data: SliceData, day: DateStr): Attention[] {
   const items: Attention[] = []
 
-  const missing = missingMonth(data.entries, day)
+  const missing = missingMonth(data, day)
   if (missing !== null) {
     items.push({
       key: KEYS.monthMissing,

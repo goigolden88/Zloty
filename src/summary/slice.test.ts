@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { buildSummary, checkSummary, summaryPeriods, UNKNOWN } from '../shared/core/summary.ts'
 import type { Metric, PeriodSummary, Unknown } from '../shared/core/summary.ts'
-import type { Account, Balance, Category, Entry, Person, Recurring } from '../app/model.ts'
+import type { Account, Balance, Category, Entry, Note, Person, Recurring } from '../app/model.ts'
 import { RECURRING_FROM_DAY, REMIND_FROM_DAY } from '../modules/ledger/remind.ts'
-import { KEYS, NOT_LOADED, summary, type SliceData } from './slice.ts'
+import { KEYS, MONTH_SKIPPED, NOT_LOADED, summary, type SliceData } from './slice.ts'
 
 /** Счета, категории, шаблоны и суммы выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const AT = '2026-09-20T10:00:00.000Z'
@@ -56,6 +56,7 @@ function data(over: Partial<SliceData> = {}): SliceData {
     entries: [entry()],
     balances: [],
     people: [],
+    notes: [],
     ...over,
   }
 }
@@ -240,6 +241,72 @@ describe('срез итогов — «требует внимания» по п�
       expect.objectContaining({ key: KEYS.recurringWaiting, count: 1, day, link: '/entries' }),
     ])
     expect(summary(withAugust, `2026-09-0${RECURRING_FROM_DAY - 1}`).attention).toEqual([])
+  })
+})
+
+describe('срез итогов — месяц отмечен «не учитываю» (Р-108)', () => {
+  const REASON = 'Петя потерял выписку'
+  const off = (month: string, fields: Partial<Note> = {}): Note => ({
+    id: `off-${month}`,
+    updatedAt: AT,
+    about: 'month',
+    date: `${month}-01`,
+    text: REASON,
+    ...fields,
+  })
+  const unknownOf = (p: PeriodSummary, key: string) => metric(p, key).value as Unknown
+
+  it('записи и регулярные — «не известно» своим кодом и словами, сколько записей есть — там же', () => {
+    const entries = [entry({ date: '2026-08-03' }), entry({ date: '2026-08-04' })]
+    const past = period(summary(data({ recurring: [TEMPLATE], entries, notes: [off('2026-08')] }), DAY), PAST)
+    const records = unknownOf(past, KEYS.records)
+    expect(records).toEqual({ unknown: MONTH_SKIPPED, text: 'месяц не учитывается; записей сейчас 2' })
+    const waiting = unknownOf(past, KEYS.waiting)
+    expect(waiting.unknown).toBe('month-skipped')
+    expect(waiting.text).toContain('месяц не учитывается')
+  })
+
+  it('записей нет и выписки до месяца не дошли — причина всё равно отметка', () => {
+    const accounts = [account({ loadedThrough: '2026-07-20' })]
+    const past = period(summary(data({ accounts, entries: [entry({ date: '2026-07-01' })], notes: [off('2026-08')] }), DAY), PAST)
+    expect(unknownOf(past, KEYS.records)).toEqual({ unknown: MONTH_SKIPPED, text: 'месяц не учитывается; записей сейчас 0' })
+  })
+
+  it('снимки капитала — прежним числом, соседний месяц — как раньше', () => {
+    const was = data({ recurring: [TEMPLATE], balances: [balance('2026-08-01')] })
+    const plain = summary(was, DAY)
+    const marked = summary({ ...was, notes: [off('2026-08')] }, DAY)
+    expect(metric(period(marked, PAST), KEYS.snapshots)).toEqual(metric(period(plain, PAST), KEYS.snapshots))
+    expect(period(marked, RUNNING)).toEqual(period(plain, RUNNING))
+  })
+
+  it('«требует внимания» молчит: о прошлом месяце, о регулярных идущего, об обоих подряд', () => {
+    const july = data({ recurring: [TEMPLATE], entries: [entry({ date: '2026-07-10' })] })
+    const keys = (notes: Note[]) => summary({ ...july, notes }, DAY).attention.map((each) => each.key)
+    expect(keys([])).toEqual([KEYS.monthMissing, KEYS.recurringWaiting])
+    expect(keys([off('2026-08')])).toEqual([KEYS.recurringWaiting])
+    expect(keys([off('2026-09')])).toEqual([KEYS.monthMissing])
+    expect(keys([off('2026-08'), off('2026-09')])).toEqual([])
+  })
+
+  it('январь при отмеченном декабре — не зовёт', () => {
+    const november = data({ entries: [entry({ date: '2026-11-10' })] })
+    expect(summary(november, '2027-01-05').attention).toHaveLength(1)
+    expect(summary({ ...november, notes: [off('2026-12')] }, '2027-01-05').attention).toEqual([])
+  })
+
+  it('отметка снята — срез прежний', () => {
+    const was = data({ recurring: [TEMPLATE], entries: [entry({ date: '2026-07-10' })] })
+    expect(summary({ ...was, notes: [off('2026-08', { deleted: true })] }, DAY)).toEqual(summary(was, DAY))
+  })
+
+  it('причины в готовом срезе нет, и форма сходится с проверкой ядра', () => {
+    const both = data({ recurring: [TEMPLATE], notes: [off('2026-08'), off('2026-09'), off('2026-10')] })
+    for (const day of [DAY, '2026-10-01', '2026-10-05']) {
+      const ready = JSON.stringify(checkSummary(buildSummary(summary(both, day), both, day)))
+      for (const word of ['Пет', 'потерял', 'выписку']) expect(ready).not.toContain(word)
+      expect(ready).toContain(MONTH_SKIPPED)
+    }
   })
 })
 

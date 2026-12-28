@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Note } from '../../app/model.ts'
-import { canMarkOff, monthOff, OFF_REASON, offDeletedTitle, offRemoval, offToWrite, offWords } from './month-off.ts'
+import { canMarkOff, monthOff, OFF_REASON, offDeletedTitle, offMonths, offRemoval, offToWrite, offWords } from './month-off.ts'
 
 /** Причины выдуманы: код публичный (CLAUDE.md, «Личные данные»). */
 const TODAY = '2026-12-28'
@@ -46,7 +46,19 @@ describe('месяц «не учитываю» (Р-107)', () => {
     expect(monthOff(notes, '2026-12')?.id).toBe('b')
   })
 
-  it('две отметки одного месяца: причина поздней, правится она же, порядок записей не важен', () => {
+  it('все отмеченные — по порядку и без повторов; снятые, испорченные и заметки к капиталу не в счёт', () => {
+    const notes = [
+      mark('a', '2026-12-01', 'раз'),
+      mark('b', '2026-11-01', 'два'),
+      mark('c', '2026-12-01', 'с телефона'),
+      mark('d', '2026-10-01', 'снята', { deleted: true }),
+      mark('e', '2026-13-01', 'криво'),
+      mark('f', '2026-09-01', 'рынок просел', { about: 'capital' }),
+    ]
+    expect(offMonths(notes)).toEqual(['2026-11', '2026-12'])
+  })
+
+  it('две отметки одного месяца:причина поздней, правится она же, порядок записей не важен', () => {
     const notes = [mark('b', '2026-11-01', 'раньше'), mark('a', '2026-11-01', 'позже', { updatedAt: LATE })]
     expect(monthOff(notes, '2026-11')?.text).toBe('позже')
     expect(monthOff([...notes].reverse(), '2026-11')?.text).toBe('позже')

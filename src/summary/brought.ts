@@ -25,10 +25,11 @@ import {
   type OverUsual,
   type Running,
 } from '../modules/ledger/month.ts'
+import { offMonths } from '../modules/ledger/month-off.ts'
 import { payeeKey, payeeName } from '../modules/ledger/payee.ts'
 import { baseCurrencyOf, readProfile } from '../modules/ledger/profile.ts'
 import type { StoreData } from '../shared/core/db.ts'
-import { monthOf } from '../shared/core/dates.ts'
+import { monthOf, monthPeriod } from '../shared/core/dates.ts'
 import { noIncomeWords } from './ask-sections.ts'
 import { monthData } from './month-data.ts'
 import { madeByReceipt } from './receipt-links.ts'
@@ -82,14 +83,34 @@ export type Brought = {
   receipts: number
 }
 
+/**
+ * Что пришло этой загрузкой: операции и итоги периодов. По базе, а не по плану:
+ * говорится о том, что записано. Операция «по чеку» записана этой же загрузкой,
+ * но пришла не из выписки.
+ */
+function arrivedOf({ written, after }: Pick<BroughtInput, 'written' | 'after'>): Entry[] {
+  const ids = new Set(written.map((each) => each.id))
+  return after.entries.filter((each) => ids.has(each.id) && !each.deleted && !madeByReceipt(each))
+}
+
+/**
+ * Месяцы, отмеченные «не учитываю» (Р-107), о которых эта загрузка всё-таки
+ * что-то принесла: операцию с датой в месяце или итог, накрывший его целиком.
+ * О каждом экран спросит, вернуть ли; сама загрузка отметку не снимает (Р-108).
+ */
+export function offMonthsBrought(input: Pick<BroughtInput, 'written' | 'after'>): string[] {
+  const arrived = arrivedOf(input)
+  return offMonths(input.after.notes).filter((month) => {
+    const { from, to } = monthPeriod(month)
+    return arrived.some(({ date, period }) =>
+      date !== undefined ? from <= date && date <= to : period !== undefined && period.from <= from && to <= period.to,
+    )
+  })
+}
+
 /** Блок целиком. Загрузка не принесла ни одной операции с датой — null. */
 export function broughtBy({ before, written, after, today }: BroughtInput): Brought | null {
-  const ids = new Set(written.map((each) => each.id))
-  // По базе, а не по плану: говорится о том, что записано. Операция «по чеку»
-  // записана этой же загрузкой, но пришла не из выписки.
-  const arrived = after.entries.filter(
-    (each) => ids.has(each.id) && !each.deleted && each.date !== undefined && !madeByReceipt(each),
-  )
+  const arrived = arrivedOf({ written, after }).filter((each) => each.date !== undefined)
   if (arrived.length === 0) return null
 
   const currency = baseCurrencyOf(readProfile(after.profile), after.currencies)
