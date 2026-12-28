@@ -117,8 +117,8 @@ function Year({
   return (
     <>
       {report.going && <p className="basis">Год ещё идёт.</p>}
-      {report.pending.length > 0 && <Runs head="Записано не до конца" list={report.pending} />}
       {off !== null && <Off off={off} show={show} own={own} />}
+      {report.pending.length > 0 && <Runs head="Записано не до конца" list={report.pending} />}
 
       <Saved saved={report.saved} allOff={allOff} show={show} />
 

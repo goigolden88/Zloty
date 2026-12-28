@@ -190,6 +190,11 @@ const SCREENS = [
   // Закрытую комнату держат разделённый чек кафе и доля в «Ужине», за который платил Боря (Р-101):
   // чек назван, совета «Снять деление» нет.
   { name: 'keptcheck', path: '/debts', title: 'Долги', prepare: openKeptCheck, crop: `[...document.querySelectorAll('.fold__btn')].find((el) => el.textContent.trim() === 'Удаление').closest('section')`, writes: true, widths: [320, 390] },
+  // Прошлый месяц не учитывается (Р-109): чего нет в обычном месяце, росте и году, приглушённый столбик и слова под графиком.
+  { name: 'skipusual', path: '/', title: 'Месяц', prepare: skipPast, crop: blockOf('Обычный месяц'), writes: true, widths: [320, 390] },
+  { name: 'skipgrowth', path: '/', title: 'Месяц', prepare: skipPast, crop: blockOf('Рост обычного месяца'), writes: true, widths: [320, 390] },
+  { name: 'skipbars', path: '/', title: 'Месяц', prepare: skipPast, crop: blockOf('Расход по месяцам'), writes: true, widths: [320, 390] },
+  { name: 'skipyear', path: '/', title: 'Месяц', prepare: () => skipPast('Год в деньгах'), crop: foldOf('Год в деньгах'), writes: true, widths: [320, 390] },
 ]
 
 /**
@@ -863,6 +868,23 @@ async function markOff(reason) {
   await pressText('Отметить')
   await waitFor(`document.querySelector('.month-off')`, 'месяц отмечен')
   await settle()
+}
+
+/** Прошлый месяц отмечен «не учитывать», на экране — нынешний, учитываемый. */
+let pastSkipped = false
+async function skipPast(fold) {
+  if (!pastSkipped) {
+    await openOffForm()
+    await pressText('Отмена')
+    await run(`document.querySelector('[aria-label="Прошлый месяц"]').click()`)
+    await settle()
+    await markOff('выписок не будет')
+    await run(`document.querySelector('[aria-label="Следующий месяц"]').click()`)
+    await settle()
+    pastSkipped = true
+  }
+  await waitFor(`${blockOf('Обычный месяц')}?.textContent.includes('не учитывается: август')`, 'август назван в основании')
+  if (fold) await openFold(fold)
 }
 
 /** Файл импорта — вставкой в поле и «Загрузить». */
