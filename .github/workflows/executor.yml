@@ -66,5 +66,7 @@ jobs:
     with:
       node-version: "24"
       chrome: true
+      # Тот же предел для очереди, разбуженной слиянием (Ш-229, Ш-258 Штаба).
+      queue-turns: 150
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
