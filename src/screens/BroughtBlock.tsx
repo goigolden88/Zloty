@@ -1,22 +1,33 @@
 import { Link } from 'react-router-dom'
-import type { Category, Money } from '../app/model.ts'
-import { basisWords, rateWords, savingsRate, spanWords } from '../modules/ledger/month.ts'
-import { skippedWords } from '../modules/ledger/month-off.ts'
+import type { Category, Money, Note } from '../app/model.ts'
+import { basisWords, rateWords, recordedWords, savingsRate, spanWords } from '../modules/ledger/month.ts'
+import { monthOff, skippedWords } from '../modules/ledger/month-off.ts'
 import { findCurrency, formatMoney } from '../modules/money/money.ts'
 import type { Brought, BroughtLargest, BroughtPlace, BroughtSaved } from '../summary/brought.ts'
 import { formatDate, formatMonth, plural } from '../shared/core/dates.ts'
 import { MissingNote } from './MissingNote.tsx'
+import { QuietMonth } from './quiet.ts'
 import { Part } from './YearBlock.tsx'
 
 /**
  * «Что принесла выписка» (Р-87) — первым на «Загрузить выписку» сразу после
  * записи. Расчёт — `summary/brought.ts`, здесь только слова. Не сворачивается:
  * блок живёт до следующего разбора или ухода с экрана. Прокручивает к нему
- * `Import`: над ним бывает вопрос о неучтённом месяце.
+ * `Import`: над ним бывает вопрос о неучтённом месяце. `notes` — нынешние:
+ * ответили «Вернуть» — «Отложено» становится числом сразу (Р-111).
  */
-export function BroughtBlock({ brought, categories }: { brought: Brought; categories: readonly Category[] }) {
+export function BroughtBlock({
+  brought,
+  categories,
+  notes,
+}: {
+  brought: Brought
+  categories: readonly Category[]
+  notes: readonly Note[]
+}) {
   const { saved, largest, place, grown, receipts } = brought
   const month = formatMonth(brought.month)
+  const mark = monthOff(notes, brought.month)
   const own = (money: Money) => formatMoney(money, findCurrency(brought.currencies, money.currency))
   const show = (amount: number) => own({ amount, currency: brought.base })
   const nameOf = (id: string) => categories.find((each) => each.id === id)?.name ?? 'категория удалена'
@@ -24,7 +35,11 @@ export function BroughtBlock({ brought, categories }: { brought: Brought; catego
   return (
     <section className="block brought" aria-label="Что принесла выписка">
       <h2>Что принесла выписка</h2>
-      <Saved saved={saved} month={month} show={show} />
+      {mark ? (
+        <OffSaved saved={saved} mark={mark} month={month} show={show} />
+      ) : (
+        <Saved saved={saved} month={month} show={show} />
+      )}
       {largest && <Largest largest={largest} nameOf={nameOf} own={own} />}
       {place && <Place place={place} show={show} />}
       {grown && (
@@ -71,6 +86,32 @@ function Saved({ saved, month, show }: { saved: BroughtSaved; month: string; sho
         </>
       )}
       <MissingNote list={[...report.income.missing, ...report.expense.missing]} />
+    </Part>
+  )
+}
+
+/** Месяц «не учитываю»: отложенного у него нет, как и на «Месяце», — только записанное, серым (Р-111). */
+function OffSaved({
+  saved: { report },
+  mark,
+  month,
+  show,
+}: {
+  saved: BroughtSaved
+  mark: Note
+  month: string
+  show: (amount: number) => string
+}) {
+  const { income, expense } = report
+  const reason = mark.text.trim()
+  const recorded = recordedWords(income, expense, show)
+  return (
+    <Part title={`Отложено за ${month}`} value={<span className="muted">не учитывается</span>}>
+      {reason !== '' && <p className="basis">{reason}</p>}
+      {recorded.length > 0 && <p className="basis">{recorded.join('; ')}</p>}
+      <QuietMonth value>
+        <MissingNote list={[...income.missing, ...expense.missing]} />
+      </QuietMonth>
     </Part>
   )
 }

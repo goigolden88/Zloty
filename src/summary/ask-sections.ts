@@ -22,6 +22,7 @@ import {
   observations,
   ownsMonth,
   provisional,
+  recordedWords,
   savingsRate,
   sharesApart,
   usualMonth,
@@ -208,8 +209,7 @@ function offRow({ income, expense, month }: MonthReport, reason: string, show: S
   const notes = [
     // Черта в причине разорвала бы строку таблицы.
     ...(reason === '' ? [] : [reason.replaceAll('|', '/')]),
-    ...(isEmptySum(income) ? [] : [`записано дохода ${show(income.amount)} — по ${basisWords(income)}`]),
-    ...(isEmptySum(expense) ? [] : [`записано расхода ${show(expense.amount)} — по ${basisWords(expense)}`]),
+    ...recordedWords(income, expense, show),
     ...lackWords([...income.missing, ...expense.missing]),
   ]
   return `| ${[formatMonth(month), ...Array<string>(4).fill('не учитывается'), notes.join('; ')].join(' | ')} |`
