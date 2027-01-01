@@ -6999,6 +6999,17 @@ async function offImportScenario() {
   })()`)
   check('вопрос — над «Что принесла выписка», экран прокручен к нему', placed?.top >= 0 && placed.top < 100 && placed.block > placed.top, JSON.stringify(placed))
   check('сама загрузка отметок не сняла', (await marks()) === '2026-01 2026-02', await marks())
+  // Блок — о феврале: он отмечен, и числа «Отложено» у него нет (Р-111).
+  const savedPart = async () =>
+    flat(await run(`[...document.querySelectorAll('.brought .year-part')].find((el) => el.textContent.includes('Отложено за')).innerText`))
+  const offPart = await savedPart()
+  check(
+    '«Отложено» за отмеченный месяц — «не учитывается», причина и записанное, без процента и красного (Р-111)',
+    /^Отложено за февраль 2026 не учитывается прогон: выписок не будет записано .*расхода 702,00/.test(offPart) &&
+      !offPart.includes('%') &&
+      !(await run(`Boolean(document.querySelector('.brought .error'))`)),
+    offPart,
+  )
 
   const bad = []
   for (const width of [320, 360, 390, 768, 1280, 1920]) {
@@ -7028,6 +7039,8 @@ async function offImportScenario() {
   await run(`new BroadcastChannel('zloty:changed').postMessage(['notes'])`)
   await sleep(700)
   check('месяц вернули на другом устройстве — вопрос исчез, ошибки нет', (await asked()).length === 0 && !(await run(`Boolean(document.querySelector('.import-result .error'))`)))
+  const backPart = await savedPart()
+  check('вернули — «Отложено» снова как у обычного месяца', backPart.startsWith('Отложено за февраль 2026') && !backPart.includes('не учитывается'), backPart)
 
   await examine(both)
   check('тот же файл второй раз — «Добавлять нечего», вопроса нет', has(await screen(), 'Добавлять нечего') && (await asked()).length === 0)

@@ -110,7 +110,7 @@ function ResultBlock({ result, data, notes }: { result: Result; data: Data; note
   return (
     <div ref={block} className="import-result">
       <OffMonthsAsk months={result.offMonths} notes={notes} />
-      {result.brought && <BroughtBlock brought={result.brought} categories={data.categories} />}
+      {result.brought && <BroughtBlock brought={result.brought} categories={data.categories} notes={notes} />}
     </div>
   )
 }

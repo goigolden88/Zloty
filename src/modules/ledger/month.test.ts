@@ -26,6 +26,7 @@ import {
   ownsMonth,
   perMonth,
   provisional,
+  recordedWords,
   RATE_DATES_MAX,
   ratesToAsk,
   savingsRate,
@@ -342,6 +343,19 @@ describe('доли в тратах, за которые платил друго�
     expect(basisWords({ ...sum, entries: 0, friends: { amount: 1, count: 1 } })).toBe('1 трате, за которую платил другой')
     expect(isEmptySum({ ...sum, entries: 0 })).toBe(true)
     expect(isEmptySum({ ...sum, entries: 0, friends: { amount: 1, count: 1 } })).toBe(false)
+  })
+
+  it('записанное в неучтённом месяце — суммы с основанием; чего нет — не названо (Р-111)', () => {
+    const show = (amount: number) => `${amount / 100} ₽`
+    const none = { amount: 0, missing: [], entries: 0 }
+    const income = { ...none, amount: 390000, entries: 1 }
+    const expense = { ...none, amount: 130000, entries: 2 }
+    expect(recordedWords(income, expense, show)).toEqual([
+      'записано дохода 3900 ₽ — по 1 операции',
+      'записано расхода 1300 ₽ — по 2 операциям',
+    ])
+    expect(recordedWords(none, expense, show)).toEqual(['записано расхода 1300 ₽ — по 2 операциям'])
+    expect(recordedWords(none, none, show)).toEqual([])
   })
 })
 

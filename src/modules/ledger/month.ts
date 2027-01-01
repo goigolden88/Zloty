@@ -137,6 +137,17 @@ export function basisWords(sum: Sum): string {
   return sum.entries === 0 ? friends : `${operations} и ${friends}`
 }
 
+/**
+ * Что записано в неучтённом месяце (Р-107): суммы с основанием, но не итог.
+ * Одни слова у «Спросить ИИ» и «Что принесла выписка». Пусто — ничего.
+ */
+export function recordedWords(income: Sum, expense: Sum, show: (amount: number) => string): string[] {
+  return [
+    ...(isEmptySum(income) ? [] : [`записано дохода ${show(income.amount)} — по ${basisWords(income)}`]),
+    ...(isEmptySum(expense) ? [] : [`записано расхода ${show(expense.amount)} — по ${basisWords(expense)}`]),
+  ]
+}
+
 /** Итог, в который не вошло ничего: ни операции, ни доли в чужой трате. */
 export function isEmptySum(sum: Sum): boolean {
   return sum.entries === 0 && sum.friends === undefined
